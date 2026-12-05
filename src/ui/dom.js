@@ -23,6 +23,7 @@ export const contextSectionBox = el('context-section-box');
 export const contextColorControl = el('context-color-control');
 export const contextSelectionColor = el('context-selection-color');
 export const contextColorHex = el('context-color-hex');
+export const contextExportElements = el('context-export-elements');
 export const contextShowAll = el('context-show-all');
 export const sidebar = el('sidebar');
 export const btnSidebarToggle = el('sidebar-toggle');

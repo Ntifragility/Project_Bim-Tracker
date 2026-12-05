@@ -900,6 +900,22 @@ export function createTrayRibbonDef(ctx) {
                     }
                   },
                 },
+                {
+                  id: 'tray.edit-export-elements',
+                  label: 'Export\nElements',
+                  icon: 'export',
+                  size: 'big',
+                  keytip: 'EEL',
+                  tooltip: 'Export each selected element as an individual standalone .ifc file (with full IFC properties)',
+                  enabled: () => {
+                    const sel = api.getSelectedModelIdMap?.() || {};
+                    const count = api.countModelIdMapItems?.(sel) ?? 0;
+                    return count > 0 || Boolean(ctx.selectedIfcElement);
+                  },
+                  run: () => {
+                    void api.exportSelectedElementsAsIndividualIfcs?.();
+                  },
+                },
               ],
             ],
           },
