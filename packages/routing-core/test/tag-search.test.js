@@ -7,6 +7,7 @@ import {
   buildModelIdMapFromItems,
   groupItemsByField,
   toggleItemsInSelectionMap,
+  resolveContextSelectionForItems,
 } from '../../../src/tagging/tag-search.js';
 import {
   addTraySystemAssignmentsToIfc,
@@ -77,6 +78,44 @@ describe('Cable Tray Buscador de TAGs (Revizto / Navisworks search & filters)', 
     sel = toggleItemsInSelectionMap(sel, byPlano[0].items, false);
     assert.deepEqual(Array.from(sel.m1), [1]);
     assert.deepEqual(Array.from(sel.m2), [50]);
+  });
+
+  it('resolves right-click context selection following Navisworks/Revizto rules', () => {
+    const itemA = sample[0]; // m1:10
+    const itemB = sample[1]; // m1:2
+    const itemC = sample[2]; // m1:1
+
+    // 1. Right-clicking an unselected item selects only that item
+    const r1 = resolveContextSelectionForItems({}, [itemA]);
+    assert.equal(r1.changed, true);
+    assert.equal(r1.isEmpty, false);
+    assert.deepEqual(Array.from(r1.selectionMap.m1), [10]);
+
+    // 2. Right-clicking an item already in a multi-selection preserves the multi-selection
+    const multi = { m1: new Set([10, 2]) };
+    const r2 = resolveContextSelectionForItems(multi, [itemB]);
+    assert.equal(r2.changed, false);
+    assert.deepEqual(Array.from(r2.selectionMap.m1).sort((a, b) => a - b), [2, 10]);
+
+    // 3. Right-clicking an unselected item while another selection exists replaces selection
+    const r3 = resolveContextSelectionForItems(multi, [itemC]);
+    assert.equal(r3.changed, true);
+    assert.deepEqual(Array.from(r3.selectionMap.m1), [1]);
+
+    // 4. Right-clicking a partially selected group selects the whole group
+    const r4 = resolveContextSelectionForItems({ m1: new Set([10]) }, [itemA, itemB]);
+    assert.equal(r4.changed, true);
+    assert.deepEqual(Array.from(r4.selectionMap.m1).sort((a, b) => a - b), [2, 10]);
+
+    // 5. Right-clicking a fully selected group preserves selection without mutation
+    const r5 = resolveContextSelectionForItems(multi, [itemA, itemB]);
+    assert.equal(r5.changed, false);
+    assert.deepEqual(Array.from(r5.selectionMap.m1).sort((a, b) => a - b), [2, 10]);
+
+    // 6. Invalid/empty target items are a safe no-op
+    const r6 = resolveContextSelectionForItems(multi, []);
+    assert.equal(r6.changed, false);
+    assert.equal(r6.isEmpty, true);
   });
 
   it('roundtrips PLANO, SUB_TIPO, ESC/ACC, TENSION, and TIPO DE MATERIAL inside exported IFC CCP_TRAY_SYSTEM PropertySet (tagged and untagged)', () => {

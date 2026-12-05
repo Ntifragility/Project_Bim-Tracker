@@ -1,8 +1,9 @@
-// Right-click context menu for the tray viewer.
+// Right-click context menu service for the tray viewer.
 //
-// Owns focus/isolate/show-all/color actions on the current selection.
-// Extracted verbatim from `src/main.js` (behaviour unchanged per R1);
-// selection and highlight helpers arrive through the shared `api` object.
+// Owns the single canonical `#viewer-context-menu` surface (focus, hide,
+// isolate, ghost isolate, section box, appearance color, show all) shared by
+// the 3D viewport and UI panels such as the Find Tags sidebar (Navisworks /
+// Revizto unified object context menu model).
 
 import { normalizeHexColor } from './helpers.js';
 
@@ -12,13 +13,48 @@ import { normalizeHexColor } from './helpers.js';
  * @param {object} api shared runtime API (populated by feature modules)
  */
 export function initContextMenu(ctx, dom, api) {
+  let fallbackSelectionMap = null;
+
   function closeViewerContextMenu() {
-    dom.viewerContextMenu.hidden = true;
+    fallbackSelectionMap = null;
+    if (dom.viewerContextMenu) {
+      dom.viewerContextMenu.hidden = true;
+    }
+  }
+
+  function getMenuSelection() {
+    const selection = api.getSelectedModelIdMap?.() || {};
+    if (api.countModelIdMapItems?.(selection) > 0) return selection;
+    if (fallbackSelectionMap && api.countModelIdMapItems?.(fallbackSelectionMap) > 0) {
+      return api.cloneModelIdMap ? api.cloneModelIdMap(fallbackSelectionMap) : fallbackSelectionMap;
+    }
+    return selection;
+  }
+
+  function resolveSingleSelectedElement(selection, fallbackElement) {
+    for (const [modelId, ids] of Object.entries(selection || {})) {
+      const values = ids instanceof Set ? Array.from(ids) : Array.isArray(ids) ? ids : [];
+      if (values.length > 0) {
+        return { modelId, localId: Number(values[0]) };
+      }
+    }
+    return fallbackElement ? { ...fallbackElement } : null;
+  }
+
+  function setFocusButtonLabel(selectionCount) {
+    if (!dom.contextFocusItem) return;
+    const label = selectionCount > 1 ? `Focus on ${selectionCount} Items` : 'Focus on Item';
+    const iconSpan = dom.contextFocusItem.querySelector?.('span[aria-hidden="true"]');
+    if (iconSpan && dom.contextFocusItem.lastChild && dom.contextFocusItem.lastChild !== iconSpan) {
+      dom.contextFocusItem.lastChild.textContent = ` ${label}`;
+    } else if (!iconSpan) {
+      dom.contextFocusItem.textContent = `◎ ${label}`;
+    }
   }
 
   function ensureModelObjectsVisible(modelIdMap) {
     for (const modelId of Object.keys(modelIdMap || {})) {
-      const modelEntry = ctx.loadedModels.find((entry) =>
+      const modelEntry = (ctx.loadedModels || []).find((entry) =>
         entry.model?.modelId === modelId ||
         entry.model?.uuid === modelId ||
         entry.uuid === modelId
@@ -28,17 +64,18 @@ export function initContextMenu(ctx, dom, api) {
       const modelObject = modelEntry.model.object || modelEntry.model;
       if (modelObject) modelObject.visible = true;
     }
-    api.refreshLoadedModelsList();
+    api.refreshLoadedModelsList?.();
   }
 
   function updateContextMenuActions() {
-    const selection = api.getSelectedModelIdMap();
+    const selection = getMenuSelection();
     const selectionCount = api.countModelIdMapItems(selection);
     const hiddenCount = ctx.engine?.visibility?.getHiddenCount?.() ?? 0;
     const isIsolated = ctx.engine?.isolation?.isIsolated?.() ?? ctx.isolationActive;
     const currentSelectionIsAlreadyIsolated = isIsolated && api.areModelIdMapsEqual(selection, ctx.lastIsolatedSelectionMap);
 
     dom.contextFocusItem.hidden = selectionCount === 0 && !ctx.selectedIfcElement;
+    setFocusButtonLabel(selectionCount);
     if (dom.contextHideItem) {
       dom.contextHideItem.hidden = selectionCount === 0;
       dom.contextHideItem.textContent = selectionCount > 1
@@ -68,6 +105,58 @@ export function initContextMenu(ctx, dom, api) {
     dom.contextShowAll.hidden = !isIsolated && hiddenCount === 0;
   }
 
+  /**
+   * Opens the canonical viewer context menu at screen coordinates `(clientX, clientY)`.
+   * Shared by the 3D viewport and floating/docked UI panels (e.g. Find Tags).
+   *
+   * @param {number} clientX
+   * @param {number} clientY
+   * @param {{ fallbackSelection?: Record<string, Set<number>> | null }} [options]
+   * @returns {boolean} true if the menu was opened
+   */
+  function openViewerContextMenu(clientX, clientY, { fallbackSelection = null } = {}) {
+    if (!dom.viewerContextMenu) return false;
+    closeViewerContextMenu();
+    if (fallbackSelection && api.countModelIdMapItems?.(fallbackSelection) > 0) {
+      fallbackSelectionMap = api.cloneModelIdMap
+        ? api.cloneModelIdMap(fallbackSelection)
+        : fallbackSelection;
+    }
+    updateContextMenuActions();
+    if (
+      dom.contextFocusItem.hidden &&
+      (dom.contextHideItem?.hidden ?? true) &&
+      (dom.contextUnhideAll?.hidden ?? true) &&
+      dom.contextIsolateItem.hidden &&
+      (dom.contextIsolateGhost?.hidden ?? true) &&
+      (dom.contextSectionBox?.hidden ?? true) &&
+      dom.contextColorControl.hidden &&
+      dom.contextShowAll.hidden
+    ) {
+      fallbackSelectionMap = null;
+      return false;
+    }
+
+    dom.viewerContextMenu.hidden = false;
+    const menuRect = dom.viewerContextMenu.getBoundingClientRect?.() || { width: 0, height: 0 };
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    dom.viewerContextMenu.style.left = `${Math.max(8, Math.min(clientX, vw - menuRect.width - 8))}px`;
+    dom.viewerContextMenu.style.top = `${Math.max(8, Math.min(clientY, vh - menuRect.height - 8))}px`;
+    const firstVisibleAction = [
+      dom.contextFocusItem,
+      dom.contextHideItem,
+      dom.contextUnhideAll,
+      dom.contextIsolateItem,
+      dom.contextIsolateGhost,
+      dom.contextSectionBox,
+      dom.contextColorControl.hidden ? null : dom.contextSelectionColor,
+      dom.contextShowAll,
+    ].filter(Boolean).find((item) => !item.hidden);
+    firstVisibleAction?.focus?.();
+    return true;
+  }
+
   function wireContextMenu() {
     ctx.engine?.visibility?.onChange?.((visState) => {
       ctx.isolationActive = visState.isolateMode !== 'none';
@@ -87,39 +176,13 @@ export function initContextMenu(ctx, dom, api) {
         event.preventDefault();
         return; // Right-drag orbit gesture — do not pop menu
       }
-      closeViewerContextMenu();
-      updateContextMenuActions();
-      if (
-        dom.contextFocusItem.hidden &&
-        (dom.contextHideItem?.hidden ?? true) &&
-        (dom.contextUnhideAll?.hidden ?? true) &&
-        dom.contextIsolateItem.hidden &&
-        (dom.contextIsolateGhost?.hidden ?? true) &&
-        (dom.contextSectionBox?.hidden ?? true) &&
-        dom.contextColorControl.hidden &&
-        dom.contextShowAll.hidden
-      ) return;
-
-      event.preventDefault();
-      dom.viewerContextMenu.hidden = false;
-      const menuRect = dom.viewerContextMenu.getBoundingClientRect();
-      dom.viewerContextMenu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - menuRect.width - 8))}px`;
-      dom.viewerContextMenu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - menuRect.height - 8))}px`;
-      const firstVisibleAction = [
-        dom.contextFocusItem,
-        dom.contextHideItem,
-        dom.contextUnhideAll,
-        dom.contextIsolateItem,
-        dom.contextIsolateGhost,
-        dom.contextSectionBox,
-        dom.contextColorControl.hidden ? null : dom.contextSelectionColor,
-        dom.contextShowAll,
-      ].filter(Boolean).find((item) => !item.hidden);
-      firstVisibleAction?.focus();
+      if (openViewerContextMenu(event.clientX, event.clientY)) {
+        event.preventDefault();
+      }
     });
 
     dom.contextHideItem?.addEventListener('click', async () => {
-      const selection = api.getSelectedModelIdMap();
+      const selection = getMenuSelection();
       const selectionCount = api.countModelIdMapItems(selection);
       closeViewerContextMenu();
       if (!selectionCount || !ctx.engine?.visibility) return;
@@ -135,7 +198,7 @@ export function initContextMenu(ctx, dom, api) {
     });
 
     dom.contextIsolateGhost?.addEventListener('click', async () => {
-      const selection = api.getSelectedModelIdMap();
+      const selection = getMenuSelection();
       const selectionCount = api.countModelIdMapItems(selection);
       closeViewerContextMenu();
       if (!selectionCount || !ctx.engine?.isolation) return;
@@ -147,10 +210,11 @@ export function initContextMenu(ctx, dom, api) {
     });
 
     dom.contextSectionBox?.addEventListener('click', async () => {
-      const selection = api.getSelectedModelIdMap();
+      const selection = getMenuSelection();
       const selectionCount = api.countModelIdMapItems(selection);
       closeViewerContextMenu();
       if (!selectionCount || !ctx.engine?.section) return;
+      ensureModelObjectsVisible(selection);
       await ctx.engine.section.setBoxToSelection(selection);
       api.updateTagAssignmentUi('Section Box fitted to selection.', 'success');
     });
@@ -174,7 +238,7 @@ export function initContextMenu(ctx, dom, api) {
     });
 
     dom.contextIsolateItem.addEventListener('click', async () => {
-      const selection = api.getSelectedModelIdMap();
+      const selection = getMenuSelection();
       const selectionCount = api.countModelIdMapItems(selection);
       closeViewerContextMenu();
       if (!selectionCount) return;
@@ -224,9 +288,11 @@ export function initContextMenu(ctx, dom, api) {
     });
 
     dom.contextFocusItem.addEventListener('click', async () => {
-      const selection = api.getSelectedModelIdMap();
+      const selection = getMenuSelection();
       const selectionCount = api.countModelIdMapItems(selection);
-      const element = ctx.selectedIfcElement ? { ...ctx.selectedIfcElement } : null;
+      const element = selectionCount === 1
+        ? resolveSingleSelectedElement(selection, ctx.selectedIfcElement)
+        : (ctx.selectedIfcElement ? { ...ctx.selectedIfcElement } : null);
       closeViewerContextMenu();
 
       if (selectionCount > 1 || (!element && selectionCount > 0)) {
@@ -247,18 +313,26 @@ export function initContextMenu(ctx, dom, api) {
 
       if (!element) return;
 
-      const modelEntry = ctx.loadedModels.find((entry) =>
-        entry.model?.modelId === element.modelId ||
-        entry.model?.uuid === element.modelId ||
-        entry.uuid === element.modelId
-      );
-      if (!modelEntry) return;
+      const modelEntry =
+        api.findLoadedModelEntry?.(element.modelId) ||
+        (ctx.loadedModels || []).find((entry) =>
+          entry.model?.modelId === element.modelId ||
+          entry.model?.uuid === element.modelId ||
+          entry.uuid === element.modelId
+        );
+      if (!modelEntry) {
+        if (selectionCount > 0 && typeof ctx.engine?.focusOnSelection === 'function') {
+          ensureModelObjectsVisible(selection);
+          await ctx.engine.focusOnSelection(selection);
+        }
+        return;
+      }
 
       if (!modelEntry.visible) {
         modelEntry.visible = true;
         const modelObject = modelEntry.model.object || modelEntry.model;
         if (modelObject) modelObject.visible = true;
-        api.refreshLoadedModelsList();
+        api.refreshLoadedModelsList?.();
       }
 
       const modelId = modelEntry.model.modelId || modelEntry.model.uuid || element.modelId;
@@ -270,27 +344,33 @@ export function initContextMenu(ctx, dom, api) {
           true,
           true,
         );
+        ctx.currentSelectionMap = { [modelId]: new Set([Number(element.localId)]) };
         ctx.activeModel = modelEntry.model;
-        await api.displayElementProperties(modelEntry.model, element.localId, modelEntry.name);
-        ctx.selectedIfcElement = await api.readElementIdentity(modelEntry.model, element.localId, modelEntry.name);
-        ctx.routingController.setSelectedElement(modelEntry.model, element.localId);
+        await api.displayElementProperties?.(modelEntry.model, element.localId, modelEntry.name);
+        ctx.selectedIfcElement = await api.readElementIdentity?.(modelEntry.model, element.localId, modelEntry.name);
+        ctx.routingController?.setSelectedElement?.(modelEntry.model, element.localId);
         await api.zoomToElementInModel(modelEntry.model, element.localId);
-        api.updateTagAssignmentUi(`Focused on element #${element.localId}.`);
+        api.updateTagAssignmentUi?.(`Focused on element #${element.localId}.`);
       } catch (error) {
         console.warn('[Focus on Item] Failed:', error);
-        api.updateTagAssignmentUi(`Warning: element #${element.localId} could not be focused.`, 'warning');
+        api.updateTagAssignmentUi?.(`Warning: element #${element.localId} could not be focused.`, 'warning');
       } finally {
         ctx.highlighter.isProgrammaticSelect = false;
       }
     });
 
+    // Capture-phase outside-click dismissal ensures clicking inside floating
+    // overlay panels that stop pointerdown bubbling (e.g. Find Tags, Lateral
+    // Dock, Revizto Toolbar) still dismisses an open context menu.
     document.addEventListener('pointerdown', (event) => {
-      if (!dom.viewerContextMenu.hidden && !dom.viewerContextMenu.contains(event.target)) {
+      if (dom.viewerContextMenu && !dom.viewerContextMenu.hidden && !dom.viewerContextMenu.contains(event.target)) {
         closeViewerContextMenu();
       }
-    });
+    }, true);
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') closeViewerContextMenu();
+      if (event.key === 'Escape' && !event.defaultPrevented && dom.viewerContextMenu && !dom.viewerContextMenu.hidden) {
+        closeViewerContextMenu();
+      }
     });
     window.addEventListener('blur', closeViewerContextMenu);
     window.addEventListener('resize', closeViewerContextMenu);
@@ -298,9 +378,11 @@ export function initContextMenu(ctx, dom, api) {
 
   api.ensureModelObjectsVisible = ensureModelObjectsVisible;
   api.closeViewerContextMenu = closeViewerContextMenu;
+  api.openViewerContextMenu = openViewerContextMenu;
 
   return {
     closeViewerContextMenu,
+    openViewerContextMenu,
     ensureModelObjectsVisible,
     updateContextMenuActions,
     wireContextMenu,

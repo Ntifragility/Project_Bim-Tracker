@@ -155,8 +155,11 @@ test('engine exposes Phase-B APIs (selection, perf, appearanceHistory)', async (
 test('Right Click -> Focus on Item is wired in both Tray and Conduit context menus', () => {
   const trayMenu = fs.readFileSync(path.resolve('src/ui/context-menu.js'), 'utf8');
   const conduitMenu = fs.readFileSync(path.resolve('conduit-takeoff/src/ui/context-menu.js'), 'utf8');
+  const tagFinder = fs.readFileSync(path.resolve('src/ui/tag-finder-panel.js'), 'utf8');
   assert.ok(trayMenu.includes('contextFocusItem'));
   assert.ok(trayMenu.includes('focusOnSelection'));
+  assert.ok(trayMenu.includes('openViewerContextMenu'));
+  assert.ok(tagFinder.includes('openViewerContextMenu'));
   assert.ok(conduitMenu.includes('contextFocusItem'));
   assert.ok(conduitMenu.includes('focusOnSelection'));
   assert.ok(conduitMenu.includes('focusOnBox'));
