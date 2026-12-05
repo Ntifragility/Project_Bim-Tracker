@@ -1,0 +1,57 @@
+{
+  "module": "ifc",
+  "feature": "element-export",
+  "spec": "docs/specs/tray/ifc-element-export.md",
+  "notes": "Golden vectors for standalone per-element IFC STEP subgraph slicing and deterministic element file naming. Shared contract for JS (src/ifc/ifc-element-exporter.js) and future Rust port (crates/ifc-io).",
+  "namingCases": [
+    {
+      "id": "name-tagged-element",
+      "input": { "expressId": 3192, "elementTag": "CT01.01.03", "name": "Ladder Tray:600x100:12345", "ifcType": "IFCBUILDINGELEMENTPART" },
+      "expected": "CT01.01.03_3192.ifc"
+    },
+    {
+      "id": "name-untagged-with-revit-name",
+      "input": { "expressId": 48, "elementTag": "", "name": "Cable Tray: 600/100 *Straight*", "ifcType": "IFCCABLECARRIERSEGMENT" },
+      "expected": "Cable_Tray_600_100_Straight_48.ifc"
+    },
+    {
+      "id": "name-fallback-to-ifc-type",
+      "input": { "expressId": 105, "elementTag": "", "name": "", "ifcType": "IFCBUILDINGELEMENTPART" },
+      "expected": "IFCBUILDINGELEMENTPART_105.ifc"
+    },
+    {
+      "id": "name-long-truncation",
+      "input": { "expressId": 999, "elementTag": "", "name": "Very Long Cable Tray Family Name With Many Descriptive Tokens That Exceeds Sixty Four Characters Easily", "ifcType": "IFCCABLECARRIERSEGMENT" },
+      "expectedMaxLength": 76,
+      "expectedSuffix": "_999.ifc"
+    }
+  ],
+  "sliceCases": [
+    {
+      "id": "revizto-parent-assembly-shared-pset-and-style",
+      "description": "Revizto-style IfcBuildingElementPart with parent IfcElementAssembly, parent Revit Type Pset, shared IfcRelDefinesByProperties, IfcStyledItem, quoted #999 literal, and unselected sibling.",
+      "ifc": "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [CoordinationView_V2.0]'),'2;1');\nFILE_NAME('Revizto_Trays.ifc','2026-12-05T00:00:00',(''),(''),'Revizto','','');\nFILE_SCHEMA(('IFC2X3'));\nENDSEC;\nDATA;\n#1=IFCPROJECT('0ProjGuid0000000000001',$,'Tray Project',$,$,$,$,(#11),#7);\n#2=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n#7=IFCUNITASSIGNMENT((#2));\n#8=IFCCARTESIANPOINT((0.,0.,0.));\n#9=IFCDIRECTION((0.,0.,1.));\n#10=IFCDIRECTION((1.,0.,0.));\n#11=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#12,$);\n#12=IFCAXIS2PLACEMENT3D(#8,#9,#10);\n#13=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#11,$,.MODEL_VIEW.,$);\n#21=IFCAXIS2PLACEMENT3D(#8,$,$);\n#22=IFCLOCALPLACEMENT($,#21);\n#23=IFCSITE('1SiteGuid0000000000001',$,'Site',$,$,#22,$,$,.ELEMENT.,$,$,$,$,$);\n#25=IFCLOCALPLACEMENT(#22,#21);\n#26=IFCBUILDING('2BldgGuid0000000000001',$,'Building',$,$,#25,$,$,.ELEMENT.,$,$,$);\n#27=IFCLOCALPLACEMENT(#25,#21);\n#28=IFCBUILDINGSTOREY('3StryGuid0000000000001',$,'Level 1',$,$,#27,$,$,.ELEMENT.,0.);\n#30=IFCRELAGGREGATES('4Agg1Guid0000000000001',$,$,$,#1,(#23));\n#31=IFCRELAGGREGATES('4Agg2Guid0000000000002',$,$,$,#23,(#26));\n#32=IFCRELAGGREGATES('4Agg3Guid0000000000003',$,$,$,#26,(#28));\n#40=IFCLOCALPLACEMENT(#27,#21);\n#41=IFCCARTESIANPOINT((0.,0.));\n#42=IFCAXIS2PLACEMENT2D(#41,$);\n#43=IFCRECTANGLEPROFILEDEF(.AREA.,$,#42,600.,100.);\n#44=IFCEXTRUDEDAREASOLID(#43,#12,#9,2000.);\n#45=IFCSHAPEREPRESENTATION(#13,'Body','SweptSolid',(#44));\n#46=IFCPRODUCTDEFINITIONSHAPE($,$,(#45));\n#47=IFCCOLOURRGB($,0.1,0.6,0.9);\n#48=IFCSURFACESTYLERENDERING(#47,0.,$,$,$,$,$,$,.NOTDEFINED.);\n#49=IFCSURFACESTYLE('TrayBlue',.BOTH.,(#48));\n#50=IFCPRESENTATIONSTYLEASSIGNMENT((#49));\n#51=IFCSTYLEDITEM(#44,(#50),$);\n#60=IFCELEMENTASSEMBLY('5AssmGuid0000000000001',$,'Cable Tray 600x100 #999',$,'Ladder:600x100',#40,$,$,$,.NOTDEFINED.);\n#61=IFCBUILDINGELEMENTPART('6PartGuid0000000000001',$,'Tray Segment A',$,'Ladder:600x100',#40,#46,'1001');\n#62=IFCRECTANGLEPROFILEDEF(.AREA.,$,#42,300.,100.);\n#63=IFCEXTRUDEDAREASOLID(#62,#12,#9,5000.);\n#64=IFCSHAPEREPRESENTATION(#13,'Body','SweptSolid',(#63));\n#65=IFCPRODUCTDEFINITIONSHAPE($,$,(#64));\n#66=IFCBUILDINGELEMENTPART('6PartGuid0000000000002',$,'Tray Segment B',$,'Ladder:300x100',#40,#65,'1002');\n#70=IFCRELAGGREGATES('7AggPGuid0000000000001',$,$,$,#60,(#61,#66));\n#71=IFCRELCONTAINEDINSPATIALSTRUCTURE('7CntGuid0000000000001',$,$,$,(#60),#28);\n#80=IFCPROPERTYSINGLEVALUE('Family',$,IFCLABEL('Ladder Cable Tray'),$);\n#81=IFCPROPERTYSINGLEVALUE('Type Id',$,IFCINTEGER(55120),$);\n#82=IFCPROPERTYSET('8PsetGuid0000000000001',$,'Revit Type',$,(#80,#81));\n#83=IFCRELDEFINESBYPROPERTIES('8Rel1Guid0000000000001',$,$,$,(#60),#82);\n#84=IFCPROPERTYSINGLEVALUE('Width',$,IFCLENGTHMEASURE(600.),$);\n#85=IFCPROPERTYSINGLEVALUE('Length',$,IFCLENGTHMEASURE(2000.),$);\n#86=IFCPROPERTYSET('8PsetGuid0000000000002',$,'Dimensions',$,(#84,#85));\n#87=IFCRELDEFINESBYPROPERTIES('8Rel2Guid0000000000002',$,$,$,(#61,#66),#86);\n#88=IFCPROPERTYSINGLEVALUE('SiblingSecret',$,IFCLABEL('OnlyForB'),$);\n#89=IFCPROPERTYSET('8PsetGuid0000000000003',$,'SiblingOnlyPset',$,(#88));\n#90=IFCRELDEFINESBYPROPERTIES('8Rel3Guid0000000000003',$,$,$,(#66),#89);\n#91=IFCMATERIAL('Galvanized Steel');\n#92=IFCRELASSOCIATESMATERIAL('9MatGuid0000000000001',$,$,$,(#61,#66),#91);\nENDSEC;\nEND-ISO-10303-21;\n",
+      "targetExpressId": 61,
+      "expectedSchema": "IFC2X3",
+      "expectedGlobalId": "6PartGuid0000000000001",
+      "expectedIfcType": "IFCBUILDINGELEMENTPART",
+      "mustIncludeIds": [1, 2, 7, 11, 23, 26, 28, 30, 31, 32, 44, 46, 51, 60, 61, 70, 71, 80, 81, 82, 83, 84, 85, 86, 87, 91, 92],
+      "mustExcludeIds": [62, 63, 64, 65, 66, 88, 89, 90],
+      "mustPruneSiblingFromRelIds": [70, 87, 92],
+      "forbiddenRefId": 66
+    },
+    {
+      "id": "multiline-step-and-type-object",
+      "description": "Multi-line STEP entities with IfcRelDefinesByType and IfcMapConversion georeferencing.",
+      "ifc": "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [DesignTransferView]'),'2;1');\nFILE_NAME('MultiLine.ifc','2026-12-05T00:00:00',(''),(''),'','','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCPROJECT('0ProjGuid0000000000002',$,'GeoProject',$,$,$,$,(#11),#7);\n#2=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n#7=IFCUNITASSIGNMENT((#2));\n#8=IFCCARTESIANPOINT((0.,0.,0.));\n#11=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#12,$);\n#12=IFCAXIS2PLACEMENT3D(#8,$,$);\n#14=IFCPROJECTEDCRS('EPSG:32718',$,$,$,$,$,$);\n#15=IFCMAPCONVERSION(#11,#14,300000.,8600000.,100.,1.,0.,1.);\n#20=IFCLOCALPLACEMENT($,#12);\n#21=IFCSITE('1SiteGuid0000000000002',$,'Site',$,$,#20,$,$,.ELEMENT.,$,$,$,$,$);\n#22=IFCRELAGGREGATES('2AggGuid0000000000002',$,$,$,#1,(#21));\n#30=IFCCABLECARRIERSEGMENTTYPE('3TypeGuid0000000000001',$,'Ladder 600',$,$,(#31),$,'55120',$,.CABLELADDERSEGMENT.);\n#31=IFCPROPERTYSET(\n  '3TPsetGuid00000000001',\n  $,\n  'Pset_CableCarrierSegmentTypeCommon',\n  $,\n  (#32)\n);\n#32=IFCPROPERTYSINGLEVALUE('NominalWidth',$,IFCLENGTHMEASURE(0.6),$);\n#40=IFCCABLECARRIERSEGMENT(\n  '4Seg1Guid0000000000001',\n  $,\n  'Straight 600mm',\n  $,\n  'Ladder:600',\n  #20,\n  $,\n  '2001',\n  .CABLELADDERSEGMENT.\n);\n#41=IFCCABLECARRIERSEGMENT('4Seg2Guid0000000000002',$,'Straight 300mm',$,'Ladder:300',#20,$,'2002',.CABLELADDERSEGMENT.);\n#42=IFCRELDEFINESBYTYPE('4RelTGuid0000000000001',$,$,$,(#40,#41),#30);\n#43=IFCRELCONTAINEDINSPATIALSTRUCTURE('4CntGuid0000000000002',$,$,$,(#40,#41),#21);\nENDSEC;\nEND-ISO-10303-21;\n",
+      "targetExpressId": 40,
+      "expectedSchema": "IFC4",
+      "expectedGlobalId": "4Seg1Guid0000000000001",
+      "expectedIfcType": "IFCCABLECARRIERSEGMENT",
+      "mustIncludeIds": [1, 2, 7, 11, 14, 15, 20, 21, 22, 30, 31, 32, 40, 42, 43],
+      "mustExcludeIds": [41],
+      "mustPruneSiblingFromRelIds": [42, 43],
+      "forbiddenRefId": 41
+    }
+  ]
+}
