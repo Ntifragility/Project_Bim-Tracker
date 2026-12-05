@@ -222,7 +222,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
   const STREAM_TO_SERVER_BYTES = 200 * 1024 * 1024;
 
   // Loader function
-  async function loadModel(buffer, name, sizeFormatted) {
+  async function loadModel(buffer, name, sizeFormatted, { sourceFile = null } = {}) {
     const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     const isZlibFrag =
       bytes.byteLength >= 2 &&
@@ -286,6 +286,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
         byteLength: bytes.byteLength,
         model,
         sourceIfcBytes,
+        sourceFile,
         existingProjectTags: extractTraySystemAssignmentsFromIfc(bytes),
         visible: true,
       };
@@ -567,6 +568,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
             size: formatBytes(file.size),
             model,
             sourceIfcBytes: null,
+            sourceFile: file,
             existingProjectTags: new Map(),
             visible: true,
           });
@@ -620,7 +622,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
           if (lowerName.endsWith('.frag')) {
             await loadFrag(buffer, file.name, formatBytes(file.size));
           } else {
-            await loadModel(buffer, file.name, formatBytes(file.size));
+            await loadModel(buffer, file.name, formatBytes(file.size), { sourceFile: file });
           }
         } catch (err) {
           console.error(`Failed to load ${file.name}:`, err);

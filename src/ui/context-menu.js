@@ -6,6 +6,7 @@
 // Revizto unified object context menu model).
 
 import { normalizeHexColor } from './helpers.js';
+import { exportSelectedElementsAsIndividualIfcs } from './unified-export.js';
 
 /**
  * @param {object} ctx app context (`src/ui/context.js`)
@@ -102,6 +103,12 @@ export function initContextMenu(ctx, dom, api) {
     dom.contextColorControl.hidden = selectionCount === 0;
     dom.contextSelectionColor.value = ctx.selectedAppearanceColor;
     dom.contextColorHex.value = ctx.selectedAppearanceColor.toUpperCase();
+    if (dom.contextExportElements) {
+      dom.contextExportElements.hidden = selectionCount === 0;
+      dom.contextExportElements.textContent = selectionCount > 1
+        ? `⬇ Export ${selectionCount} Individual IFCs (.zip)`
+        : '⬇ Export Selected IFC';
+    }
     dom.contextShowAll.hidden = !isIsolated && hiddenCount === 0;
   }
 
@@ -131,6 +138,7 @@ export function initContextMenu(ctx, dom, api) {
       (dom.contextIsolateGhost?.hidden ?? true) &&
       (dom.contextSectionBox?.hidden ?? true) &&
       dom.contextColorControl.hidden &&
+      (dom.contextExportElements?.hidden ?? true) &&
       dom.contextShowAll.hidden
     ) {
       fallbackSelectionMap = null;
@@ -151,6 +159,7 @@ export function initContextMenu(ctx, dom, api) {
       dom.contextIsolateGhost,
       dom.contextSectionBox,
       dom.contextColorControl.hidden ? null : dom.contextSelectionColor,
+      dom.contextExportElements,
       dom.contextShowAll,
     ].filter(Boolean).find((item) => !item.hidden);
     firstVisibleAction?.focus?.();
@@ -262,6 +271,57 @@ export function initContextMenu(ctx, dom, api) {
         api.updateTagAssignmentUi('Warning: selected elements could not be isolated.', 'warning');
       }
     });
+
+    async function exportElementsForSelection(explicitSelection = null) {
+      api.propertiesPalette?.flushPendingEdits?.();
+      const selection = explicitSelection || getMenuSelection();
+      const selectionCount = api.countModelIdMapItems?.(selection) ?? 0;
+      if (!selectionCount) {
+        api.updateTagAssignmentUi?.('Select one or more elements to export individual IFC files.', 'warning');
+        return null;
+      }
+      try {
+        api.updateTagAssignmentUi?.(
+          `Exporting ${selectionCount} individual IFC file${selectionCount === 1 ? '' : 's'}…`,
+          'info',
+        );
+        const result = await exportSelectedElementsAsIndividualIfcs({
+          selectionMap: selection,
+          loadedModels: ctx.loadedModels || [],
+          pendingIfcPropertyEdits: ctx.pendingIfcPropertyEdits || new Map(),
+          pendingIfcColorEdits: ctx.pendingIfcColorEdits || new Map(),
+          tagAssignments: ctx.tagAssignments || new Map(),
+          includeStagedEdits: true,
+        });
+        if (result.exportedCount > 0) {
+          const skipNote = result.skippedCount > 0 ? ` (${result.skippedCount} skipped)` : '';
+          api.updateTagAssignmentUi?.(
+            `Exported ${result.exportedCount} element IFC${result.exportedCount === 1 ? '' : 's'} → ${result.archiveName}${skipNote}.`,
+            'success',
+          );
+        } else if (result.missingSourceModels.length > 0) {
+          api.updateTagAssignmentUi?.(
+            `Cannot export STEP IFC for ${result.missingSourceModels.join(', ')}: original .ifc source is unavailable (loaded as .frag only).`,
+            'warning',
+          );
+        } else {
+          api.updateTagAssignmentUi?.('Warning: selected elements could not be exported from the source IFC.', 'warning');
+        }
+        return result;
+      } catch (error) {
+        console.warn('[Export Elements] Failed:', error);
+        api.updateTagAssignmentUi?.(`Warning: element IFC export failed (${error?.message || error}).`, 'warning');
+        return null;
+      }
+    }
+
+    dom.contextExportElements?.addEventListener('click', async () => {
+      const selection = getMenuSelection();
+      closeViewerContextMenu();
+      await exportElementsForSelection(selection);
+    });
+
+    api.exportSelectedElementsAsIndividualIfcs = exportElementsForSelection;
 
     dom.contextShowAll.addEventListener('click', async () => {
       closeViewerContextMenu();
