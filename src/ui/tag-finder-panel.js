@@ -15,6 +15,7 @@ import {
   buildModelIdMapFromItems,
   groupItemsByField,
   toggleItemsInSelectionMap,
+  resolveContextSelectionForItems,
 } from '../tagging/tag-search.js';
 
 export function initTagFinderPanel(ctx, dom, api) {
@@ -235,6 +236,33 @@ export function initTagFinderPanel(ctx, dom, api) {
     }
   }
 
+  async function handleContextMenuForItems(event, items) {
+    event.preventDefault();
+    event.stopPropagation();
+    const clientX = event.clientX;
+    const clientY = event.clientY;
+    const current = api.getSelectedModelIdMap?.() || {};
+    const { changed, isEmpty, selectionMap } = resolveContextSelectionForItems(current, items);
+    if (isEmpty) return;
+
+    if (changed) {
+      if (items.length === 1 && typeof api.selectElementFromUi === 'function') {
+        await api.selectElementFromUi(items[0].modelId, Number(items[0].localId), {
+          source: 'tag-finder',
+          additive: false,
+          zoom: false,
+        });
+      } else {
+        await applyNextSelectionMap(selectionMap);
+      }
+      render();
+    }
+
+    api.openViewerContextMenu?.(clientX, clientY, {
+      fallbackSelection: selectionMap,
+    });
+  }
+
   function syncFilterOptions(allItems) {
     const populate = (sel, values, currentVal) => {
       sel.innerHTML = '';
@@ -276,6 +304,7 @@ export function initTagFinderPanel(ctx, dom, api) {
       const isExpanded = expandedGroups.has(grp.key);
 
       const grpHeader = document.createElement('div');
+      grpHeader.dataset.tagGroup = grp.key;
       grpHeader.style.cssText =
         'display:flex;align-items:center;gap:6px;padding:5px 7px;cursor:pointer;' +
         'background:rgba(30,41,59,0.85);user-select:none;';
@@ -338,6 +367,9 @@ export function initTagFinderPanel(ctx, dom, api) {
         else expandedGroups.add(grp.key);
         render();
       });
+      grpHeader.addEventListener('contextmenu', (e) => {
+        void handleContextMenuForItems(e, grp.items);
+      });
 
       grpHeader.append(arrow, grpCheck, grpTitle, grpCount, btnGrpIso, btnGrpHide);
       grpWrap.appendChild(grpHeader);
@@ -351,6 +383,9 @@ export function initTagFinderPanel(ctx, dom, api) {
           const item = grp.items[i];
           const checked = isItemSelected(selMap, item);
           const childRow = document.createElement('div');
+          childRow.dataset.tagRow = 'tree';
+          childRow.dataset.localId = String(item.localId);
+          childRow.dataset.selected = checked ? 'true' : 'false';
           childRow.style.cssText =
             `display:flex;align-items:center;gap:6px;padding:3px 5px;border-radius:3px;cursor:pointer;` +
             `background:${checked ? 'rgba(56,189,248,0.18)' : 'transparent'};`;
@@ -393,6 +428,9 @@ export function initTagFinderPanel(ctx, dom, api) {
               zoom: true,
             });
           });
+          childRow.addEventListener('contextmenu', (e) => {
+            void handleContextMenuForItems(e, [item]);
+          });
 
           childRow.append(itemCheck, tagSpan, metaSpan);
           childrenBox.appendChild(childRow);
@@ -413,20 +451,27 @@ export function initTagFinderPanel(ctx, dom, api) {
   }
 
   function renderFlatSearchView(matches) {
+    const selMap = api.getSelectedModelIdMap?.() || {};
     const cap = Math.min(matches.length, 300);
     for (let i = 0; i < cap; i++) {
       const item = matches[i];
+      const isSelected = isItemSelected(selMap, item);
+      const baseBg = isSelected ? 'rgba(56,189,248,0.22)' : 'rgba(30,41,59,0.55)';
+      const baseBorder = isSelected ? 'rgba(56,189,248,0.55)' : 'transparent';
       const row = document.createElement('div');
+      row.dataset.tagRow = 'search';
+      row.dataset.localId = String(item.localId);
+      row.dataset.selected = isSelected ? 'true' : 'false';
       row.style.cssText =
         'display:grid;grid-template-columns:1.25fr 0.9fr 1fr;gap:6px;padding:5px 6px;border-radius:4px;' +
-        'cursor:pointer;background:rgba(30,41,59,0.55);border:1px solid transparent;align-items:center;';
+        `cursor:pointer;background:${baseBg};border:1px solid ${baseBorder};align-items:center;`;
       row.addEventListener('mouseenter', () => {
-        row.style.background = 'rgba(56,189,248,0.16)';
-        row.style.borderColor = 'rgba(56,189,248,0.45)';
+        row.style.background = isSelected ? 'rgba(56,189,248,0.28)' : 'rgba(56,189,248,0.16)';
+        row.style.borderColor = 'rgba(56,189,248,0.65)';
       });
       row.addEventListener('mouseleave', () => {
-        row.style.background = 'rgba(30,41,59,0.55)';
-        row.style.borderColor = 'transparent';
+        row.style.background = baseBg;
+        row.style.borderColor = baseBorder;
       });
 
       const tagCell = document.createElement('span');
@@ -467,6 +512,10 @@ export function initTagFinderPanel(ctx, dom, api) {
         });
       });
 
+      row.addEventListener('contextmenu', (e) => {
+        void handleContextMenuForItems(e, [item]);
+      });
+
       listEl.appendChild(row);
     }
 
@@ -494,8 +543,8 @@ export function initTagFinderPanel(ctx, dom, api) {
     filterRow.style.display = isTree ? 'none' : 'grid';
     listHeader.style.display = isTree ? 'none' : 'grid';
     footerHint.textContent = isTree
-      ? 'Check groups or items to select/unselect in 3D  ·  Double-click item: Zoom'
-      : 'Click: Select  ·  Ctrl+Click: Multi-select  ·  Double-click: Zoom';
+      ? 'Check groups/items to select  ·  Right-click: Focus / Actions  ·  Double-click: Zoom'
+      : 'Click: Select  ·  Right-click: Focus / Actions  ·  Double-click: Zoom';
 
     for (const b of [btnGroupPlano, btnGroupSystem, btnGroupSubTipo]) {
       const active = b.dataset.groupBy === groupBy;

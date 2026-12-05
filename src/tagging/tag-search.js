@@ -183,3 +183,45 @@ export function toggleItemsInSelectionMap(currentMap = {}, items = [], shouldSel
   return next;
 }
 
+/**
+ * Pure Navisworks / Revizto right-click selection policy for Find Tags (and any
+ * future tree/list panel).
+ *
+ * - If every valid item in `targetItems` is already present in `currentMap`,
+ *   keeps `currentMap` intact so right-clicking a member of a multi-selection
+ *   acts on the whole selection.
+ * - Otherwise replaces the selection with `targetItems` so right-clicking an
+ *   unselected TAG (or partially selected group) targets it immediately.
+ *
+ * @returns {{ changed: boolean, isEmpty: boolean, selectionMap: Record<string, Set<number>> }}
+ */
+export function resolveContextSelectionForItems(currentMap = {}, targetItems = []) {
+  const targetMap = buildModelIdMapFromItems(targetItems);
+  const targetEntries = Object.entries(targetMap);
+
+  const clonedCurrent = {};
+  for (const [modelId, ids] of Object.entries(currentMap || {})) {
+    const arr = ids instanceof Set ? Array.from(ids) : Array.isArray(ids) ? ids : [];
+    if (arr.length) clonedCurrent[modelId] = new Set(arr.map(Number));
+  }
+
+  if (targetEntries.length === 0) {
+    return { changed: false, isEmpty: true, selectionMap: clonedCurrent };
+  }
+
+  const allAlreadySelected = targetEntries.every(([modelId, targetIds]) => {
+    const currentSet = clonedCurrent[modelId];
+    if (!currentSet) return false;
+    for (const id of targetIds) {
+      if (!currentSet.has(id)) return false;
+    }
+    return true;
+  });
+
+  if (allAlreadySelected) {
+    return { changed: false, isEmpty: false, selectionMap: clonedCurrent };
+  }
+
+  return { changed: true, isEmpty: false, selectionMap: targetMap };
+}
+
