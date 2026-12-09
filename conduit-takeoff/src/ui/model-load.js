@@ -125,6 +125,9 @@ export function createModelLoad({ state, els, engine, api }) {
     if (modelObject && !engine.world.scene.three.children.includes(modelObject)) {
       engine.world.scene.three.add(modelObject);
     }
+    if (state.isWireframe) {
+      engine.setWireframe?.(true);
+    }
 
     // Safely fit camera to model
     fitCameraToModel(engine, model);
@@ -169,6 +172,9 @@ export function createModelLoad({ state, els, engine, api }) {
     const modelObject = model.object || model;
     if (modelObject && !engine.world.scene.three.children.includes(modelObject)) {
       engine.world.scene.three.add(modelObject);
+    }
+    if (state.isWireframe) {
+      engine.setWireframe?.(true);
     }
 
     fitCameraToModel(engine, model);
