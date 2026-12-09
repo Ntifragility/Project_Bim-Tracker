@@ -32,6 +32,68 @@ export function createConduitRibbonDef(ctx) {
       'conduit.trace-undo',
       'conduit.trace-redo',
     ],
+    settings: [
+      {
+        id: 'diagnostics',
+        label: 'Diagnostics & Viewport',
+        items: [
+          {
+            id: 'settings.perf-hud',
+            kind: 'toggle',
+            label: 'Perf & Resources HUD',
+            description: 'Show live FPS, GPU buffers, triangles, and JS heap RAM',
+            checked: (c) => Boolean(c.api?.perfHud?.isVisible?.()),
+            onToggle: (next, c) => {
+              c.api?.perfHud?.setVisible?.(next);
+            },
+          },
+        ],
+      },
+      {
+        id: 'streaming',
+        label: 'Chunked Streaming (.fragbundle)',
+        items: [
+          {
+            id: 'settings.open-bundle',
+            kind: 'action',
+            label: 'Open Local Bundle (.fragbundle)...',
+            description: 'Stream floors or spatial zones on demand from a local folder',
+            run(c) {
+              c.api?.chunkedPanel?.openPicker?.();
+            },
+          },
+          {
+            id: 'settings.open-bundle-url',
+            kind: 'action',
+            label: 'Open Cloud Bundle URL...',
+            description: 'Stream a hosted .fragbundle over HTTPS with IndexedDB caching',
+            run(c) {
+              c.api?.chunkedPanel?.openUrlModal?.();
+            },
+          },
+          {
+            id: 'settings.desktop-compiler',
+            kind: 'action',
+            label: 'Desktop IFC Compiler (ifc2frag)...',
+            description: 'Convert heavy 200 MB+ IFC models into .fragbundle folders',
+            run(c) {
+              showDesktopCompilerModal({
+                onOpenBundle: () => c.api?.chunkedPanel?.openPicker?.(),
+              });
+            },
+          },
+          {
+            id: 'settings.clear-bundle-cache',
+            kind: 'action',
+            label: 'Clear Cloud Bundle Cache',
+            description: 'Free locally cached .fragbundle chunks from IndexedDB',
+            run(c) {
+              void c.api?.chunkedPanel?.clearCache?.();
+            },
+          },
+        ],
+      },
+    ],
     tabs: [
       // ─────────────────────────────────────────────────────────────
       // Tab: Model (keytip: M)
@@ -82,30 +144,6 @@ export function createConduitRibbonDef(ctx) {
                   tooltip: 'Open optimized .frag cache for instant loading',
                   run(c) {
                     c.api?.openFragFile?.();
-                  },
-                },
-                {
-                  id: 'conduit.open-bundle',
-                  label: 'Open Chunked Bundle',
-                  icon: 'open',
-                  size: 'small',
-                  keytip: 'MFB',
-                  tooltip: 'Open SVF2-Lite .fragbundle folder to load floors on demand',
-                  run(c) {
-                    c.api?.chunkedPanel?.openPicker?.();
-                  },
-                },
-                {
-                  id: 'conduit.convert-frag',
-                  label: 'Desktop Compiler',
-                  icon: 'export',
-                  size: 'small',
-                  keytip: 'MFX',
-                  tooltip: 'Download standalone 64-bit ifc2frag.exe to compile large 200 MB–4 GB IFCs into .fragbundle folders',
-                  run(c) {
-                    showDesktopCompilerModal({
-                      onOpenBundle: () => c.api?.chunkedPanel?.openPicker?.(),
-                    });
                   },
                 },
                 {

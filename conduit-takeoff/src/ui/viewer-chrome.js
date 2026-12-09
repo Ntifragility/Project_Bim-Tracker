@@ -446,10 +446,11 @@ export function createViewerChrome({ state, els, api }) {
       els.viewerContainer.appendChild(pill);
     }
 
-    // SVF2-Lite Chunked Bundle Panel (local / OneDrive-synced folder OR cloud HTTP URL + IndexedDB cache)
+    // SVF2-Lite Chunked Bundle Panel (hidden when idle; opened via universal Settings menu)
     if (els.viewerContainer && engine) {
       api.chunkedPanel = mountChunkedBundlePanel(els.viewerContainer, {
         engine,
+        hideWhenIdle: true,
         onStatus: (msg) => {
           if (els.statusText) els.statusText.textContent = msg;
           ribbonApi?.setStatus?.('status-text', msg);
@@ -469,6 +470,8 @@ export function createViewerChrome({ state, els, api }) {
         engine,
         chunkedManager: api.chunkedPanel?.manager,
         defaultOpen: true,
+        defaultVisible: false,
+        onVisibilityChange: () => ribbonApi?.refresh?.(),
       });
     }
 
