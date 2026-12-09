@@ -36,7 +36,10 @@ function fmtMb(bytes) {
   return mb < 1 ? `${(mb * 1024).toFixed(0)} KB` : `${mb.toFixed(1)} MB`;
 }
 
-export function mountChunkedBundlePanel(container, { engine, onStatus = null, onBundleOpened = null } = {}) {
+export function mountChunkedBundlePanel(
+  container,
+  { engine, onStatus = null, onBundleOpened = null, hideWhenIdle = true } = {},
+) {
   if (!container || typeof document === "undefined" || !engine) return null;
   if (container.querySelector("#svf2-chunk-host")) return null;
 
@@ -90,6 +93,11 @@ export function mountChunkedBundlePanel(container, { engine, onStatus = null, on
     header.innerHTML = "";
     if (!st.active) {
       body.style.display = "none";
+      if (hideWhenIdle) {
+        host.style.display = "none";
+        return;
+      }
+      host.style.display = "block";
       const btnRow = document.createElement("div");
       btnRow.style.cssText = "display:flex;gap:6px;width:100%;";
 
@@ -117,6 +125,7 @@ export function mountChunkedBundlePanel(container, { engine, onStatus = null, on
       return;
     }
 
+    host.style.display = "block";
     const titleWrap = document.createElement("div");
     titleWrap.style.cssText = "min-width:0;flex:1;";
     const streamStatus = st.totalCount > 1 && st.autoStreamEnabled ? "Streaming" : "Loaded";
@@ -460,6 +469,11 @@ export function mountChunkedBundlePanel(container, { engine, onStatus = null, on
     },
     openUrlModal() {
       showOpenUrlModal();
+    },
+    async clearCache() {
+      await sharedCache.clear();
+      sessionCacheHits = 0;
+      onStatus?.("Cleared cached cloud .fragbundle chunks.");
     },
     openBundleFromUrl,
     dispose() {
