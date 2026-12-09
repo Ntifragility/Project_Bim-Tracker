@@ -34,7 +34,10 @@ CREATE TRIGGER trg_tray_tag_registry_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_tray_tag_registry_updated_at();
 
--- Enable Row-Level Security (RLS)
+-- Enable Row-Level Security (RLS) and table-level privileges for PostgREST roles
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.tray_tag_registry TO anon, authenticated;
+
 ALTER TABLE public.tray_tag_registry ENABLE ROW LEVEL SECURITY;
 
 -- Policy template for client viewer access via Supabase publishable/anon key.
