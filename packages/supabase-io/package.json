@@ -1,0 +1,11 @@
+{
+  "name": "supabase-io",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Supabase PostgREST tag registry plugin for apps",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  }
+}
