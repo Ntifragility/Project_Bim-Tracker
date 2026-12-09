@@ -11,13 +11,17 @@ Preserve an unobstructed, CAD-native 3D viewport across **both** modules (Condui
 ## Public interface
 
 ### `packages/viewer-core/src/perf-hud.js`
+- `computePerfHudTopOffset({ containerTop, ribbonBottom, ribbonHeight, gapPx }) -> number`
+  - Pure layout solver placing `#svf2-perf-hud` `12px` directly below `#ribbon` (whether expanded or collapsed, across both full-bleed overlaid containers and flex-stacked containers), and moving straight up to `top: 12px` whenever no `#ribbon` exists or is visible.
 - `mountPerfHud(container, options?: { engine, chunkedManager?, defaultOpen?: boolean, defaultVisible?: boolean, storageKey?: string })`
   - `defaultVisible` defaults to `false` (or persisted user preference under `storageKey` when provided).
+  - Observes `#ribbon` and `container` via `ResizeObserver`, `MutationObserver` (`data-rc-collapsed`), and `window` resize events so `#svf2-perf-hud` glides dynamically whenever the ribbon collapses, expands, or is absent.
   - Pauses its `requestAnimationFrame` and `setInterval` telemetry loop whenever `visible === false` so zero CPU/GPU polling occurs while hidden.
   - Returned controller exposes:
     - `isVisible() -> boolean`
     - `setVisible(next: boolean) -> boolean`
     - `toggleVisible() -> boolean`
+    - `syncPosition() -> number`
     - `dispose() -> void`
 
 ### `packages/viewer-core/src/chunked-panel.js`

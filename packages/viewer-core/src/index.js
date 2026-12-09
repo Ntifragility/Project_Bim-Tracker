@@ -46,4 +46,4 @@ export {
 } from "./chunked-loader.js";
 export { mountChunkedBundlePanel, showDesktopCompilerModal } from "./chunked-panel.js";
 export { computeZoneFloorRects, createZoneGridOverlay } from "./zone-grid-overlay.js";
-export { mountPerfHud } from "./perf-hud.js";
+export { mountPerfHud, computePerfHudTopOffset } from "./perf-hud.js";
