@@ -32,14 +32,44 @@ function estimateSceneGpuBytes(scene) {
   return total;
 }
 
-export function mountPerfHud(container, { engine, chunkedManager = null, defaultOpen = true } = {}) {
+function readStoredVisibility(storageKey, fallback) {
+  if (!storageKey || typeof localStorage === "undefined") return Boolean(fallback);
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+  } catch { /* noop */ }
+  return Boolean(fallback);
+}
+
+function writeStoredVisibility(storageKey, visible) {
+  if (!storageKey || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(storageKey, visible ? "1" : "0");
+  } catch { /* noop */ }
+}
+
+export function mountPerfHud(
+  container,
+  {
+    engine,
+    chunkedManager = null,
+    defaultOpen = true,
+    defaultVisible = false,
+    storageKey = "covillaf:perfHudVisible",
+    onVisibilityChange = null,
+  } = {},
+) {
   if (!container || typeof document === "undefined" || !engine) return null;
   if (container.querySelector("#svf2-perf-hud")) return null;
+
+  let visible = readStoredVisibility(storageKey, defaultVisible);
 
   const host = document.createElement("div");
   host.id = "svf2-perf-hud";
   host.style.cssText =
     "position:absolute;top:56px;right:12px;z-index:26;min-width:225px;max-width:265px;" +
+    `display:${visible ? "block" : "none"};` +
     "background:rgba(15,23,42,0.88);color:#e2e8f0;border:1px solid rgba(148,163,184,0.3);" +
     "border-radius:8px;font:11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;" +
     "backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,0.35);overflow:hidden;";
@@ -55,7 +85,7 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
 
   const titleEl = document.createElement("span");
   titleEl.style.cssText = "font-weight:700;color:#38bdf8;";
-  titleEl.textContent = "📊 Perf & Resources";
+  titleEl.textContent = "Perf & Resources";
 
   const rightWrap = document.createElement("div");
   rightWrap.style.cssText = "display:flex;align-items:center;gap:5px;";
@@ -73,8 +103,17 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
     "background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:4px;" +
     "width:18px;height:18px;line-height:14px;text-align:center;cursor:pointer;font-weight:700;padding:0;";
 
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.title = "Hide Perf & Resources (re-enable anytime in Settings)";
+  closeBtn.textContent = "×";
+  closeBtn.style.cssText =
+    "background:#1e293b;color:#94a3b8;border:1px solid #334155;border-radius:4px;" +
+    "width:18px;height:18px;line-height:14px;text-align:center;cursor:pointer;font-weight:700;padding:0;";
+
   rightWrap.appendChild(modeBadge);
   rightWrap.appendChild(minBtn);
+  rightWrap.appendChild(closeBtn);
 
   header.appendChild(titleEl);
   header.appendChild(rightWrap);
@@ -99,11 +138,16 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
   });
   header.addEventListener("click", toggleOpen);
 
-  // Rolling FPS tracker (independent rAF, zero interference with engine)
+  // Rolling FPS tracker & interval loop (suspended completely whenever visible === false)
   const frameTimes = [];
   let rafId = null;
+  let timerId = null;
   let lastFrameTs = performance.now();
   function onFrame(now) {
+    if (!visible) {
+      rafId = null;
+      return;
+    }
     const dt = now - lastFrameTs;
     lastFrameTs = now;
     if (dt > 0 && dt < 2000) {
@@ -112,7 +156,6 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
     }
     rafId = requestAnimationFrame(onFrame);
   }
-  rafId = requestAnimationFrame(onFrame);
 
   let cachedGpuBytes = 0;
   let lastGpuScanAt = 0;
@@ -199,15 +242,64 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
       `</div>`;
   }
 
-  const timerId = setInterval(updateHud, 400);
-  const unsub = chunkedManager?.subscribe?.(() => updateHud());
-  updateHud();
+  function startPolling() {
+    if (timerId == null) {
+      timerId = setInterval(updateHud, 400);
+    }
+    if (rafId == null && typeof requestAnimationFrame === "function") {
+      lastFrameTs = performance.now();
+      frameTimes.length = 0;
+      rafId = requestAnimationFrame(onFrame);
+    }
+  }
+
+  function stopPolling() {
+    if (timerId != null) {
+      clearInterval(timerId);
+      timerId = null;
+    }
+    if (rafId != null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function setVisible(next) {
+    const target = Boolean(next);
+    if (visible === target) return visible;
+    visible = target;
+    writeStoredVisibility(storageKey, visible);
+    host.style.display = visible ? "block" : "none";
+    if (visible) {
+      startPolling();
+      updateHud();
+    } else {
+      stopPolling();
+    }
+    onVisibilityChange?.(visible);
+    return visible;
+  }
+
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setVisible(false);
+  });
+
+  const unsub = chunkedManager?.subscribe?.(() => {
+    if (visible) updateHud();
+  });
+  if (visible) {
+    startPolling();
+    updateHud();
+  }
   container.appendChild(host);
 
   return {
+    isVisible: () => visible,
+    setVisible,
+    toggleVisible: () => setVisible(!visible),
     dispose() {
-      clearInterval(timerId);
-      if (rafId != null) cancelAnimationFrame(rafId);
+      stopPolling();
       unsub?.();
       host.remove();
     },
