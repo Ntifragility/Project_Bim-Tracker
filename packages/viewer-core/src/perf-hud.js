@@ -32,17 +32,130 @@ function estimateSceneGpuBytes(scene) {
   return total;
 }
 
-export function mountPerfHud(container, { engine, chunkedManager = null, defaultOpen = true } = {}) {
+function readStoredVisibility(storageKey, fallback) {
+  if (!storageKey || typeof localStorage === "undefined") return Boolean(fallback);
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+  } catch { /* noop */ }
+  return Boolean(fallback);
+}
+
+function writeStoredVisibility(storageKey, visible) {
+  if (!storageKey || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(storageKey, visible ? "1" : "0");
+  } catch { /* noop */ }
+}
+
+/**
+ * Pure vertical offset solver so `#svf2-perf-hud` always sits `gapPx` below the
+ * bottom edge of the horizontal main ribbon (whether expanded or collapsed),
+ * and moves straight to the top (`gapPx`) when no ribbon is present or visible.
+ */
+export function computePerfHudTopOffset({
+  containerTop = 0,
+  ribbonBottom = null,
+  ribbonHeight = null,
+  gapPx = 12,
+} = {}) {
+  const safeGap = Math.max(0, Number(gapPx) || 12);
+  if (
+    ribbonBottom === null ||
+    ribbonBottom === undefined ||
+    !Number.isFinite(Number(ribbonBottom)) ||
+    (ribbonHeight !== null && ribbonHeight !== undefined && Number(ribbonHeight) <= 0)
+  ) {
+    return safeGap;
+  }
+  const overlap = Math.max(0, Math.ceil(Number(ribbonBottom) - Number(containerTop || 0)));
+  return overlap + safeGap;
+}
+
+function resolveRibbonElements(doc) {
+  if (!doc) return { hostEl: null, barEl: null };
+  const byId = doc.getElementById?.("ribbon") || null;
+  const rcRibbon = doc.querySelector?.("#ribbon .rc-ribbon, .rc-ribbon") || null;
+  return {
+    hostEl: byId || rcRibbon?.parentElement || null,
+    barEl: rcRibbon || byId || null,
+  };
+}
+
+export function mountPerfHud(
+  container,
+  {
+    engine,
+    chunkedManager = null,
+    defaultOpen = true,
+    defaultVisible = false,
+    storageKey = "covillaf:perfHudVisible",
+    onVisibilityChange = null,
+  } = {},
+) {
   if (!container || typeof document === "undefined" || !engine) return null;
   if (container.querySelector("#svf2-perf-hud")) return null;
+
+  let visible = readStoredVisibility(storageKey, defaultVisible);
 
   const host = document.createElement("div");
   host.id = "svf2-perf-hud";
   host.style.cssText =
-    "position:absolute;top:56px;right:12px;z-index:26;min-width:225px;max-width:265px;" +
+    "position:absolute;top:var(--svf2-perf-top, var(--svf2-perf-ribbon-fallback, 12px));right:12px;" +
+    "z-index:48;min-width:225px;max-width:265px;" +
+    `display:${visible ? "block" : "none"};` +
+    "transition:top 0.14s ease;" +
     "background:rgba(15,23,42,0.88);color:#e2e8f0;border:1px solid rgba(148,163,184,0.3);" +
     "border-radius:8px;font:11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;" +
     "backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,0.35);overflow:hidden;";
+
+  const doc = container.ownerDocument || (typeof document !== "undefined" ? document : null);
+
+  function syncTopPosition() {
+    ensureRibbonObservers();
+    const cRect = typeof container.getBoundingClientRect === "function"
+      ? container.getBoundingClientRect()
+      : { top: 0 };
+    const { hostEl, barEl } = resolveRibbonElements(doc);
+    if (!hostEl && !barEl) {
+      host.style.setProperty("--svf2-perf-top", "12px");
+      return 12;
+    }
+
+    if (hostEl?.hidden) {
+      host.style.setProperty("--svf2-perf-top", "12px");
+      return 12;
+    }
+
+    const measureEl = barEl || hostEl;
+    if (measureEl && typeof measureEl.getBoundingClientRect === "function") {
+      const rRect = measureEl.getBoundingClientRect();
+      if (rRect.height > 0) {
+        const topPx = computePerfHudTopOffset({
+          containerTop: cRect?.top || 0,
+          ribbonBottom: rRect.bottom,
+          ribbonHeight: rRect.height,
+          gapPx: 12,
+        });
+        host.style.setProperty("--svf2-perf-top", `${topPx}px`);
+        return topPx;
+      }
+
+      if (typeof getComputedStyle === "function") {
+        try {
+          if (getComputedStyle(measureEl).display === "none") {
+            host.style.setProperty("--svf2-perf-top", "12px");
+            return 12;
+          }
+        } catch { /* noop */ }
+      }
+    }
+
+    // Layout not yet painted (height === 0 while visible): defer to CSS --svf2-perf-ribbon-fallback
+    host.style.removeProperty("--svf2-perf-top");
+    return null;
+  }
 
   host.addEventListener("pointerdown", (e) => e.stopPropagation());
   host.addEventListener("wheel", (e) => e.stopPropagation());
@@ -55,7 +168,7 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
 
   const titleEl = document.createElement("span");
   titleEl.style.cssText = "font-weight:700;color:#38bdf8;";
-  titleEl.textContent = "📊 Perf & Resources";
+  titleEl.textContent = "Perf & Resources";
 
   const rightWrap = document.createElement("div");
   rightWrap.style.cssText = "display:flex;align-items:center;gap:5px;";
@@ -73,8 +186,17 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
     "background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:4px;" +
     "width:18px;height:18px;line-height:14px;text-align:center;cursor:pointer;font-weight:700;padding:0;";
 
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.title = "Hide Perf & Resources (re-enable anytime in Settings)";
+  closeBtn.textContent = "×";
+  closeBtn.style.cssText =
+    "background:#1e293b;color:#94a3b8;border:1px solid #334155;border-radius:4px;" +
+    "width:18px;height:18px;line-height:14px;text-align:center;cursor:pointer;font-weight:700;padding:0;";
+
   rightWrap.appendChild(modeBadge);
   rightWrap.appendChild(minBtn);
+  rightWrap.appendChild(closeBtn);
 
   header.appendChild(titleEl);
   header.appendChild(rightWrap);
@@ -99,11 +221,16 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
   });
   header.addEventListener("click", toggleOpen);
 
-  // Rolling FPS tracker (independent rAF, zero interference with engine)
+  // Rolling FPS tracker & interval loop (suspended completely whenever visible === false)
   const frameTimes = [];
   let rafId = null;
+  let timerId = null;
   let lastFrameTs = performance.now();
   function onFrame(now) {
+    if (!visible) {
+      rafId = null;
+      return;
+    }
     const dt = now - lastFrameTs;
     lastFrameTs = now;
     if (dt > 0 && dt < 2000) {
@@ -112,12 +239,14 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
     }
     rafId = requestAnimationFrame(onFrame);
   }
-  rafId = requestAnimationFrame(onFrame);
 
   let cachedGpuBytes = 0;
   let lastGpuScanAt = 0;
 
   function updateHud() {
+    if (visible) {
+      syncTopPosition();
+    }
     const chunkState = chunkedManager?.getState?.();
     const mono = engine.getLastLoadStats?.() || null;
 
@@ -199,15 +328,130 @@ export function mountPerfHud(container, { engine, chunkedManager = null, default
       `</div>`;
   }
 
-  const timerId = setInterval(updateHud, 400);
-  const unsub = chunkedManager?.subscribe?.(() => updateHud());
-  updateHud();
+  function startPolling() {
+    if (timerId == null) {
+      timerId = setInterval(updateHud, 400);
+    }
+    if (rafId == null && typeof requestAnimationFrame === "function") {
+      lastFrameTs = performance.now();
+      frameTimes.length = 0;
+      rafId = requestAnimationFrame(onFrame);
+    }
+  }
+
+  function stopPolling() {
+    if (timerId != null) {
+      clearInterval(timerId);
+      timerId = null;
+    }
+    if (rafId != null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function setVisible(next) {
+    const target = Boolean(next);
+    if (visible === target) return visible;
+    visible = target;
+    writeStoredVisibility(storageKey, visible);
+    host.style.display = visible ? "block" : "none";
+    if (visible) {
+      syncTopPosition();
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(syncTopPosition);
+      }
+      startPolling();
+      updateHud();
+    } else {
+      stopPolling();
+    }
+    onVisibilityChange?.(visible);
+    return visible;
+  }
+
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setVisible(false);
+  });
+
+  let resizeObserver = null;
+  let ribbonMutationObserver = null;
+  let observedHost = null;
+  let observedBar = null;
+
+  if (typeof ResizeObserver === "function") {
+    resizeObserver = new ResizeObserver(() => syncTopPosition());
+    try {
+      resizeObserver.observe(container);
+    } catch { /* noop */ }
+  }
+
+  function ensureRibbonObservers() {
+    const { hostEl, barEl } = resolveRibbonElements(doc);
+    if (hostEl && hostEl !== observedHost) {
+      ribbonMutationObserver?.disconnect?.();
+      observedHost = hostEl;
+      if (resizeObserver) {
+        try {
+          resizeObserver.observe(observedHost);
+        } catch { /* noop */ }
+      }
+      if (typeof MutationObserver === "function") {
+        ribbonMutationObserver = new MutationObserver(() => {
+          syncTopPosition();
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(syncTopPosition);
+          }
+        });
+        try {
+          ribbonMutationObserver.observe(observedHost, {
+            attributes: true,
+            attributeFilter: ["data-rc-collapsed", "style", "class", "hidden"],
+          });
+        } catch { /* noop */ }
+      }
+    }
+    if (barEl && barEl !== observedBar) {
+      observedBar = barEl;
+      if (resizeObserver) {
+        try {
+          resizeObserver.observe(observedBar);
+        } catch { /* noop */ }
+      }
+    }
+  }
+
+  ensureRibbonObservers();
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", syncTopPosition);
+    window.addEventListener("rc:ribbon-collapse-changed", syncTopPosition);
+  }
+
+  const unsub = chunkedManager?.subscribe?.(() => {
+    if (visible) updateHud();
+  });
   container.appendChild(host);
+  syncTopPosition();
+  if (visible) {
+    startPolling();
+    updateHud();
+  }
 
   return {
+    isVisible: () => visible,
+    setVisible,
+    toggleVisible: () => setVisible(!visible),
+    syncPosition: syncTopPosition,
     dispose() {
-      clearInterval(timerId);
-      if (rafId != null) cancelAnimationFrame(rafId);
+      stopPolling();
+      resizeObserver?.disconnect?.();
+      ribbonMutationObserver?.disconnect?.();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", syncTopPosition);
+        window.removeEventListener("rc:ribbon-collapse-changed", syncTopPosition);
+      }
       unsub?.();
       host.remove();
     },

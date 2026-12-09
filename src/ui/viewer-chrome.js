@@ -161,14 +161,17 @@ export function initViewerChrome(ctx, dom, api) {
       api.reviztoToolbar = reviztoToolbar;
       api.unhidePill = reviztoToolbar;
 
-      // SVF2-Lite Chunked Bundle Panel (local / OneDrive-synced .fragbundle folder)
+      // SVF2-Lite Chunked Bundle Panel (hidden when idle; opened via universal Settings menu)
       api.chunkedPanel = mountChunkedBundlePanel(dom.container, {
         engine: ctx.engine,
+        hideWhenIdle: true,
       });
       api.perfHud = mountPerfHud(dom.container, {
         engine: ctx.engine,
         chunkedManager: api.chunkedPanel?.manager,
         defaultOpen: true,
+        defaultVisible: false,
+        onVisibilityChange: () => api.refreshRibbon?.(),
       });
 
       const syncSelectPolicy = () => {
