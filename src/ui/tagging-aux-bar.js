@@ -1291,6 +1291,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   api.taggingAuxBar = barApi;
   api.onElementSelectedForTagging = onElementSelected;
   api.exportTrayScheduleExcel = exportExcelSchedule;
+  api.exportTagMappingTable = exportExcelSchedule;
   api.editElementTag = editElementTag;
   api.setElementsUniqueTag = setElementsUniqueTag;
   api.setElementsProperties = setElementsProperties;

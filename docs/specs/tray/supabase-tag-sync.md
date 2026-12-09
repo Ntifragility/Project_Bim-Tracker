@@ -2,7 +2,7 @@
 
 Status: implemented (JS-first; Rust reconciler mirror deferred to `rust/tray-tagging-sync`)
 Branch: `app/tray-supabase-sync`
-Owner folders: `docs/specs/tray/supabase-tag-sync.md`, `docs/specs/tray/supabase-schema.sql`, `spec/vectors/tray/supabase-sync.json`, `packages/supabase-io/`, `src/tagging/tag-sync.js`, `src/ui/supabase-sync.js`, `src/ui/tagging-aux-bar.js`, `src/ui/tray-adapter.js`, `src/main.js`, `packages/routing-core/test/tag-sync.test.js`, `scripts/check-boundaries.py`, `package.json`, `.env.example`, `.gitignore`
+Owner folders: `docs/specs/tray/supabase-tag-sync.md`, `docs/specs/tray/supabase-schema.sql`, `spec/vectors/tray/supabase-sync.json`, `packages/supabase-io/`, `src/tagging/tag-sync.js`, `src/ui/supabase-sync.js`, `src/ui/tagging-aux-bar.js`, `src/ui/tagging-panel.js`, `src/ui/lateral-dock.js`, `src/ui/tray-adapter.js`, `src/main.js`, `packages/routing-core/test/tag-sync.test.js`, `scripts/check-boundaries.py`, `package.json`, `.env.example`, `.gitignore`
 
 ## Goal
 
@@ -53,6 +53,8 @@ All synchronized updates flow through the single source-of-truth state pipeline 
 - **R8 (Single Atomic Undo & Full Projection):** Applying `plan.updates` records at most one `undoStack` batch entry (`Ctrl+Z` restores every element's prior state in one step) and calls `commitProjection()` once so Properties Palette, Aux Bar, Find Tags, IndexedDB session autosave, Excel Schedule, and **Export Tagged IFC** (`CCP_TRAY_SYSTEM`) reflect the synchronized values immediately.
 - **R9 (Chunked PostgREST Queries & Deduplicated Upsert):** `supabase-io` chunks tag-filtered `fetchByProject` requests into safe PostgREST batches (`batchSize`, default `200`) with double-quoted PostgREST `in.("...")` escaping, and `extractRegistryUpsertRows` deduplicates elements sharing the same `UNIQUE TAG` (preferring non-empty attribute values across peers) before `POST ?on_conflict=project_code,unique_tag`.
 - **R10 (Public-Repo Hygiene — `D6`):** Zero real Supabase URLs, keys, or project credentials are stored in source files, specs, or test vectors. Configuration resolves from `import.meta.env.VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_SUPABASE_PROJECT` merged with optional browser-local runtime settings (`localStorage['covillaf:traySupabaseConfig']`).
+- **R11 (Single Canonical Excel Export Pipeline):** Every Excel export entry point in Cable Tray Viewer (`Sequence Tag Bar -> Export Excel`, `Systems -> Export Excel`, Quick Access Toolbar `tray.export-mapping`, and `#btn-export-tags`) routes through one single source-of-truth exporter (`api.exportTrayScheduleExcel()`), emitting the canonical 2-worksheet `<ModelName>_Tags.xlsx` deliverable (`Bandejas` 11-column formatted takeoff schedule + `Detalle` BIM `IFC_GlobalId`/`Local_ID` audit sheet).
+- **R12 (Clean `Tag` Ribbon Register — Supabase Primary):** The redundant `tray.link-excel` (`Link Excel`) command is removed from the `Tag` Ribbon tab so `Registry` (`Synchronize Supabase`, `Push Tags to DB`, `DB Settings`) is the single authoritative register group on the `Tag` tab, while keeping `#btn-upload-excel` inside the docked `Schedules` drawer for optional offline spreadsheet QA.
 
 ## Database DDL
 

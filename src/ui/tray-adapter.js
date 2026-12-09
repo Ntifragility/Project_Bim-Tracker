@@ -390,27 +390,8 @@ export function createTrayRibbonDef(ctx) {
         keytip: 'T',
         groups: [
           {
-            id: 'tag-excel',
-            label: 'Register',
-            items: [
-              [
-                {
-                  id: 'tray.link-excel',
-                  label: 'Link\nExcel',
-                  icon: 'link',
-                  size: 'big',
-                  keytip: 'TL',
-                  tooltip: 'Link Excel mapping spreadsheet',
-                  run: () => {
-                    if (dom.excelFileInput) dom.excelFileInput.click();
-                  },
-                },
-              ],
-            ],
-          },
-          {
             id: 'tag-supabase',
-            label: 'Supabase',
+            label: 'Registry',
             items: [
               [
                 {
@@ -806,13 +787,16 @@ export function createTrayRibbonDef(ctx) {
               [
                 {
                   id: 'tray.export-mapping',
-                  label: 'Export Tags',
+                  label: 'Export Excel',
                   icon: 'export',
                   size: 'small',
                   keytip: 'SEM',
-                  tooltip: 'Export tag mapping to Excel workbook',
+                  tooltip: 'Export canonical 11-column formatted Cable Tray Excel schedule & BIM audit (.xlsx)',
+                  enabled: () => (api.getEffectiveTaggedElements?.()?.length ?? 0) > 0,
                   run: async () => {
-                    if (typeof api.exportTagMappingTable === 'function') {
+                    if (typeof api.exportTrayScheduleExcel === 'function') {
+                      await api.exportTrayScheduleExcel();
+                    } else if (typeof api.exportTagMappingTable === 'function') {
                       await api.exportTagMappingTable();
                     } else if (dom.btnExportTags) {
                       dom.btnExportTags.click();

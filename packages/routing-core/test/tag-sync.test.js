@@ -114,4 +114,53 @@ describe('tray/tag-sync golden vectors (spec/vectors/tray/supabase-sync.json)', 
     assert.equal(fittingRec.plano, 'E-102');
     assert.equal(fittingRec.rev, 'A');
   });
+
+  it('R11 & R12: Tag ribbon makes Supabase primary (no Link Excel) and unifies Excel export to exportTrayScheduleExcel', async () => {
+    const { setupMockDom } = await import('../../ribbon-chrome/test/dom-mock.js');
+    setupMockDom();
+    const { createTrayRibbonDef } = await import('../../../src/ui/tray-adapter.js');
+
+    let scheduleExportCalls = 0;
+    let dialogOpened = 0;
+    const mockApi = {
+      getEffectiveTaggedElements: () => [{ modelId: 'm1', localId: 10, elementTag: 'CT01.01.01' }],
+      exportTrayScheduleExcel: async () => {
+        scheduleExportCalls += 1;
+      },
+      supabaseSync: {
+        openDialog: () => {
+          dialogOpened += 1;
+        },
+      },
+    };
+
+    const def = createTrayRibbonDef({ api: mockApi });
+    const tagTab = def.tabs.find((t) => t.id === 'tag');
+    assert.ok(tagTab);
+
+    const tagCommandIds = tagTab.groups.flatMap((g) =>
+      (g.columns || g.items || []).flatMap((slot) => slot.map((it) => it.id)),
+    );
+    assert.equal(tagCommandIds.includes('tray.link-excel'), false, 'Link Excel removed from Tag ribbon');
+    assert.equal(tagTab.groups[0].label, 'Registry');
+    assert.equal(tagCommandIds.includes('tray.sync-supabase'), true);
+    assert.equal(tagCommandIds.includes('tray.supabase-push'), true);
+    assert.equal(tagCommandIds.includes('tray.supabase-settings'), true);
+
+    const systemsTab = def.tabs.find((t) => t.id === 'systems');
+    const exportCmd = systemsTab.groups
+      .flatMap((g) => (g.columns || g.items || []).flat())
+      .find((it) => it.id === 'tray.export-mapping');
+    assert.ok(exportCmd);
+    assert.equal(exportCmd.label, 'Export Excel');
+    assert.equal(exportCmd.enabled(), true);
+    await exportCmd.run();
+    assert.equal(scheduleExportCalls, 1, 'tray.export-mapping routes to canonical exportTrayScheduleExcel');
+
+    const integrationsSec = def.settings.find((s) => s.id === 'integrations');
+    const supabaseSetting = integrationsSec.items.find((i) => i.id === 'settings.supabase-registry');
+    assert.equal(supabaseSetting.visible(), true);
+    supabaseSetting.run();
+    assert.equal(dialogOpened, 1);
+  });
 });
