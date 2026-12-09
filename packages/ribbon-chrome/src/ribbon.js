@@ -193,6 +193,36 @@ export function createRibbon(host, def, ctx) {
     }
   }
 
+  // Validate optional universal Settings sections
+  if (def.settings !== undefined) {
+    if (!Array.isArray(def.settings)) {
+      throw new AdapterError('def.settings must be an array when provided');
+    }
+    for (const section of def.settings) {
+      if (!section || !section.id) {
+        throw new AdapterError('Settings section missing id');
+      }
+      if (!Array.isArray(section.items)) {
+        throw new AdapterError(`Settings section '${section.id}' must define an items array`);
+      }
+      for (const item of section.items) {
+        if (!item || !item.id) {
+          throw new AdapterError(`Settings item missing id in section '${section.id}'`);
+        }
+        if (!item.label || typeof item.label !== 'string') {
+          throw new AdapterError(`Settings item '${item.id}' is missing a label string`);
+        }
+        if (item.kind === 'toggle') {
+          if (typeof item.checked !== 'function' || typeof item.onToggle !== 'function') {
+            throw new AdapterError(`Settings toggle '${item.id}' requires checked(ctx) and onToggle(next, ctx) functions`);
+          }
+        } else if (typeof item.run !== 'function') {
+          throw new AdapterError(`Settings action '${item.id}' requires a run(ctx) function`);
+        }
+      }
+    }
+  }
+
   // Document and host setup
   const doc = host.ownerDocument || (typeof document !== 'undefined' ? document : null);
   host.setAttribute('data-rc-host', '');
@@ -302,6 +332,200 @@ export function createRibbon(host, def, ctx) {
       switcher.appendChild(link);
     }
     qatBar.appendChild(switcher);
+  }
+
+  // Universal Settings Menu (Diagnostics, Chunked Streaming, Contextual Integrations)
+  let settingsOpen = false;
+  let settingsWrap = null;
+  let settingsBtn = null;
+  let settingsMenu = null;
+  const settingsDomEntries = [];
+
+  function isNodeInside(root, target) {
+    let cur = target || null;
+    while (cur) {
+      if (cur === root) return true;
+      cur = cur.parentNode || null;
+    }
+    return false;
+  }
+
+  function refreshSettingsMenu() {
+    if (!settingsMenu) return;
+    const sectionVisibility = new Map();
+    for (const entry of settingsDomEntries) {
+      const { sectionId, item, btn } = entry;
+      const isVisible = item.visible ? Boolean(item.visible(ctx)) : true;
+      const isEnabled = item.enabled ? Boolean(item.enabled(ctx)) : true;
+
+      btn.hidden = !isVisible;
+      btn.style.display = isVisible ? '' : 'none';
+      btn.disabled = !isEnabled;
+      btn.setAttribute('aria-disabled', String(!isEnabled));
+
+      if (isVisible) {
+        sectionVisibility.set(sectionId, true);
+      } else if (!sectionVisibility.has(sectionId)) {
+        sectionVisibility.set(sectionId, false);
+      }
+
+      if (item.kind === 'toggle') {
+        const isChecked = Boolean(item.checked(ctx));
+        btn.setAttribute('aria-checked', String(isChecked));
+        if (isChecked) {
+          btn.classList.add('is-checked');
+        } else {
+          btn.classList.remove('is-checked');
+        }
+      }
+    }
+
+    const sectionEls = settingsMenu.querySelectorAll('.rc-settings-section');
+    for (const secEl of sectionEls) {
+      const secId = secEl.getAttribute('data-settings-section');
+      const hasVisible = Boolean(sectionVisibility.get(secId));
+      secEl.hidden = !hasVisible;
+      secEl.style.display = hasVisible ? '' : 'none';
+    }
+  }
+
+  function openSettings() {
+    if (!settingsMenu || !settingsBtn) return;
+    refreshSettingsMenu();
+    settingsOpen = true;
+    settingsMenu.hidden = false;
+    settingsMenu.style.display = 'block';
+    settingsBtn.setAttribute('aria-expanded', 'true');
+    settingsBtn.classList.add('is-open');
+  }
+
+  function closeSettings() {
+    if (!settingsMenu || !settingsBtn) return;
+    settingsOpen = false;
+    settingsMenu.hidden = true;
+    settingsMenu.style.display = 'none';
+    settingsBtn.setAttribute('aria-expanded', 'false');
+    settingsBtn.classList.remove('is-open');
+  }
+
+  function toggleSettings() {
+    if (!settingsMenu) return false;
+    if (settingsOpen) {
+      closeSettings();
+    } else {
+      openSettings();
+    }
+    return settingsOpen;
+  }
+
+  if (Array.isArray(def.settings) && def.settings.length > 0) {
+    settingsWrap = doc.createElement('div');
+    settingsWrap.className = 'rc-settings-wrap';
+
+    settingsBtn = doc.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'rc-settings-btn';
+    settingsBtn.setAttribute('data-rc-settings-btn', '');
+    settingsBtn.setAttribute('aria-haspopup', 'menu');
+    settingsBtn.setAttribute('aria-expanded', 'false');
+    settingsBtn.setAttribute('aria-label', 'Settings');
+    settingsBtn.title = 'Settings, Diagnostics & Streaming';
+    settingsBtn.innerHTML =
+      '<svg class="rc-settings-gear" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="2.3"></circle>' +
+      '<path d="M13.4 9.7a1.1 1.1 0 0 0 .22 1.21l.04.04a1.33 1.33 0 1 1-1.88 1.88l-.04-.04a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.11a1.33 1.33 0 1 1-2.66 0v-.06a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.04.04a1.33 1.33 0 1 1-1.88-1.88l.04-.04a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.11a1.33 1.33 0 1 1 0-2.66h.06a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.04-.04a1.33 1.33 0 1 1 1.88-1.88l.04.04a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.11a1.33 1.33 0 1 1 2.66 0v.06a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.04-.04a1.33 1.33 0 1 1 1.88 1.88l-.04.04a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.11a1.33 1.33 0 1 1 0 2.66h-.06a1.1 1.1 0 0 0-1.01.67z"></path>' +
+      '</svg>' +
+      '<span class="rc-settings-label">Settings</span>';
+
+    settingsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleSettings();
+    });
+
+    settingsMenu = doc.createElement('div');
+    settingsMenu.className = 'rc-settings-menu';
+    settingsMenu.setAttribute('role', 'menu');
+    settingsMenu.setAttribute('aria-label', 'Settings');
+    settingsMenu.hidden = true;
+    settingsMenu.style.display = 'none';
+
+    for (const section of def.settings) {
+      const secEl = doc.createElement('div');
+      secEl.className = 'rc-settings-section';
+      secEl.setAttribute('data-settings-section', section.id);
+
+      if (section.label) {
+        const secTitle = doc.createElement('div');
+        secTitle.className = 'rc-settings-section-title';
+        secTitle.textContent = section.label;
+        secEl.appendChild(secTitle);
+      }
+
+      for (const item of section.items) {
+        const itemBtn = doc.createElement('button');
+        itemBtn.type = 'button';
+        const isToggle = item.kind === 'toggle';
+        itemBtn.className = `rc-settings-item ${isToggle ? 'rc-settings-toggle' : 'rc-settings-action'}`;
+        itemBtn.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
+        itemBtn.setAttribute('data-settings-item', item.id);
+        if (isToggle) {
+          itemBtn.setAttribute('aria-checked', 'false');
+        }
+
+        const textWrap = doc.createElement('div');
+        textWrap.className = 'rc-settings-item-text';
+
+        const lbl = doc.createElement('span');
+        lbl.className = 'rc-settings-item-label';
+        lbl.textContent = item.label;
+        textWrap.appendChild(lbl);
+
+        if (item.description) {
+          const desc = doc.createElement('span');
+          desc.className = 'rc-settings-item-desc';
+          desc.textContent = item.description;
+          textWrap.appendChild(desc);
+        }
+
+        itemBtn.appendChild(textWrap);
+
+        if (isToggle) {
+          const sw = doc.createElement('span');
+          sw.className = 'rc-settings-switch';
+          sw.setAttribute('aria-hidden', 'true');
+          const knob = doc.createElement('span');
+          knob.className = 'rc-settings-switch-knob';
+          sw.appendChild(knob);
+          itemBtn.appendChild(sw);
+
+          itemBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (itemBtn.disabled) return;
+            const current = Boolean(item.checked(ctx));
+            item.onToggle(!current, ctx);
+            refreshSettingsMenu();
+          });
+        } else {
+          itemBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (itemBtn.disabled) return;
+            if (item.closeOnRun !== false) {
+              closeSettings();
+            }
+            item.run(ctx);
+          });
+        }
+
+        settingsDomEntries.push({ sectionId: section.id, item, btn: itemBtn });
+        secEl.appendChild(itemBtn);
+      }
+
+      settingsMenu.appendChild(secEl);
+    }
+
+    settingsWrap.appendChild(settingsBtn);
+    settingsWrap.appendChild(settingsMenu);
+    qatBar.appendChild(settingsWrap);
   }
 
   const qatCustomise = doc.createElement('button');
@@ -793,6 +1017,16 @@ export function createRibbon(host, def, ctx) {
           }
         }
       }
+
+      // Universal Settings Menu state
+      refreshSettingsMenu();
+    },
+
+    openSettings,
+    closeSettings,
+    toggleSettings,
+    isSettingsOpen() {
+      return settingsOpen;
     },
 
     setKeytipsVisible(visible) {
@@ -849,6 +1083,8 @@ export function createRibbon(host, def, ctx) {
       }
       if (typeof window !== 'undefined') {
         window.removeEventListener('keydown', onGlobalKeyDown, true);
+        window.removeEventListener('pointerdown', onGlobalPointerDown, true);
+        window.removeEventListener('click', onGlobalPointerDown, true);
       }
       try {
         if (typeof sessionStorage !== 'undefined') {
@@ -877,8 +1113,15 @@ export function createRibbon(host, def, ctx) {
     getCtx: () => ctx,
   });
 
-  // Global key navigation listener for Ctrl+F1 and Arrow navigation
+  // Global key navigation listener for Ctrl+F1, Escape (Settings menu), and Arrow navigation
   function onGlobalKeyDown(e) {
+    if (settingsOpen && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSettings();
+      return;
+    }
+
     if (e.ctrlKey && e.key === 'F1') {
       e.preventDefault();
       e.stopPropagation();
@@ -906,8 +1149,16 @@ export function createRibbon(host, def, ctx) {
     }
   }
 
+  function onGlobalPointerDown(e) {
+    if (settingsOpen && settingsWrap && !isNodeInside(settingsWrap, e.target)) {
+      closeSettings();
+    }
+  }
+
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', onGlobalKeyDown, true);
+    window.addEventListener('pointerdown', onGlobalPointerDown, true);
+    window.addEventListener('click', onGlobalPointerDown, true);
   }
 
   // Initial refresh pass
