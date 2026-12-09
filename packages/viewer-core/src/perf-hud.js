@@ -73,12 +73,14 @@ export function computePerfHudTopOffset({
   return overlap + safeGap;
 }
 
-function resolveRibbonElement(doc) {
-  if (!doc) return null;
-  const byId = doc.getElementById?.("ribbon");
-  if (byId) return byId;
-  const rcRibbon = doc.querySelector?.(".rc-ribbon");
-  return rcRibbon?.parentElement || rcRibbon || null;
+function resolveRibbonElements(doc) {
+  if (!doc) return { hostEl: null, barEl: null };
+  const byId = doc.getElementById?.("ribbon") || null;
+  const rcRibbon = doc.querySelector?.("#ribbon .rc-ribbon, .rc-ribbon") || null;
+  return {
+    hostEl: byId || rcRibbon?.parentElement || null,
+    barEl: rcRibbon || byId || null,
+  };
 }
 
 export function mountPerfHud(
@@ -100,7 +102,8 @@ export function mountPerfHud(
   const host = document.createElement("div");
   host.id = "svf2-perf-hud";
   host.style.cssText =
-    "position:absolute;top:12px;right:12px;z-index:48;min-width:225px;max-width:265px;" +
+    "position:absolute;top:var(--svf2-perf-top, var(--svf2-perf-ribbon-fallback, 12px));right:12px;" +
+    "z-index:48;min-width:225px;max-width:265px;" +
     `display:${visible ? "block" : "none"};` +
     "transition:top 0.14s ease;" +
     "background:rgba(15,23,42,0.88);color:#e2e8f0;border:1px solid rgba(148,163,184,0.3);" +
@@ -114,22 +117,44 @@ export function mountPerfHud(
     const cRect = typeof container.getBoundingClientRect === "function"
       ? container.getBoundingClientRect()
       : { top: 0 };
-    const ribbonEl = resolveRibbonElement(doc);
-    let ribbonBottom = null;
-    let ribbonHeight = null;
-    if (ribbonEl && !ribbonEl.hidden && typeof ribbonEl.getBoundingClientRect === "function") {
-      const rRect = ribbonEl.getBoundingClientRect();
-      ribbonBottom = rRect.bottom;
-      ribbonHeight = rRect.height;
+    const { hostEl, barEl } = resolveRibbonElements(doc);
+    if (!hostEl && !barEl) {
+      host.style.setProperty("--svf2-perf-top", "12px");
+      return 12;
     }
-    const topPx = computePerfHudTopOffset({
-      containerTop: cRect?.top || 0,
-      ribbonBottom,
-      ribbonHeight,
-      gapPx: 12,
-    });
-    host.style.top = `${topPx}px`;
-    return topPx;
+
+    if (hostEl?.hidden) {
+      host.style.setProperty("--svf2-perf-top", "12px");
+      return 12;
+    }
+
+    const measureEl = barEl || hostEl;
+    if (measureEl && typeof measureEl.getBoundingClientRect === "function") {
+      const rRect = measureEl.getBoundingClientRect();
+      if (rRect.height > 0) {
+        const topPx = computePerfHudTopOffset({
+          containerTop: cRect?.top || 0,
+          ribbonBottom: rRect.bottom,
+          ribbonHeight: rRect.height,
+          gapPx: 12,
+        });
+        host.style.setProperty("--svf2-perf-top", `${topPx}px`);
+        return topPx;
+      }
+
+      if (typeof getComputedStyle === "function") {
+        try {
+          if (getComputedStyle(measureEl).display === "none") {
+            host.style.setProperty("--svf2-perf-top", "12px");
+            return 12;
+          }
+        } catch { /* noop */ }
+      }
+    }
+
+    // Layout not yet painted (height === 0 while visible): defer to CSS --svf2-perf-ribbon-fallback
+    host.style.removeProperty("--svf2-perf-top");
+    return null;
   }
 
   host.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -219,6 +244,9 @@ export function mountPerfHud(
   let lastGpuScanAt = 0;
 
   function updateHud() {
+    if (visible) {
+      syncTopPosition();
+    }
     const chunkState = chunkedManager?.getState?.();
     const mono = engine.getLastLoadStats?.() || null;
 
@@ -349,7 +377,8 @@ export function mountPerfHud(
 
   let resizeObserver = null;
   let ribbonMutationObserver = null;
-  let observedRibbon = null;
+  let observedHost = null;
+  let observedBar = null;
 
   if (typeof ResizeObserver === "function") {
     resizeObserver = new ResizeObserver(() => syncTopPosition());
@@ -359,23 +388,37 @@ export function mountPerfHud(
   }
 
   function ensureRibbonObservers() {
-    const currentRibbon = resolveRibbonElement(doc);
-    if (!currentRibbon || currentRibbon === observedRibbon) return;
-    ribbonMutationObserver?.disconnect?.();
-    observedRibbon = currentRibbon;
-    if (resizeObserver) {
-      try {
-        resizeObserver.observe(observedRibbon);
-      } catch { /* noop */ }
-    }
-    if (typeof MutationObserver === "function") {
-      ribbonMutationObserver = new MutationObserver(() => syncTopPosition());
-      try {
-        ribbonMutationObserver.observe(observedRibbon, {
-          attributes: true,
-          attributeFilter: ["data-rc-collapsed", "style", "class", "hidden"],
+    const { hostEl, barEl } = resolveRibbonElements(doc);
+    if (hostEl && hostEl !== observedHost) {
+      ribbonMutationObserver?.disconnect?.();
+      observedHost = hostEl;
+      if (resizeObserver) {
+        try {
+          resizeObserver.observe(observedHost);
+        } catch { /* noop */ }
+      }
+      if (typeof MutationObserver === "function") {
+        ribbonMutationObserver = new MutationObserver(() => {
+          syncTopPosition();
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(syncTopPosition);
+          }
         });
-      } catch { /* noop */ }
+        try {
+          ribbonMutationObserver.observe(observedHost, {
+            attributes: true,
+            attributeFilter: ["data-rc-collapsed", "style", "class", "hidden"],
+          });
+        } catch { /* noop */ }
+      }
+    }
+    if (barEl && barEl !== observedBar) {
+      observedBar = barEl;
+      if (resizeObserver) {
+        try {
+          resizeObserver.observe(observedBar);
+        } catch { /* noop */ }
+      }
     }
   }
 

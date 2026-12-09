@@ -2066,6 +2066,16 @@
   --rc-ribbon-height: 52px;
 }
 
+#app:has(#ribbon) #svf2-perf-hud,
+#ribbon ~ #viewer-container #svf2-perf-hud {
+  --svf2-perf-ribbon-fallback: calc(var(--rc-ribbon-height, 148px) + 12px);
+}
+
+#app:has(#ribbon[data-rc-collapsed="true"]) #svf2-perf-hud,
+#ribbon[data-rc-collapsed="true"] ~ #viewer-container #svf2-perf-hud {
+  --svf2-perf-ribbon-fallback: 64px;
+}
+
 #app:has(#ribbon[data-rc-collapsed="true"]) #sidebar,
 #app:has(#ribbon[data-rc-collapsed="true"]) #sidebar.rc-dock-left,
 #app:has(#ribbon[data-rc-collapsed="true"]) #excel-panel.rc-schedule-panel,
