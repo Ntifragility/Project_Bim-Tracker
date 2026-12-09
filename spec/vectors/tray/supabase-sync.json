@@ -1,0 +1,334 @@
+{
+  "module": "tray/supabase-sync",
+  "spec": "docs/specs/tray/supabase-tag-sync.md",
+  "syncPlanCases": [
+    {
+      "id": "shared-unique-tag-fanout-prefer-remote",
+      "description": "Three elements across two models sharing CT01.01.05 all receive SUB_TIPO, TENSION, ESC/ACC while untagged and already-synced elements are handled cleanly",
+      "options": {
+        "conflictMode": "prefer-remote",
+        "deriveEscAccWhenBlank": true
+      },
+      "elements": [
+        {
+          "modelId": "m1",
+          "localId": 101,
+          "key": "m1:101",
+          "elementTag": "CT01.01.05",
+          "subTipo": "",
+          "tension": "",
+          "escAcc": "",
+          "plano": "E-101",
+          "rev": "A"
+        },
+        {
+          "modelId": "m1",
+          "localId": 102,
+          "key": "m1:102",
+          "elementTag": " ct01.01.05 ",
+          "subTipo": "OLD_TYPE",
+          "tension": "BT",
+          "escAcc": "Bandeja",
+          "plano": "E-101",
+          "rev": "A"
+        },
+        {
+          "modelId": "m2",
+          "localId": 500,
+          "key": "m2:500",
+          "componentId": "CT01.01.05",
+          "subTipo": "ESCALERILLA",
+          "tension": "MT",
+          "escAcc": "Bandeja"
+        },
+        {
+          "modelId": "m1",
+          "localId": 999,
+          "key": "m1:999",
+          "elementTag": ""
+        },
+        {
+          "modelId": "m1",
+          "localId": 205,
+          "key": "m1:205",
+          "elementTag": "CT99.01.01",
+          "subTipo": "",
+          "tension": "",
+          "escAcc": ""
+        }
+      ],
+      "registryRows": [
+        {
+          "uniqueTag": "CT01.01.05",
+          "subTipo": "ESCALERILLA",
+          "tension": "MT",
+          "escAcc": "Bandeja"
+        }
+      ],
+      "expected": {
+        "updates": [
+          {
+            "modelId": "m1",
+            "localId": 101,
+            "key": "m1:101",
+            "uniqueTag": "CT01.01.05",
+            "before": {
+              "subTipo": "",
+              "tension": "",
+              "escAcc": ""
+            },
+            "after": {
+              "subTipo": "ESCALERILLA",
+              "tension": "MT",
+              "escAcc": "Bandeja"
+            },
+            "changedFields": [
+              "subTipo",
+              "tension",
+              "escAcc"
+            ]
+          },
+          {
+            "modelId": "m1",
+            "localId": 102,
+            "key": "m1:102",
+            "uniqueTag": "ct01.01.05",
+            "before": {
+              "subTipo": "OLD_TYPE",
+              "tension": "BT",
+              "escAcc": "Bandeja"
+            },
+            "after": {
+              "subTipo": "ESCALERILLA",
+              "tension": "MT",
+              "escAcc": "Bandeja"
+            },
+            "changedFields": [
+              "subTipo",
+              "tension"
+            ]
+          }
+        ],
+        "summary": {
+          "elementsScanned": 5,
+          "untaggedElements": 1,
+          "distinctTagsInModel": 2,
+          "matchedElements": 3,
+          "updatedElements": 2,
+          "unchangedElements": 1,
+          "skippedConflicts": 0,
+          "unmatchedTags": [
+            "CT99.01.01"
+          ]
+        }
+      }
+    },
+    {
+      "id": "fill-empty-conflict-mode-and-esc-acc-derivation",
+      "description": "fill-empty preserves existing non-empty values, counts skippedConflicts, and derives Bandeja/Accesorio when remote escAcc is blank",
+      "options": {
+        "conflictMode": "fill-empty",
+        "deriveEscAccWhenBlank": true
+      },
+      "elements": [
+        {
+          "modelId": "m1",
+          "localId": 301,
+          "key": "m1:301",
+          "elementTag": "CT02.02.04",
+          "subTipo": "CURVA 90",
+          "tension": "",
+          "escAcc": ""
+        },
+        {
+          "modelId": "m1",
+          "localId": 302,
+          "key": "m1:302",
+          "elementTag": "CT02.01.01",
+          "subTipo": "",
+          "tension": "",
+          "escAcc": ""
+        }
+      ],
+      "registryRows": [
+        {
+          "uniqueTag": "CT02.02.04",
+          "subTipo": "TEE",
+          "tension": "CTRL",
+          "escAcc": ""
+        },
+        {
+          "uniqueTag": "CT02.01.01",
+          "subTipo": "BANDEJA LISA",
+          "tension": "INST",
+          "escAcc": ""
+        }
+      ],
+      "expected": {
+        "updates": [
+          {
+            "modelId": "m1",
+            "localId": 301,
+            "key": "m1:301",
+            "uniqueTag": "CT02.02.04",
+            "before": {
+              "subTipo": "CURVA 90",
+              "tension": "",
+              "escAcc": ""
+            },
+            "after": {
+              "subTipo": "CURVA 90",
+              "tension": "CTRL",
+              "escAcc": "Accesorio"
+            },
+            "changedFields": [
+              "tension",
+              "escAcc"
+            ]
+          },
+          {
+            "modelId": "m1",
+            "localId": 302,
+            "key": "m1:302",
+            "uniqueTag": "CT02.01.01",
+            "before": {
+              "subTipo": "",
+              "tension": "",
+              "escAcc": ""
+            },
+            "after": {
+              "subTipo": "BANDEJA LISA",
+              "tension": "INST",
+              "escAcc": "Bandeja"
+            },
+            "changedFields": [
+              "subTipo",
+              "tension",
+              "escAcc"
+            ]
+          }
+        ],
+        "summary": {
+          "elementsScanned": 2,
+          "untaggedElements": 0,
+          "distinctTagsInModel": 2,
+          "matchedElements": 2,
+          "updatedElements": 2,
+          "unchangedElements": 0,
+          "skippedConflicts": 1,
+          "unmatchedTags": []
+        }
+      }
+    },
+    {
+      "id": "blank-remote-fields-preserve-local",
+      "description": "In prefer-remote mode, blank remote fields do not wipe existing local properties",
+      "options": {
+        "conflictMode": "prefer-remote",
+        "deriveEscAccWhenBlank": false
+      },
+      "elements": [
+        {
+          "modelId": "m1",
+          "localId": 401,
+          "key": "m1:401",
+          "elementTag": "CT03.01.02",
+          "subTipo": "ESCALERILLA",
+          "tension": "BT",
+          "escAcc": "Bandeja"
+        }
+      ],
+      "registryRows": [
+        {
+          "uniqueTag": "CT03.01.02",
+          "subTipo": "",
+          "tension": "MT",
+          "escAcc": ""
+        }
+      ],
+      "expected": {
+        "updates": [
+          {
+            "modelId": "m1",
+            "localId": 401,
+            "key": "m1:401",
+            "uniqueTag": "CT03.01.02",
+            "before": {
+              "subTipo": "ESCALERILLA",
+              "tension": "BT",
+              "escAcc": "Bandeja"
+            },
+            "after": {
+              "subTipo": "ESCALERILLA",
+              "tension": "MT",
+              "escAcc": "Bandeja"
+            },
+            "changedFields": [
+              "tension"
+            ]
+          }
+        ],
+        "summary": {
+          "elementsScanned": 1,
+          "untaggedElements": 0,
+          "distinctTagsInModel": 1,
+          "matchedElements": 1,
+          "updatedElements": 1,
+          "unchangedElements": 0,
+          "skippedConflicts": 0,
+          "unmatchedTags": []
+        }
+      }
+    }
+  ],
+  "extractUpsertCases": [
+    {
+      "id": "deduplicate-shared-unique-tags-for-push",
+      "elements": [
+        {
+          "modelId": "m1",
+          "localId": 10,
+          "elementTag": "CT01.01.02",
+          "subTipo": "",
+          "tension": "MT",
+          "escAcc": ""
+        },
+        {
+          "modelId": "m1",
+          "localId": 11,
+          "elementTag": "CT01.01.02",
+          "subTipo": "ESCALERILLA",
+          "tension": "",
+          "escAcc": ""
+        },
+        {
+          "modelId": "m1",
+          "localId": 12,
+          "elementTag": "CT01.02.01",
+          "subTipo": "CURVA 90",
+          "tension": "BT",
+          "escAcc": ""
+        },
+        {
+          "modelId": "m1",
+          "localId": 13,
+          "elementTag": ""
+        }
+      ],
+      "expected": [
+        {
+          "uniqueTag": "CT01.01.02",
+          "subTipo": "ESCALERILLA",
+          "tension": "MT",
+          "escAcc": "Bandeja"
+        },
+        {
+          "uniqueTag": "CT01.02.01",
+          "subTipo": "CURVA 90",
+          "tension": "BT",
+          "escAcc": "Accesorio"
+        }
+      ]
+    }
+  ]
+}

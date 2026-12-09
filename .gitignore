@@ -16,6 +16,9 @@ pkg/
 **/pkg/
 dist-ssr
 *.local
+.env
+.env.*
+!.env.example
 
 # Project IFC models are local validation data and may contain sensitive BIM data.
 *.ifc
