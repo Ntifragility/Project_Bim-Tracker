@@ -355,6 +355,49 @@ export function createTrayRibbonDef(ctx) {
             ],
           },
           {
+            id: 'tag-supabase',
+            label: 'Supabase',
+            items: [
+              [
+                {
+                  id: 'tray.sync-supabase',
+                  label: 'Synchronize\nSupabase',
+                  icon: 'regen',
+                  size: 'big',
+                  keytip: 'TSY',
+                  tooltip: 'Synchronize SUB_TIPO, TENSION, and ESC/ACC from Supabase for all elements sharing each UNIQUE TAG',
+                  run: async () => {
+                    await api.supabaseSync?.synchronize?.();
+                  },
+                },
+              ],
+              [
+                {
+                  id: 'tray.supabase-push',
+                  label: 'Push Tags to DB',
+                  icon: 'export',
+                  size: 'small',
+                  keytip: 'TSP',
+                  tooltip: 'Upsert current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase',
+                  run: async () => {
+                    await api.supabaseSync?.pushToRegistry?.();
+                  },
+                },
+                {
+                  id: 'tray.supabase-settings',
+                  label: 'DB Settings',
+                  icon: 'metadata',
+                  size: 'small',
+                  keytip: 'TSD',
+                  tooltip: 'Configure Supabase Project URL, Anon Key, Project Code, and conflict policy',
+                  run: () => {
+                    api.supabaseSync?.openDialog?.();
+                  },
+                },
+              ],
+            ],
+          },
+          {
             id: 'tag-batch',
             label: 'Batch',
             items: [
