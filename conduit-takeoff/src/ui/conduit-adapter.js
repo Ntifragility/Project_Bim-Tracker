@@ -110,7 +110,7 @@ export function createConduitRibbonDef(ctx) {
               [
                 {
                   id: 'conduit.open-ifc',
-                  label: 'Open Native IFC',
+                  label: 'Open Native\nIFC',
                   icon: 'open',
                   size: 'big',
                   keytip: 'MO',
@@ -251,6 +251,10 @@ export function createConduitRibbonDef(ctx) {
                   keytip: 'MVX',
                   tooltip: 'Toggle grid visibility',
                   run(c) {
+                    if (typeof c.api?.toggleGrid === 'function') {
+                      c.api.toggleGrid();
+                      return;
+                    }
                     const engine = c.engine || c.api?.engine;
                     const grid = engine?.world?.scene?.three?.children?.find(
                       (ch) => ch.name === 'Grid' || ch.isGridHelper || ch.type === 'GridHelper'
@@ -258,6 +262,48 @@ export function createConduitRibbonDef(ctx) {
                     if (grid) {
                       grid.visible = !grid.visible;
                     }
+                  },
+                },
+                {
+                  id: 'conduit.view-wireframe',
+                  label: 'Wireframe',
+                  icon: 'views',
+                  size: 'small',
+                  keytip: 'MVW',
+                  tooltip: 'Toggle wireframe mode',
+                  run(c) {
+                    if (typeof c.api?.toggleWireframe === 'function') {
+                      c.api.toggleWireframe();
+                    } else {
+                      const engine = c.engine || c.api?.engine;
+                      const next = !c.state?.isWireframe;
+                      if (c.state) c.state.isWireframe = next;
+                      engine?.setWireframe?.(next);
+                    }
+                  },
+                },
+              ],
+              [
+                {
+                  id: 'conduit.view-darkmode',
+                  label: 'Dark Mode',
+                  icon: 'theme',
+                  size: 'small',
+                  keytip: 'MVD',
+                  tooltip: 'Toggle canvas background theme',
+                  run(c) {
+                    c.api?.toggleDarkMode?.();
+                  },
+                },
+                {
+                  id: 'conduit.view-floating-labels',
+                  label: 'Floating Tags',
+                  icon: 'tag',
+                  size: 'small',
+                  keytip: 'MVL',
+                  tooltip: 'Toggle 3D floating tag labels',
+                  run(c) {
+                    c.api?.toggleFloatingTags?.();
                   },
                 },
               ],

@@ -12,6 +12,7 @@ import { collectEls } from './ui/dom.js';
 import { createConduitBackend } from './backend.js';
 import { createConduitState } from './ui/state.js';
 import { createViewerChrome } from './ui/viewer-chrome.js';
+import { createModelVisibility } from './ui/model-visibility.js';
 import { createModelLoad } from './ui/model-load.js';
 import { createDrawToolbar } from './ui/draw-toolbar.js';
 import { createRunsList } from './ui/runs-list.js';
@@ -40,6 +41,7 @@ export async function initApp() {
   const { engine, drawingTool } = await chrome.bootEngine();
   api.engine = engine;
   api.drawingTool = drawingTool;
+  createModelVisibility({ state, els, engine, api });
 
   // 2. Runs list + 3. summary (registered before draw fan-out needs them).
   createRunsList({ state, els, api });
