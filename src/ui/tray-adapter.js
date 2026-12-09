@@ -390,19 +390,43 @@ export function createTrayRibbonDef(ctx) {
         keytip: 'T',
         groups: [
           {
-            id: 'tag-excel',
-            label: 'Register',
+            id: 'tag-supabase',
+            label: 'Registry',
             items: [
               [
                 {
-                  id: 'tray.link-excel',
-                  label: 'Link\nExcel',
-                  icon: 'link',
+                  id: 'tray.sync-supabase',
+                  label: 'Synchronize\nSupabase',
+                  icon: 'regen',
                   size: 'big',
-                  keytip: 'TL',
-                  tooltip: 'Link Excel mapping spreadsheet',
+                  keytip: 'TSY',
+                  tooltip: 'Synchronize SUB_TIPO, TENSION, and ESC/ACC from Supabase for all elements sharing each UNIQUE TAG',
+                  run: async () => {
+                    await api.supabaseSync?.synchronize?.();
+                  },
+                },
+              ],
+              [
+                {
+                  id: 'tray.supabase-push',
+                  label: 'Push Tags to DB',
+                  icon: 'export',
+                  size: 'small',
+                  keytip: 'TSP',
+                  tooltip: 'Upsert current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase',
+                  run: async () => {
+                    await api.supabaseSync?.pushToRegistry?.();
+                  },
+                },
+                {
+                  id: 'tray.supabase-settings',
+                  label: 'DB Settings',
+                  icon: 'metadata',
+                  size: 'small',
+                  keytip: 'TSD',
+                  tooltip: 'Configure Supabase Project URL, Anon Key, Project Code, and conflict policy',
                   run: () => {
-                    if (dom.excelFileInput) dom.excelFileInput.click();
+                    api.supabaseSync?.openDialog?.();
                   },
                 },
               ],
@@ -763,13 +787,16 @@ export function createTrayRibbonDef(ctx) {
               [
                 {
                   id: 'tray.export-mapping',
-                  label: 'Export Tags',
+                  label: 'Export Excel',
                   icon: 'export',
                   size: 'small',
                   keytip: 'SEM',
-                  tooltip: 'Export tag mapping to Excel workbook',
+                  tooltip: 'Export canonical 11-column formatted Cable Tray Excel schedule & BIM audit (.xlsx)',
+                  enabled: () => (api.getEffectiveTaggedElements?.()?.length ?? 0) > 0,
                   run: async () => {
-                    if (typeof api.exportTagMappingTable === 'function') {
+                    if (typeof api.exportTrayScheduleExcel === 'function') {
+                      await api.exportTrayScheduleExcel();
+                    } else if (typeof api.exportTagMappingTable === 'function') {
                       await api.exportTagMappingTable();
                     } else if (dom.btnExportTags) {
                       dom.btnExportTags.click();

@@ -7,7 +7,8 @@ Enforces, on every PR:
       Only `bindings/*` may touch the wasm bridge.
   R3. Every `path =` dependency resolves inside the repo and is allow-listed.
   R4. Tray and conduit never import each other (Rust side).
-  T1. `packages/excel-io` imports nothing else from this repo (standalone plugin).
+  T1. `packages/excel-io` and `packages/supabase-io` import nothing else from
+      this repo (standalone plugins).
   T2. `packages/viewer-core` imports no product core, app, or plugin.
   T3. New apps never cross-import the other product line
       (`apps/tray-viewer` <-> `apps/conduit-takeoff`).
@@ -59,6 +60,11 @@ TS_RULES = [
         "excel-io is standalone; apps import it, never the reverse (D4)",
     ),
     (
+        "packages/supabase-io",
+        ("packages/", "apps/", "crates/", "bindings/", "src/", "conduit-takeoff/"),
+        "supabase-io is standalone; apps import it, never the reverse (D4)",
+    ),
+    (
         "packages/viewer-core",
         (
             "conduit-core",
@@ -66,6 +72,7 @@ TS_RULES = [
             "conduit-takeoff",
             "tray-viewer",
             "excel-io",
+            "supabase-io",
             "bindings/",
         ),
         "viewer-core wraps That Open only; no product cores, apps or plugins",
@@ -77,7 +84,7 @@ TS_RULES = [
     ),
     (
         "apps/conduit-takeoff",
-        ("packages/routing-core", "tray", "src/tagging", "src/routing", "src/ifc"),
+        ("packages/routing-core", "tray", "src/tagging", "src/routing", "src/ifc", "supabase-io"),
         "tray and conduit never import each other",
     ),
 ]
@@ -164,7 +171,7 @@ def check_ts(errors: list[str]) -> None:
                 # Bare self-package and relative imports inside the owner are fine,
                 # except excel-io which must not reach out of itself at all.
                 if target.startswith("."):
-                    if owner == "packages/excel-io" and "/../" in f"/{target}/":
+                    if owner in ("packages/excel-io", "packages/supabase-io") and "/../" in f"/{target}/":
                         errors.append(f"T1: `{rel}` imports `{target}`; {reason}")
                     continue
                 if any(frag in target for frag in fragments):

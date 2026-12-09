@@ -284,20 +284,40 @@ export function initLateralDock(ctx, dom, api) {
     async onApply(pendingChanges, element) {
       // 1. Handle Unique Tag / System Tag edits first so subsequent property patches attach cleanly
       const hasTagEdit = Boolean(
-        ctx.selectedIfcElement && ('Unique Tag' in pendingChanges || 'System Tag' in pendingChanges),
+        ('Unique Tag' in pendingChanges && pendingChanges['Unique Tag'] !== '<Varies>') ||
+        ('System Tag' in pendingChanges && pendingChanges['System Tag'] !== '<Varies>'),
       );
       if (hasTagEdit) {
-        const current = api.getEffectiveElementRecord?.(ctx.selectedIfcElement) || api.getAssignmentForElement?.(ctx.selectedIfcElement);
-        const nextUniqueTag = 'Unique Tag' in pendingChanges
-          ? String(pendingChanges['Unique Tag'] ?? '').trim()
-          : (current?.elementTag || current?.componentId || '');
-        const nextSystemTag = 'System Tag' in pendingChanges
-          ? String(pendingChanges['System Tag'] ?? '').trim()
-          : (current?.systemTag || '');
-        api.editElementTag?.(ctx.selectedIfcElement, {
-          elementTag: nextUniqueTag,
-          systemTag: nextSystemTag,
-        });
+        const tagTargets =
+          element?.id === 'multi' && typeof api.getCurrentSelectionElements === 'function'
+            ? await api.getCurrentSelectionElements()
+            : ctx.selectedIfcElement
+              ? [ctx.selectedIfcElement]
+              : [];
+        if (tagTargets?.length) {
+          const primary = tagTargets[0];
+          const current =
+            api.getEffectiveElementRecord?.(primary) || api.getAssignmentForElement?.(primary);
+          const nextUniqueTag =
+            'Unique Tag' in pendingChanges && pendingChanges['Unique Tag'] !== '<Varies>'
+              ? String(pendingChanges['Unique Tag'] ?? '').trim()
+              : current?.elementTag || current?.componentId || '';
+          const nextSystemTag =
+            'System Tag' in pendingChanges && pendingChanges['System Tag'] !== '<Varies>'
+              ? String(pendingChanges['System Tag'] ?? '').trim()
+              : current?.systemTag || '';
+          if (typeof api.setElementsUniqueTag === 'function') {
+            api.setElementsUniqueTag(tagTargets, {
+              elementTag: nextUniqueTag,
+              systemTag: nextSystemTag,
+            });
+          } else if (tagTargets.length === 1) {
+            api.editElementTag?.(primary, {
+              elementTag: nextUniqueTag,
+              systemTag: nextSystemTag,
+            });
+          }
+        }
       }
 
       // 2. Multi-element or single-element IFC custom properties (PLANO, REV, SUB_TIPO, ESC/ACC, TENSION, TIPO DE MATERIAL)

@@ -784,44 +784,50 @@ export function initTaggingPanel(ctx, dom, api) {
     });
 
     dom.btnExportTags?.addEventListener('click', async () => {
+      if (typeof api.exportTrayScheduleExcel === 'function') {
+        await api.exportTrayScheduleExcel();
+        return;
+      }
       if (getEffectiveTaggedElements().length === 0) return;
       updateTagAssignmentUi('Reading tray dimensions for the mapping export...');
       dom.btnExportTags.disabled = true;
-      const assignments = getEffectiveTaggedElements()
-        .sort((a, b) => a.systemTag.localeCompare(b.systemTag) || Number(a.sequenceNumber) - Number(b.sequenceNumber));
-      const rows = await Promise.all(assignments.map(async (assignment) => {
-        const modelEntry = api.findLoadedModelEntry(assignment.modelId);
-        const identity = modelEntry
-          ? await api.readElementIdentity(modelEntry.model, assignment.localId, modelEntry.name)
-          : assignment;
-        return {
-          Model: assignment.modelName,
-          IFC_GlobalId: assignment.globalId || identity.globalId || '',
-          Local_ID: assignment.localId,
-          SystemTag: assignment.systemTag,
-          ElementTag: assignment.elementTag || assignment.componentId,
-          ComponentId: assignment.componentId,
-          ElementKind: assignment.elementKind || '',
-          TypeCode: assignment.typeCode || '',
-          SequenceNumber: assignment.sequenceNumber,
-          SourceState: getAssignmentSourceLabel({
-            ...assignment,
-            source: assignment.source,
-            wasSaved: Boolean(getExistingTrayAssignment(assignment)),
-          }),
-          Element_Name: assignment.name || identity.name || '',
-          IFC_Type: assignment.type || identity.type || '',
-          ...await api.readElementDimensions(assignment),
-          Original_IFC_Tag: assignment.originalIfcTag || identity.ifcTag || '',
-          Classification_Method: assignment.classificationMethod || '',
-          Classification_Confidence: assignment.classificationConfidence ?? '',
-          Excel_Row: Number.isInteger(assignment.excelRowIndex) ? assignment.excelRowIndex + 2 : '',
-        };
-      }));
-      // NOTE: `summaryRows` is not defined anywhere in the legacy or current
-      // monolith — the export click throws `ReferenceError` here verbatim.
-      exportTagMapping(rows, typeof summaryRows === 'undefined' ? [] : summaryRows, 'IFC_Tag_Mapping.xlsx');
-      updateTagAssignmentUi(`Exported ${rows.length} tag assignment${rows.length === 1 ? '' : 's'}.`);
+      try {
+        const assignments = getEffectiveTaggedElements()
+          .sort((a, b) => a.systemTag.localeCompare(b.systemTag) || Number(a.sequenceNumber) - Number(b.sequenceNumber));
+        const rows = await Promise.all(assignments.map(async (assignment) => {
+          const modelEntry = api.findLoadedModelEntry(assignment.modelId);
+          const identity = modelEntry
+            ? await api.readElementIdentity(modelEntry.model, assignment.localId, modelEntry.name)
+            : assignment;
+          return {
+            Model: assignment.modelName,
+            IFC_GlobalId: assignment.globalId || identity.globalId || '',
+            Local_ID: assignment.localId,
+            SystemTag: assignment.systemTag,
+            ElementTag: assignment.elementTag || assignment.componentId,
+            ComponentId: assignment.componentId,
+            ElementKind: assignment.elementKind || '',
+            TypeCode: assignment.typeCode || '',
+            SequenceNumber: assignment.sequenceNumber,
+            SourceState: getAssignmentSourceLabel({
+              ...assignment,
+              source: assignment.source,
+              wasSaved: Boolean(getExistingTrayAssignment(assignment)),
+            }),
+            Element_Name: assignment.name || identity.name || '',
+            IFC_Type: assignment.type || identity.type || '',
+            ...await api.readElementDimensions(assignment),
+            Original_IFC_Tag: assignment.originalIfcTag || identity.ifcTag || '',
+            Classification_Method: assignment.classificationMethod || '',
+            Classification_Confidence: assignment.classificationConfidence ?? '',
+            Excel_Row: Number.isInteger(assignment.excelRowIndex) ? assignment.excelRowIndex + 2 : '',
+          };
+        }));
+        exportTagMapping(rows, [], 'IFC_Tag_Mapping.xlsx');
+        updateTagAssignmentUi(`Exported ${rows.length} tag assignment${rows.length === 1 ? '' : 's'}.`);
+      } finally {
+        dom.btnExportTags.disabled = getEffectiveTaggedElements().length === 0;
+      }
     });
   }
 

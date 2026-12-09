@@ -33,6 +33,7 @@ import { initSelection } from './ui/selection.js';
 import { initAppearance } from './ui/appearance.js';
 import { initTaggingPanel } from './ui/tagging-panel.js';
 import { initTaggingAuxBar } from './ui/tagging-aux-bar.js';
+import { initSupabaseSync } from './ui/supabase-sync.js';
 import { initSessionAutosave } from './ui/session-autosave.js';
 import { initTagFinderPanel } from './ui/tag-finder-panel.js';
 import { initSystemManager } from './ui/system-manager.js';
@@ -109,6 +110,7 @@ export async function initApp() {
   tagging.wireBatchControls();
   tagging.wireAssignmentControls();
   initTaggingAuxBar(ctx, dom, api);
+  initSupabaseSync(ctx, api);
   initSessionAutosave(ctx, dom, api);
   initTagFinderPanel(ctx, dom, api);
 
