@@ -14,10 +14,17 @@ Read `ARCHITECTURE.md` first. It defines the modules, allowed dependencies and m
 ## Definition of done (all must pass before you say "done")
 - `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`
 - `wasm-pack build` for any binding you touched
-- `npm test` and the build of any app you touched (`npm run build`, `npm run build:conduit` until renamed)
+- `npm test` and the build of any app you touched (`npm 
+run build`, `npm run build:conduit` until renamed)
 - the boundary check from CI
 - your spec's acceptance vectors pass in Rust
 - the spec file is updated if behaviour changed; open questions are listed in it
+
+## Small / trivial edits (fast path)
+For copy/label renames, minor CSS tweaks, or single-purpose small fixes:
+- **Zero scope creep:** change ONLY what was explicitly asked. Never add extra buttons, features, refactors, or spec edits unless requested.
+- **Minimal verification:** skip full builds, unrelated app builds, boundary scripts, and spec updates when behaviour did not change. Run only the single relevant test (if any) when needed.
+- **No branch/PR overhead unless asked:** do not create a new branch, commit, push, or restart dev servers unless the user asks for it.
 
 ## Commits and pull requests
 - Commit after each completed task in the checklist; small, one purpose each.

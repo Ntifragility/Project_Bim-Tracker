@@ -392,7 +392,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'tag-supabase',
             label: 'Registry',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.sync-supabase',
@@ -435,7 +435,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'tag-batch',
             label: 'Batch',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.batch-apply',
@@ -494,7 +494,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'tag-assign',
             label: 'Assign',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.assign-tag',
@@ -549,7 +549,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'tag-validate',
             label: 'Search & Validate',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.find-tags',
@@ -562,6 +562,8 @@ export function createTrayRibbonDef(ctx) {
                     api.tagFinder?.toggle?.();
                   },
                 },
+              ],
+              [
                 {
                   id: 'tray.validate',
                   label: 'Validate\nTags',
@@ -611,7 +613,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'systems-manager',
             label: 'Manager',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.systems-continuity',
@@ -728,6 +730,8 @@ export function createTrayRibbonDef(ctx) {
                     }
                   },
                 },
+              ],
+              [
                 {
                   id: 'tray.systems-rename',
                   label: 'Rename',
@@ -765,7 +769,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'systems-export',
             label: 'Export',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.export-all',
@@ -855,7 +859,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'edit-metadata',
             label: 'Metadata',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.meta-stage',
@@ -910,7 +914,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'edit-stage',
             label: 'Edit',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.edit-stage-prop',
@@ -963,7 +967,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'edit-export',
             label: 'Export',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.edit-export-ifc',
@@ -981,6 +985,8 @@ export function createTrayRibbonDef(ctx) {
                     }
                   },
                 },
+              ],
+              [
                 {
                   id: 'tray.edit-export-elements',
                   label: 'Export\nElements',
@@ -1003,7 +1009,7 @@ export function createTrayRibbonDef(ctx) {
           {
             id: 'edit-route',
             label: 'Route',
-            items: [
+            columns: [
               [
                 {
                   id: 'tray.route-build',
@@ -1052,6 +1058,8 @@ export function createTrayRibbonDef(ctx) {
                     }
                   },
                 },
+              ],
+              [
                 {
                   id: 'tray.route-end',
                   label: 'End Node',
