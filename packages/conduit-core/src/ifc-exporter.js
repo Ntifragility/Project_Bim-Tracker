@@ -78,6 +78,8 @@ function parseHexRgb(hexStr) {
 export function exportOverlayIfc({
   runs = [],
   nodes = {},
+  markers = [],
+  wasteFactor = null,
   schema = 'IFC4',
   projectName = 'Conduit Takeoff Overlay',
   unit = 'METRE',
@@ -275,10 +277,20 @@ export function exportOverlayIfc({
     const pCommentsId = nextId();
     add(`#${pCommentsId}=IFCPROPERTYSINGLEVALUE('Comments',$,IFCLABEL('${escRunComments}'),$);`);
 
+    const origWaypoints = nodeCoords.map((rawPt) => {
+      const basePt = rawPt.ifcOriginal && !toOriginal ? rawPt.ifcOriginal : rawPt;
+      return typeof toOriginal === 'function' ? toOriginal(basePt) : basePt;
+    });
+    const waypointsStr = origWaypoints
+      .map((pt) => `${Number(pt.x).toFixed(6)},${Number(pt.y).toFixed(6)},${Number(pt.z).toFixed(6)}`)
+      .join(';');
+    const pWaypointsId = nextId();
+    add(`#${pWaypointsId}=IFCPROPERTYSINGLEVALUE('Waypoints',$,IFCTEXT('${escapeStepStr(waypointsStr)}'),$);`);
+
     const runPsetId = nextId();
     add(
       `#${runPsetId}=IFCPROPERTYSET('${makeGuid(guidSeq++)}',#${ownerHistId},'Pset_ConduitRun',$,` +
-      `(#${pRunId},#${pRunTagId},#${pRunNameId},#${pSizeId},#${pSystemId},#${pLenId},#${pTotalLenMId},#${pTotalLenFtId},#${pSticksId},#${pBendDegId},#${pPartCountId},#${pColorId},#${pCommentsId}));`
+      `(#${pRunId},#${pRunTagId},#${pRunNameId},#${pSizeId},#${pSystemId},#${pLenId},#${pTotalLenMId},#${pTotalLenFtId},#${pSticksId},#${pBendDegId},#${pPartCountId},#${pColorId},#${pCommentsId},#${pWaypointsId}));`
     );
 
     // Parent assembly packaging all segments & elbows of this trace from start to end
@@ -387,6 +399,47 @@ export function exportOverlayIfc({
 
     const relSysId = nextId();
     add(`#${relSysId}=IFCRELASSIGNSTOGROUP('${makeGuid(guidSeq++)}',#${ownerHistId},$,$,(${info.members.join(',')}),$,#${sysId});`);
+  }
+
+  // Persist project-level metadata (WasteFactor & Pull-Box / Junction Markers) directly on IFCPROJECT
+  const hasMarkers = Array.isArray(markers) && markers.length > 0;
+  const hasWaste = wasteFactor !== null && wasteFactor !== undefined && Number.isFinite(Number(wasteFactor));
+  if (hasMarkers || hasWaste) {
+    const projPropRefs = [];
+    if (hasWaste) {
+      const pWasteId = nextId();
+      add(`#${pWasteId}=IFCPROPERTYSINGLEVALUE('WasteFactor',$,IFCREAL(${Number(wasteFactor).toFixed(4)}),$);`);
+      projPropRefs.push(`#${pWasteId}`);
+    }
+    if (hasMarkers) {
+      const serializedMarkers = markers
+        .filter((mk) => mk && mk.position)
+        .map((mk) => {
+          const origPos = typeof toOriginal === 'function' ? toOriginal(mk.position) : mk.position;
+          return {
+            id: String(mk.id ?? ''),
+            type: String(mk.type ?? 'pull-box'),
+            position: {
+              x: Number(Number(origPos.x).toFixed(6)),
+              y: Number(Number(origPos.y).toFixed(6)),
+              z: Number(Number(origPos.z).toFixed(6)),
+            },
+            runId: mk.runId ?? null,
+            notes: String(mk.notes ?? ''),
+          };
+        });
+      const pMarkersId = nextId();
+      add(
+        `#${pMarkersId}=IFCPROPERTYSINGLEVALUE('MarkersJson',$,IFCTEXT('${escapeStepStr(JSON.stringify(serializedMarkers))}'),$);`,
+      );
+      projPropRefs.push(`#${pMarkersId}`);
+    }
+    if (projPropRefs.length > 0) {
+      const projPsetId = nextId();
+      add(`#${projPsetId}=IFCPROPERTYSET('${makeGuid(guidSeq++)}',#${ownerHistId},'Pset_ConduitProject',$,(${projPropRefs.join(',')}));`);
+      const relProjPsetId = nextId();
+      add(`#${relProjPsetId}=IFCRELDEFINESBYPROPERTIES('${makeGuid(guidSeq++)}',#${ownerHistId},$,$,(#${projectId}),#${projPsetId});`);
+    }
   }
 
   // Relate run assemblies to Site spatial structure
