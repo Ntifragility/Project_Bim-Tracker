@@ -335,3 +335,314 @@ export function exportTracesToExcelBytes(traces = [], { wasteFactor = 0.1 } = {}
   const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   return new Uint8Array(out);
 }
+
+function parseWaypointsString(raw) {
+  if (!raw || typeof raw !== 'string') return [];
+  const pts = [];
+  for (const token of raw.split(';')) {
+    const trimmed = token.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split(',').map((n) => Number(n.trim()));
+    if (parts.length >= 3 && parts.slice(0, 3).every((n) => Number.isFinite(n))) {
+      pts.push({ x: parts[0], y: parts[1], z: parts[2] });
+    }
+  }
+  return pts;
+}
+
+/**
+ * Reconstructs a live, editable Conduit Takeoff network (`runs`, `nodes`, `markers`, `settings`)
+ * directly from an exported Conduit Overlay `.ifc` STEP string (`Pset_ConduitRun` + `Pset_ConduitProject`),
+ * with automatic fallback to `IFCPOLYLINE` / `IFCCARTESIANPOINT` geometry for older overlay `.ifc` files.
+ *
+ * Returns `{ isConduitOverlay: false, ... }` for regular architectural/structural/MEP `.ifc` files.
+ */
+export function extractConduitNetworkFromStep(ifcText, { toScene = null } = {}) {
+  const empty = {
+    isConduitOverlay: false,
+    runs: [],
+    nodes: [],
+    markers: [],
+    settings: {},
+    nextId: 1,
+  };
+  if (!ifcText || typeof ifcText !== 'string' || !ifcText.includes('Pset_ConduitRun')) {
+    return empty;
+  }
+
+  const singleValues = new Map();
+  const propertySets = new Map();
+  const assemblies = new Map();
+  const entityPsets = new Map();
+  const relAggregates = [];
+
+  // Geometry tables for legacy _overlay.ifc files lacking explicit Waypoints property
+  const cartesianPoints = new Map();
+  const polylines = new Map();
+  const sweptDisks = new Map();
+  const shapeReps = new Map();
+  const prodShapes = new Map();
+  const partProdShape = new Map();
+
+  const lines = ifcText.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith('#')) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx < 2) continue;
+    const id = Number(line.slice(1, eqIdx).trim());
+    if (!Number.isFinite(id)) continue;
+    const rest = line.slice(eqIdx + 1).trim();
+
+    if (rest.startsWith('IFCPROPERTYSINGLEVALUE(')) {
+      const m = rest.match(
+        /^IFCPROPERTYSINGLEVALUE\(\s*'((?:''|[^'])*)'\s*,\s*[^,]*,\s*([\s\S]+?)\s*,\s*(?:\$|#\d+)\s*\)\s*;?$/i,
+      );
+      if (m) {
+        singleValues.set(id, { name: unescapeStepStr(m[1]), value: parseNominalValue(m[2]) });
+      }
+    } else if (rest.startsWith('IFCPROPERTYSET(')) {
+      const m = rest.match(
+        /^IFCPROPERTYSET\(\s*'[^']*'\s*,\s*[^,]*,\s*'((?:''|[^'])*)'\s*,\s*[^,]*,\s*\(([^)]*)\)\s*\)\s*;?$/i,
+      );
+      if (m) {
+        propertySets.set(id, { name: unescapeStepStr(m[1]), propIds: parseStepRefs(m[2]) });
+      }
+    } else if (rest.startsWith('IFCRELDEFINESBYPROPERTIES(')) {
+      const m = rest.match(
+        /^IFCRELDEFINESBYPROPERTIES\([^,]*,[^,]*,[^,]*,[^,]*,\s*\(([^)]*)\)\s*,\s*#(\d+)\s*\)\s*;?$/i,
+      );
+      if (m) {
+        const targets = parseStepRefs(m[1]);
+        const psetId = Number(m[2]);
+        for (const tid of targets) {
+          if (!entityPsets.has(tid)) entityPsets.set(tid, []);
+          entityPsets.get(tid).push(psetId);
+        }
+      }
+    } else if (rest.startsWith('IFCELEMENTASSEMBLY(')) {
+      const m = rest.match(
+        /^IFCELEMENTASSEMBLY\(\s*'[^']*'\s*,\s*[^,]*,\s*'((?:''|[^'])*)'\s*,\s*(?:'((?:''|[^'])*)'|\$)\s*,[^,]*,[^,]*,[^,]*,\s*(?:'((?:''|[^'])*)'|\$)/i,
+      );
+      if (m) {
+        assemblies.set(id, {
+          id,
+          name: unescapeStepStr(m[1]),
+          desc: m[2] ? unescapeStepStr(m[2]) : '',
+          tag: m[3] ? unescapeStepStr(m[3]) : '',
+          childIds: [],
+        });
+      }
+    } else if (rest.startsWith('IFCRELAGGREGATES(')) {
+      const m = rest.match(
+        /^IFCRELAGGREGATES\([^,]*,[^,]*,[^,]*,[^,]*,\s*#(\d+)\s*,\s*\(([^)]*)\)\s*\)\s*;?$/i,
+      );
+      if (m) {
+        relAggregates.push({ parentId: Number(m[1]), childIds: parseStepRefs(m[2]) });
+      }
+    } else if (rest.startsWith('IFCCARTESIANPOINT(')) {
+      const m = rest.match(/^IFCCARTESIANPOINT\(\s*\(\s*([^)]+)\s*\)\s*\)\s*;?$/i);
+      if (m) {
+        const coords = m[1].split(',').map((n) => Number(n.trim()));
+        if (coords.length >= 3 && coords.slice(0, 3).every((n) => Number.isFinite(n))) {
+          cartesianPoints.set(id, { x: coords[0], y: coords[1], z: coords[2] });
+        }
+      }
+    } else if (rest.startsWith('IFCPOLYLINE(')) {
+      const m = rest.match(/^IFCPOLYLINE\(\s*\(([^)]*)\)\s*\)\s*;?$/i);
+      if (m) {
+        polylines.set(id, parseStepRefs(m[1]));
+      }
+    } else if (rest.startsWith('IFCSWEPTDISKSOLID(')) {
+      const m = rest.match(/^IFCSWEPTDISKSOLID\(\s*#(\d+)/i);
+      if (m) {
+        sweptDisks.set(id, Number(m[1]));
+      }
+    } else if (rest.startsWith('IFCSHAPEREPRESENTATION(')) {
+      const m = rest.match(/^IFCSHAPEREPRESENTATION\([^,]*,[^,]*,[^,]*,\s*\(([^)]*)\)\s*\)\s*;?$/i);
+      if (m) {
+        shapeReps.set(id, parseStepRefs(m[1]));
+      }
+    } else if (rest.startsWith('IFCPRODUCTDEFINITIONSHAPE(')) {
+      const m = rest.match(/^IFCPRODUCTDEFINITIONSHAPE\([^,]*,[^,]*,\s*\(([^)]*)\)\s*\)\s*;?$/i);
+      if (m) {
+        prodShapes.set(id, parseStepRefs(m[1]));
+      }
+    } else if (
+      rest.startsWith('IFCCABLECARRIERSEGMENT(') ||
+      rest.startsWith('IFCFLOWSEGMENT(')
+    ) {
+      const m = rest.match(/^[A-Z0-9_]+\([^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,\s*#(\d+)/i);
+      if (m) {
+        partProdShape.set(id, Number(m[1]));
+      }
+    }
+  }
+
+  for (const rel of relAggregates) {
+    const asm = assemblies.get(rel.parentId);
+    if (asm) asm.childIds.push(...rel.childIds);
+  }
+
+  function resolvePsetProps(psetId) {
+    const ps = propertySets.get(psetId);
+    if (!ps) return null;
+    const props = {};
+    for (const pid of ps.propIds) {
+      const sv = singleValues.get(pid);
+      if (sv) props[sv.name] = sv.value;
+    }
+    return { name: ps.name, props };
+  }
+
+  function reconstructLegacyWaypoints(childIds) {
+    const collected = [];
+    const pushDedup = (pt) => {
+      if (!pt) return;
+      const prev = collected[collected.length - 1];
+      if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y, pt.z - prev.z) < 1e-4) return;
+      collected.push({ x: pt.x, y: pt.y, z: pt.z });
+    };
+
+    for (const cid of childIds) {
+      const psShapeId = partProdShape.get(cid);
+      if (!psShapeId) continue;
+      for (const repId of prodShapes.get(psShapeId) || []) {
+        for (const itemId of shapeReps.get(repId) || []) {
+          const polyId = sweptDisks.get(itemId);
+          const ptIds = polyId ? polylines.get(polyId) : null;
+          if (!ptIds || ptIds.length < 2) continue;
+          pushDedup(cartesianPoints.get(ptIds[0]));
+          pushDedup(cartesianPoints.get(ptIds[ptIds.length - 1]));
+        }
+      }
+    }
+    return collected;
+  }
+
+  const settings = {};
+  const markers = [];
+  for (const [psId, ps] of propertySets.entries()) {
+    if (ps.name !== 'Pset_ConduitProject') continue;
+    const resolved = resolvePsetProps(psId);
+    if (!resolved) continue;
+    const wf = Number(resolved.props.WasteFactor);
+    if (Number.isFinite(wf) && wf >= 0) {
+      settings.wasteFactor = wf;
+    }
+    if (typeof resolved.props.MarkersJson === 'string' && resolved.props.MarkersJson.trim()) {
+      try {
+        const rawMarkers = JSON.parse(resolved.props.MarkersJson);
+        if (Array.isArray(rawMarkers)) {
+          for (const mk of rawMarkers) {
+            if (!mk || !mk.position) continue;
+            const origPos = {
+              x: Number(mk.position.x) || 0,
+              y: Number(mk.position.y) || 0,
+              z: Number(mk.position.z) || 0,
+            };
+            const scenePos = typeof toScene === 'function' ? toScene(origPos) : origPos;
+            markers.push({
+              id: String(mk.id || `mk${markers.length + 1}`),
+              type: String(mk.type || 'pull-box'),
+              position: {
+                x: Number(scenePos.x),
+                y: Number(scenePos.y),
+                z: Number(scenePos.z),
+              },
+              ifcOriginal: origPos,
+              runId: mk.runId ?? null,
+              notes: String(mk.notes || ''),
+            });
+          }
+        }
+      } catch {
+        /* ignore malformed MarkersJson */
+      }
+    }
+  }
+
+  const nodes = [];
+  const runs = [];
+  let seq = 1;
+
+  const candidateRuns = [];
+  for (const asm of assemblies.values()) {
+    let runProps = null;
+    for (const psId of entityPsets.get(asm.id) || []) {
+      const resolved = resolvePsetProps(psId);
+      if (resolved && resolved.name === 'Pset_ConduitRun') {
+        runProps = resolved.props;
+        break;
+      }
+    }
+    if (!runProps) {
+      for (const cid of asm.childIds) {
+        for (const psId of entityPsets.get(cid) || []) {
+          const resolved = resolvePsetProps(psId);
+          if (resolved && resolved.name === 'Pset_ConduitRun') {
+            runProps = resolved.props;
+            break;
+          }
+        }
+        if (runProps) break;
+      }
+    }
+    if (!runProps) continue;
+    candidateRuns.push({ asm, runProps });
+  }
+
+  if (candidateRuns.length === 0) {
+    for (const [psId, ps] of propertySets.entries()) {
+      if (ps.name !== 'Pset_ConduitRun') continue;
+      const resolved = resolvePsetProps(psId);
+      if (resolved) {
+        candidateRuns.push({ asm: { id: psId, name: '', tag: '', childIds: [] }, runProps: resolved.props });
+      }
+    }
+  }
+
+  for (const { asm, runProps } of candidateRuns) {
+    let origWaypoints = parseWaypointsString(runProps.Waypoints);
+    if (origWaypoints.length < 2 && asm.childIds.length > 0) {
+      origWaypoints = reconstructLegacyWaypoints(asm.childIds);
+    }
+    if (origWaypoints.length < 2) continue;
+
+    const nodeIds = [];
+    for (const origPt of origWaypoints) {
+      const scenePt = typeof toScene === 'function' ? toScene(origPt) : origPt;
+      const nodeId = `n${seq++}`;
+      nodes.push({
+        id: nodeId,
+        x: Number(scenePt.x),
+        y: Number(scenePt.y),
+        z: Number(scenePt.z),
+        ifcOriginal: { x: origPt.x, y: origPt.y, z: origPt.z },
+      });
+      nodeIds.push(nodeId);
+    }
+
+    const runId = `r${seq++}`;
+    const runName = String(runProps.RunName || asm.name || runId.toUpperCase());
+    runs.push({
+      id: runId,
+      name: runName,
+      tag: String(runProps.Tag || asm.tag || runName),
+      size: String(runProps.Size || '3/4"'),
+      system: String(runProps.System || 'Power'),
+      color: String(runProps.ColorHex || ''),
+      comments: String(runProps.Comments || ''),
+      nodeIds,
+    });
+  }
+
+  return {
+    isConduitOverlay: runs.length > 0,
+    runs,
+    nodes,
+    markers,
+    settings,
+    nextId: seq,
+  };
+}

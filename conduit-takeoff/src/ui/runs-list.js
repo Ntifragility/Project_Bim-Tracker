@@ -15,13 +15,11 @@ export function createRunsList({ state, els, api }) {
 
     if (runs.length === 0) {
       els.runList.innerHTML = '<p class="text-muted">No runs drawn yet. Click on the 3D model to begin tracing.</p>';
-      els.btnSave.disabled = true;
       els.btnExportCsv.disabled = true;
       els.btnExportIfc.disabled = true;
       return;
     }
 
-    els.btnSave.disabled = false;
     els.btnExportCsv.disabled = false;
     els.btnExportIfc.disabled = false;
     els.runList.innerHTML = '';

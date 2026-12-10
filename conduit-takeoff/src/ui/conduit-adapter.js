@@ -28,7 +28,7 @@ export function createConduitRibbonDef(ctx) {
       return false;
     },
     qat: [
-      'conduit.proj-save',
+      'conduit.proj-ifc',
       'conduit.trace-undo',
       'conduit.trace-redo',
     ],
@@ -599,65 +599,29 @@ export function createConduitRibbonDef(ctx) {
         keytip: 'P',
         groups: [
           {
-            id: 'project',
-            label: 'Project',
-            items: [
+            id: 'export',
+            label: 'Export',
+            columns: [
               [
                 {
-                  id: 'conduit.proj-load',
-                  label: 'Open',
-                  icon: 'open',
+                  id: 'conduit.proj-ifc',
+                  label: 'Export\nIFC',
+                  icon: 'export',
                   size: 'big',
-                  keytip: 'PO',
-                  tooltip: 'Open .conduit.json project',
-                  run(c) {
-                    const fileInput = c.els?.projectFileInput || getDoc()?.getElementById('project-file-input');
-                    fileInput?.click();
-                  },
-                },
-                {
-                  id: 'conduit.proj-save',
-                  label: 'Save',
-                  icon: 'save',
-                  size: 'big',
-                  keytip: 'PS',
-                  tooltip: 'Save Project',
+                  keytip: 'PEI',
+                  tooltip: 'Export self-contained 3D Conduit Overlay IFC (federatable in Revizto & re-openable for editing)',
                   enabled(c) {
                     const runsCount = c.state?.network?.runs?.length || 0;
-                    const hasModel = Boolean(c.state?.sourceModel?.buffer);
-                    const btnSave = c.els?.btnSave || getDoc()?.getElementById('btn-save');
-                    return runsCount > 0 || hasModel || Boolean(btnSave && !btnSave.disabled);
+                    const btn = c.els?.btnExportIfc || getDoc()?.getElementById('btn-export-ifc');
+                    return runsCount > 0 || Boolean(btn && !btn.disabled);
                   },
                   run(c) {
-                    const btn = c.els?.btnSave || getDoc()?.getElementById('btn-save');
+                    const btn = c.els?.btnExportIfc || getDoc()?.getElementById('btn-export-ifc');
                     btn?.click();
                   },
                 },
               ],
-            ],
-          },
-          {
-            id: 'export',
-            label: 'Export',
-            items: [
               [
-                {
-                  id: 'conduit.proj-csv',
-                  label: 'CSV',
-                  icon: 'csv',
-                  size: 'small',
-                  keytip: 'PEC',
-                  tooltip: 'Export CSV',
-                  enabled(c) {
-                    const runsCount = c.state?.network?.runs?.length || 0;
-                    const btn = c.els?.btnExportCsv || getDoc()?.getElementById('btn-export-csv');
-                    return runsCount > 0 || Boolean(btn && !btn.disabled);
-                  },
-                  run(c) {
-                    const btn = c.els?.btnExportCsv || getDoc()?.getElementById('btn-export-csv');
-                    btn?.click();
-                  },
-                },
                 {
                   id: 'conduit.proj-excel',
                   label: 'Excel (.xlsx)',
@@ -672,22 +636,20 @@ export function createConduitRibbonDef(ctx) {
                     c.api?.exportTracesExcel?.();
                   },
                 },
-              ],
-              [
                 {
-                  id: 'conduit.proj-ifc',
-                  label: 'IFC',
-                  icon: 'export',
+                  id: 'conduit.proj-csv',
+                  label: 'CSV',
+                  icon: 'csv',
                   size: 'small',
-                  keytip: 'PEI',
-                  tooltip: 'Export Overlay IFC for Revizto',
+                  keytip: 'PEC',
+                  tooltip: 'Export CSV',
                   enabled(c) {
                     const runsCount = c.state?.network?.runs?.length || 0;
-                    const btn = c.els?.btnExportIfc || getDoc()?.getElementById('btn-export-ifc');
+                    const btn = c.els?.btnExportCsv || getDoc()?.getElementById('btn-export-csv');
                     return runsCount > 0 || Boolean(btn && !btn.disabled);
                   },
                   run(c) {
-                    const btn = c.els?.btnExportIfc || getDoc()?.getElementById('btn-export-ifc');
+                    const btn = c.els?.btnExportCsv || getDoc()?.getElementById('btn-export-csv');
                     btn?.click();
                   },
                 },

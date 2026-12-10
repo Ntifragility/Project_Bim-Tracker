@@ -18,6 +18,7 @@ import { createDrawToolbar } from './ui/draw-toolbar.js';
 import { createRunsList } from './ui/runs-list.js';
 import { createSummary } from './ui/summary.js';
 import { createProjectIo } from './ui/project-io.js';
+import { createConduitSessionAutosave } from './ui/session-autosave.js';
 
 // Shared runtime API: feature modules register helpers here so later
 // modules (and the coordinator below) can call across panel boundaries
@@ -55,7 +56,8 @@ export async function initApp() {
   const models = createModelLoad({ state, els, engine, api });
   models.wireModelControls();
 
-  // 6. Project I/O + shortcuts (needs toolbar + runs/summary renders).
+  // 6. Project I/O + IndexedDB crash-recovery autosave + shortcuts.
+  createConduitSessionAutosave({ state, els, api });
   const projects = createProjectIo({ state, els, engine, api });
   projects.wireProjectControls(drawingTool);
 
@@ -67,6 +69,7 @@ export async function initApp() {
   api.renderRunsList(drawingTool);
   api.renderSummary();
   api.updateUndoRedoButtons();
+  await api.sessionAutosave?.restoreForModel?.(state.sourceModel);
   console.log('[Conduit Takeoff] App initialized and ready.');
   return { state, els, engine, drawingTool, api };
 }

@@ -72,9 +72,6 @@ export function collectEls() {
     // Footer & Status
     viewerContextMenu: document.getElementById('viewer-context-menu'),
     contextFocusItem: document.getElementById('context-focus-item'),
-    projectFileInput: document.getElementById('project-file-input'),
-    btnLoadProject: document.getElementById('btn-load-project'),
-    btnSave: document.getElementById('btn-save'),
     btnExportCsv: document.getElementById('btn-export-csv'),
     btnExportIfc: document.getElementById('btn-export-ifc'),
     statusText: document.getElementById('status-text'),
