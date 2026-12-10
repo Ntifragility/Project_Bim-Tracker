@@ -396,11 +396,11 @@ export function createTrayRibbonDef(ctx) {
               [
                 {
                   id: 'tray.sync-supabase',
-                  label: 'Synchronize\nSupabase',
+                  label: 'From DB',
                   icon: 'regen',
                   size: 'big',
                   keytip: 'TSY',
-                  tooltip: 'Synchronize SUB_TIPO, TENSION, and ESC/ACC from Supabase for all elements sharing each UNIQUE TAG',
+                  tooltip: 'Pull SUB_TIPO, TENSION, and ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG',
                   run: async () => {
                     await api.supabaseSync?.synchronize?.();
                   },
@@ -409,11 +409,11 @@ export function createTrayRibbonDef(ctx) {
               [
                 {
                   id: 'tray.supabase-push',
-                  label: 'Push Tags to DB',
+                  label: 'To DB',
                   icon: 'export',
                   size: 'small',
                   keytip: 'TSP',
-                  tooltip: 'Upsert current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase',
+                  tooltip: 'Send current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase DB',
                   run: async () => {
                     await api.supabaseSync?.pushToRegistry?.();
                   },

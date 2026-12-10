@@ -176,7 +176,7 @@ export function initSupabaseSync(ctx, api) {
       } else {
         summaryText =
           `0 of ${plan.summary.distinctTagsInModel} model UNIQUE TAG(s) found in Supabase project "${normalized.config.projectCode}" ` +
-          `(${registryRows.length} row(s) in DB). Use "Push Tags to DB" to seed the registry.`;
+          `(${registryRows.length} row(s) in DB). Use "To DB" to seed the registry.`;
       }
 
       api.applySyncedElementProperties?.(plan.updates, { summaryText });
@@ -416,8 +416,8 @@ export function initSupabaseSync(ctx, api) {
 
     const btnPush = document.createElement('button');
     btnPush.type = 'button';
-    btnPush.textContent = 'Push Tags to DB';
-    btnPush.title = 'Upsert UNIQUE TAGs and current SUB_TIPO, TENSION, ESC/ACC from loaded model into Supabase';
+    btnPush.textContent = 'To DB';
+    btnPush.title = 'Send current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase DB';
     btnPush.style.cssText =
       'background:#0f766e;color:#f0fdfa;border:none;border-radius:4px;padding:6px 10px;font-size:11px;font-weight:600;cursor:pointer;';
     btnPush.addEventListener('click', () => {
@@ -426,8 +426,8 @@ export function initSupabaseSync(ctx, api) {
 
     const btnSync = document.createElement('button');
     btnSync.type = 'button';
-    btnSync.textContent = 'Synchronize Now';
-    btnSync.title = 'Pull SUB_TIPO, TENSION, ESC/ACC from Supabase and update all elements sharing each UNIQUE TAG';
+    btnSync.textContent = 'From DB';
+    btnSync.title = 'Pull SUB_TIPO, TENSION, ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG';
     btnSync.style.cssText =
       'background:#0284c7;color:#f8fafc;border:none;border-radius:4px;padding:6px 12px;font-size:11px;font-weight:700;cursor:pointer;';
     btnSync.addEventListener('click', () => {

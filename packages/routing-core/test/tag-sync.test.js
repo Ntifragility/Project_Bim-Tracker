@@ -147,6 +147,12 @@ describe('tray/tag-sync golden vectors (spec/vectors/tray/supabase-sync.json)', 
     assert.equal(tagCommandIds.includes('tray.supabase-push'), true);
     assert.equal(tagCommandIds.includes('tray.supabase-settings'), true);
 
+    const tagCommands = tagTab.groups.flatMap((g) => (g.columns || g.items || []).flat());
+    const syncCmd = tagCommands.find((it) => it.id === 'tray.sync-supabase');
+    const pushCmd = tagCommands.find((it) => it.id === 'tray.supabase-push');
+    assert.equal(syncCmd.label, 'From DB');
+    assert.equal(pushCmd.label, 'To DB');
+
     const systemsTab = def.tabs.find((t) => t.id === 'systems');
     const exportCmd = systemsTab.groups
       .flatMap((g) => (g.columns || g.items || []).flat())

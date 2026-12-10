@@ -6,7 +6,7 @@ Owner folders: `docs/specs/tray/supabase-tag-sync.md`, `docs/specs/tray/supabase
 
 ## Goal
 
-Connect the Cable Tray Viewer (`tray`) to a central **Supabase PostgreSQL engineering tag registry** (`public.tray_tag_registry`, scoped by `(project_code, unique_tag)`) following the AVEVA Engineering <-> AVEVA E3D ("Compare & Update") architecture. When the engineer clicks **Synchronize**, **every 3D element sharing a `UNIQUE TAG`** (`elementTag` / `componentId`) automatically receives its synchronized `Electrical` IFC properties:
+Connect the Cable Tray Viewer (`tray`) to a central **Supabase PostgreSQL engineering tag registry** (`public.tray_tag_registry`, scoped by `(project_code, unique_tag)`) following the AVEVA Engineering <-> AVEVA E3D ("Compare & Update") architecture. When the engineer clicks **From DB**, **every 3D element sharing a `UNIQUE TAG`** (`elementTag` / `componentId`) automatically receives its synchronized `Electrical` IFC properties (and **To DB** upserts the loaded model's `UNIQUE TAG` attributes back to Supabase):
 - `SUB_TIPO` (`subTipo` -> `CCP_TRAY_SYSTEM.SubTipo`)
 - `TENSION` (`tension` -> `CCP_TRAY_SYSTEM.Tension`)
 - `ESC/ACC` (`escAcc` -> `CCP_TRAY_SYSTEM.EscAcc`)
@@ -34,10 +34,11 @@ All synchronized updates flow through the single source-of-truth state pipeline 
   - Applies synchronized `subTipo`, `tension`, and `escAcc` atomically across `ctx.tagAssignments`, preserving `elementTag`, `componentId`, `systemTag`, `sequenceNumber`, `plano`, `rev`, and `tipoMaterial`, and pushes a single `undoStack` entry (`type: 'supabase-sync'`).
 - `initSupabaseSync(ctx, api) -> { isConfigured(), getConfig(), saveConfig(), clearConfig(), synchronize(options?), pushToRegistry(options?), openDialog() }`
 - Ribbon `Tag -> Registry` commands:
-  - `tray.sync-supabase` (`Synchronize`, keytip `SY`)
-  - `tray.supabase-settings` (`DB Settings`, keytip `DB`)
+  - `tray.sync-supabase` (`From DB`, keytip `TSY`)
+  - `tray.supabase-push` (`To DB`, keytip `TSP`)
+  - `tray.supabase-settings` (`DB Settings`, keytip `TSD`)
 - Auxiliary Tagging Bar (`#tray-tagging-aux-bar`):
-  - `Sync DB` quick action button + settings trigger.
+  - `From DB` and `To DB` quick action buttons (right-click opens `DB Settings`).
 
 ## Rules
 
@@ -54,7 +55,7 @@ All synchronized updates flow through the single source-of-truth state pipeline 
 - **R9 (Chunked PostgREST Queries & Deduplicated Upsert):** `supabase-io` chunks tag-filtered `fetchByProject` requests into safe PostgREST batches (`batchSize`, default `200`) with double-quoted PostgREST `in.("...")` escaping, and `extractRegistryUpsertRows` deduplicates elements sharing the same `UNIQUE TAG` (preferring non-empty attribute values across peers) before `POST ?on_conflict=project_code,unique_tag`.
 - **R10 (Public-Repo Hygiene — `D6`):** Zero real Supabase URLs, keys, or project credentials are stored in source files, specs, or test vectors. Configuration resolves from `import.meta.env.VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_SUPABASE_PROJECT` merged with optional browser-local runtime settings (`localStorage['covillaf:traySupabaseConfig']`).
 - **R11 (Single Canonical Excel Export Pipeline):** Every Excel export entry point in Cable Tray Viewer (`Sequence Tag Bar -> Export Excel`, `Systems -> Export Excel`, Quick Access Toolbar `tray.export-mapping`, and `#btn-export-tags`) routes through one single source-of-truth exporter (`api.exportTrayScheduleExcel()`), emitting the canonical 2-worksheet `<ModelName>_Tags.xlsx` deliverable (`Bandejas` 11-column formatted takeoff schedule + `Detalle` BIM `IFC_GlobalId`/`Local_ID` audit sheet).
-- **R12 (Clean `Tag` Ribbon Register — Supabase Primary):** The redundant `tray.link-excel` (`Link Excel`) command is removed from the `Tag` Ribbon tab so `Registry` (`Synchronize Supabase`, `Push Tags to DB`, `DB Settings`) is the single authoritative register group on the `Tag` tab, while keeping `#btn-upload-excel` inside the docked `Schedules` drawer for optional offline spreadsheet QA.
+- **R12 (Clean `Tag` Ribbon Register — Supabase Primary):** The redundant `tray.link-excel` (`Link Excel`) command is removed from the `Tag` Ribbon tab so `Registry` (`From DB`, `To DB`, `DB Settings`) is the single authoritative register group on the `Tag` tab, while keeping `#btn-upload-excel` inside the docked `Schedules` drawer for optional offline spreadsheet QA.
 
 ## Database DDL
 

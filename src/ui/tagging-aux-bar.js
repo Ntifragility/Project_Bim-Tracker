@@ -179,10 +179,18 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   const btnSyncDb = document.createElement('button');
   btnSyncDb.type = 'button';
-  btnSyncDb.textContent = 'Sync DB';
-  btnSyncDb.title = 'Synchronize SUB_TIPO, TENSION, and ESC/ACC from Supabase for all elements sharing each UNIQUE TAG (Right-click for DB Settings)';
+  btnSyncDb.textContent = 'From DB';
+  btnSyncDb.title = 'Pull SUB_TIPO, TENSION, and ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG (Right-click for DB Settings)';
   btnSyncDb.style.cssText =
     'background:#0f766e;color:#f0fdfa;border:1px solid #14b8a6;border-radius:4px;' +
+    'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
+
+  const btnPushDb = document.createElement('button');
+  btnPushDb.type = 'button';
+  btnPushDb.textContent = 'To DB';
+  btnPushDb.title = 'Send current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase DB (Right-click for DB Settings)';
+  btnPushDb.style.cssText =
+    'background:#1e293b;color:#99f6e4;border:1px solid #0f766e;border-radius:4px;' +
     'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
   const btnUndo = document.createElement('button');
@@ -222,6 +230,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     btnPropsToggle,
     btnFindTags,
     btnSyncDb,
+    btnPushDb,
     btnUndo,
     btnExportExcel,
     btnClose,
@@ -1144,6 +1153,13 @@ export function initTaggingAuxBar(ctx, dom, api) {
     void api.supabaseSync?.synchronize?.();
   });
   btnSyncDb.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    api.supabaseSync?.openDialog?.();
+  });
+  btnPushDb.addEventListener('click', () => {
+    void api.supabaseSync?.pushToRegistry?.();
+  });
+  btnPushDb.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     api.supabaseSync?.openDialog?.();
   });
