@@ -84,6 +84,7 @@ export function createSummary({ state, els, api }) {
       const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
       state.settings.wasteFactor = val / 100;
       renderSummary();
+      api.sessionAutosave?.scheduleSave?.();
     });
   }
 

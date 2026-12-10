@@ -6,6 +6,7 @@
 // on the coordinator for cross-module use.
 
 import * as THREE from 'three';
+import { extractConduitNetworkFromStep } from '@conduit-core';
 import { computeSha256, formatFileSize } from '@conduit-core';
 
 function detectIfcSchema(buf) {
@@ -48,6 +49,99 @@ function fitCameraToModel(engine, model) {
 
 export function createModelLoad({ state, els, engine, api }) {
   let activeLoadedModel = null;
+
+  function restoreConduitOverlayNetwork(restored, fileName) {
+    const existingRuns = Array.isArray(state.network?.runs) ? state.network.runs : [];
+    const existingNodes = Array.isArray(state.network?.nodes) ? state.network.nodes : [];
+
+    if (existingRuns.length === 0) {
+      state.network = state.backend.createNetwork();
+      state.network.nodes = restored.nodes;
+      state.network.runs = restored.runs;
+      state.network.nextId = restored.nextId;
+    } else {
+      let seq = Math.max(Number(state.network.nextId) || 1, existingNodes.length + existingRuns.length + 1);
+      const idMap = new Map();
+      for (const n of restored.nodes) {
+        const newId = `n${seq++}`;
+        idMap.set(n.id, newId);
+        state.network.nodes.push({ ...n, id: newId });
+      }
+      for (const r of restored.runs) {
+        const newRunId = `r${seq++}`;
+        state.network.runs.push({
+          ...r,
+          id: newRunId,
+          nodeIds: r.nodeIds.map((nid) => idMap.get(nid) || nid),
+        });
+      }
+      state.network.nextId = seq;
+    }
+
+    if (Number.isFinite(Number(restored.settings?.wasteFactor))) {
+      state.settings.wasteFactor = Number(restored.settings.wasteFactor);
+      if (els.wasteFactorInput) {
+        els.wasteFactorInput.value = Math.round(state.settings.wasteFactor * 100);
+      }
+    }
+
+    if (Array.isArray(restored.markers) && restored.markers.length > 0 && state.markerStore?.add) {
+      for (const mk of restored.markers) {
+        if (mk?.position) {
+          state.markerStore.add({
+            type: mk.type || 'pull-box',
+            position: { ...mk.position },
+            runId: mk.runId ?? null,
+            notes: mk.notes || '',
+          });
+        }
+      }
+    }
+
+    state.hasUnsavedChanges = false;
+    api.drawingTool?.renderRuns?.(state.network);
+    api.renderRunsList?.(api.drawingTool);
+    api.renderSummary?.();
+    api.updatePropertiesPalette?.();
+    api.refreshFloatingTags?.();
+    api.refreshRibbon?.();
+    api.sessionAutosave?.scheduleSave?.();
+
+    if (!activeLoadedModel && state.network.nodes.length > 0) {
+      const box = new THREE.Box3();
+      for (const n of state.network.nodes) {
+        box.expandByPoint(new THREE.Vector3(n.x, n.y, n.z));
+      }
+      if (!box.isEmpty()) {
+        engine.focusOnBox?.(box);
+      }
+    }
+
+    const msg = `Restored ${restored.runs.length} editable conduit run${restored.runs.length === 1 ? '' : 's'} from ${fileName}.`;
+    if (els.statusText) els.statusText.textContent = msg;
+    api.ribbonApi?.setStatus?.('status-text', msg);
+    api.hideLoading();
+    document.querySelector('[data-tab-target="draw"]')?.click();
+  }
+
+  function reprojectIfcOriginalNodesToScene() {
+    if (typeof engine?.coordinates?.toScene !== 'function') return;
+    const nodes = state.network?.nodes || [];
+    let updated = false;
+    for (const n of nodes) {
+      if (n?.ifcOriginal) {
+        const pt = engine.coordinates.toScene(n.ifcOriginal);
+        n.x = pt.x;
+        n.y = pt.y;
+        n.z = pt.z;
+        updated = true;
+      }
+    }
+    if (updated) {
+      api.drawingTool?.renderRuns?.(state.network);
+      api.refreshFloatingTags?.();
+    }
+  }
   const getModel = () => activeLoadedModel;
 
   async function loadIfcFile(file, { convertToFrag = false } = {}) {
@@ -106,6 +200,23 @@ export function createModelLoad({ state, els, engine, api }) {
       api.showLoading('Reading Native IFC file…', 10, file.name);
       const buffer = await file.arrayBuffer();
 
+      // If this .ifc is a Conduit Takeoff Overlay (contains Pset_ConduitRun), restore live editable runs directly!
+      if (file.size <= 50 * 1024 * 1024) {
+        const ifcText = new TextDecoder().decode(new Uint8Array(buffer));
+        if (ifcText.includes('Pset_ConduitRun')) {
+          const restored = extractConduitNetworkFromStep(ifcText, {
+            toScene: (origPt) =>
+              typeof engine?.coordinates?.toScene === 'function'
+                ? engine.coordinates.toScene(origPt)
+                : origPt,
+          });
+          if (restored.isConduitOverlay) {
+            restoreConduitOverlayNetwork(restored, file.name);
+            return null;
+          }
+        }
+      }
+
       api.showLoading('Calculating SHA-256 integrity hash…', 30);
       sha256 = await computeSha256(buffer);
 
@@ -148,6 +259,8 @@ export function createModelLoad({ state, els, engine, api }) {
 
     els.statusText.textContent = `Loaded ${file.name} successfully. Ready for tracing.`;
     api.hideLoading();
+    reprojectIfcOriginalNodesToScene();
+    await api.sessionAutosave?.restoreForModel?.(state.sourceModel);
     api.refreshRibbon?.();
 
     api.updateProjectBrowserTree?.();
@@ -192,6 +305,8 @@ export function createModelLoad({ state, els, engine, api }) {
 
     els.statusText.textContent = `Loaded .frag cache in ${elapsed} ms! Instant rendering ready.`;
     api.hideLoading();
+    reprojectIfcOriginalNodesToScene();
+    await api.sessionAutosave?.restoreForModel?.(state.sourceModel);
     api.updateProjectBrowserTree?.();
     document.querySelector('[data-tab-target="draw"]')?.click();
   }

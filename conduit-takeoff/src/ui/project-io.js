@@ -8,9 +8,6 @@
 // Persistence/serialization helpers stay JS-side by design (conduit-wasm.md
 // R4); `computeTakeoff` + `createNetwork` come from `state.backend`.
 import {
-  serializeProject,
-  deserializeProject,
-  verifySourceHash,
   exportCompleteCsv,
   exportOverlayIfc,
   buildTracesFromNetwork,
@@ -203,79 +200,6 @@ export function createProjectIo({ state, els, engine, api }) {
       }
     });
 
-    // Persistence: Save Project (.conduit.json)
-    els.btnSave.addEventListener('click', () => {
-      const json = serializeProject({
-        network: state.network,
-        markers: state.markerStore.getAll(),
-        diameters: state.diameterRegistry.getAll(),
-        sourceModel: state.sourceModel,
-        settings: state.settings,
-      });
-      const filename = `${state.sourceModel.name || 'project'}.conduit.json`;
-      downloadFile(json, filename, 'application/json');
-      state.hasUnsavedChanges = false;
-      els.statusText.textContent = `Saved project to ${filename}`;
-    });
-
-    // Persistence: Load Project (.conduit.json)
-    els.btnLoadProject.addEventListener('click', () => els.projectFileInput.click());
-
-    els.projectFileInput.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-
-      try {
-        const text = await file.text();
-        const proj = deserializeProject(text);
-
-        // Verify SHA-256 hash against current loaded model if one is open
-        if (state.sourceModel.buffer && proj.sourceModel?.sha256) {
-          const matches = await verifySourceHash(state.sourceModel.buffer, proj.sourceModel.sha256);
-          if (!matches) {
-            alert('⚠️ Warning: The source IFC file hash does not match the file this project was created with!');
-          }
-        }
-
-        // Restore project network and settings
-        state.network = backend.createNetwork();
-        if (Array.isArray(proj.network?.nodes)) {
-          state.network.nodes = [...proj.network.nodes];
-        } else if (proj.network?.nodes && typeof proj.network.nodes === 'object') {
-          state.network.nodes = Object.values(proj.network.nodes);
-        }
-
-        if (Array.isArray(proj.network?.runs)) {
-          state.network.runs = [...proj.network.runs];
-        } else if (proj.network?.runs && typeof proj.network.runs === 'object') {
-          state.network.runs = Object.values(proj.network.runs);
-        }
-
-        state.settings = { ...state.settings, ...proj.settings };
-        els.wasteFactorInput.value = Math.round(state.settings.wasteFactor * 100);
-
-        drawingTool.renderRuns(state.network);
-        api.renderRunsList(drawingTool);
-        api.renderSummary();
-        state.hasUnsavedChanges = false;
-
-        // If this project was saved against a cloud .fragbundle URL and no bundle is loaded, offer to stream it
-        if (proj.sourceModel?.bundleUrl && api.chunkedPanel?.openBundleFromUrl) {
-          const st = api.chunkedPanel.manager?.getState?.();
-          if (!st?.active || st.bundleUrl !== proj.sourceModel.bundleUrl) {
-            api.chunkedPanel.openBundleFromUrl(proj.sourceModel.bundleUrl).catch((err) => {
-              console.warn('[Conduit Takeoff] Could not auto-reopen saved bundleUrl:', err);
-            });
-          }
-        }
-
-        els.statusText.textContent = `Opened project ${file.name} successfully.`;
-      } catch (err) {
-        console.error('[Conduit Takeoff] Error reading project file:', err);
-        alert(`Could not load project: ${err.message}`);
-      }
-    });
-
     // Export CSV
     els.btnExportCsv.addEventListener('click', () => {
       const takeoff = backend.computeTakeoff(state.network);
@@ -293,11 +217,13 @@ export function createProjectIo({ state, els, engine, api }) {
       els.statusText.textContent = `Exported takeoff CSV to ${filename}`;
     });
 
-    // Export Overlay IFC
+    // Export Self-Contained Conduit Overlay IFC (3D geometry + lossless Waypoints/Markers/WasteFactor roundtrip)
     els.btnExportIfc.addEventListener('click', () => {
       const ifcContent = exportOverlayIfc({
         runs: state.network.runs,
         nodes: state.network.nodes,
+        markers: state.markerStore.getAll(),
+        wasteFactor: state.settings.wasteFactor,
         schema: state.sourceModel.schema || 'IFC4',
         projectName: `${state.sourceModel.name || 'Project'} Conduit Overlay`,
         getRunColor: (run) => run.color || state.diameterRegistry.getColor(run.size),
@@ -309,9 +235,11 @@ export function createProjectIo({ state, els, engine, api }) {
         },
       });
 
-      const filename = `${state.sourceModel.name || 'conduit'}_overlay.ifc`;
+      const base = String(state.sourceModel.name || 'conduit').replace(/\.(ifc|frag)$/i, '');
+      const filename = `${base}_overlay.ifc`;
       downloadFile(ifcContent, filename, 'application/x-step');
-      els.statusText.textContent = `Exported overlay IFC to ${filename}`;
+      state.hasUnsavedChanges = false;
+      els.statusText.textContent = `Exported self-contained Conduit IFC to ${filename}`;
     });
   }
 
