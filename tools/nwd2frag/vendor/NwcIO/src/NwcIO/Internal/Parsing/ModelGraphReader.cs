@@ -253,7 +253,7 @@ internal static class ModelGraphReader
                         Node = leaf,
                         ElementKey = elementKey,
 
-                        Material = options.ReadMaterials && (compact || leaf is not null || fragment.Look.NoMaterial
+                        Material = options.ReadMaterials && (options.ReadMaterialsWithoutSceneTree || compact || leaf is not null || fragment.Look.NoMaterial
                             || fragment.Look.DiffuseTexturePath is not null)
                             ? MaterialOf(leaf?.MaterialName, fragment.Look, references, materialsByKey, materials) : null,
                     };

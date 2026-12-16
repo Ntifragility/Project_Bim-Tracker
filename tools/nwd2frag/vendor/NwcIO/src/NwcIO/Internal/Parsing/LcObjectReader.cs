@@ -31,6 +31,8 @@ internal sealed class LcObjectReader
 
     public int Position { get; private set; }
 
+    public ReadOnlySpan<byte> RemainingData => _data.AsSpan(Position);
+
     /// <summary>The id the next new object takes; inside a body, the body's own id is <c>Next - 1</c> until it reads a pointer.</summary>
     public int Next => _firstId + _objects.Count;
 
@@ -156,7 +158,11 @@ internal sealed class LcObjectReader
         int remaining = _data.Length - Position;
         if (length > remaining || ((length + 3) & ~3) > remaining)
         {
-            throw Fail($"{length} bytes pass the end of the data");
+            var error = Fail($"{length} bytes pass the end of the data");
+            error.Data["NwcIO.StreamBytes"] = _data.Length;
+            error.Data["NwcIO.RemainingBytes"] = remaining;
+            error.Data["NwcIO.RequestedBytes"] = length;
+            throw error;
         }
 
         int end = Position + (int)length;

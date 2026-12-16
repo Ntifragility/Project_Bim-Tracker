@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Nwd2Frag.Core/Nwd2Frag.Core.csproj" />
+    <Project Path="src/Nwd2Frag.Cli/Nwd2Frag.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Nwd2Frag.Tests/Nwd2Frag.Tests.csproj" />
+  </Folder>
+  <Project Path="vendor/NwcIO/src/NwcIO/NwcIO.csproj" />
+</Solution>

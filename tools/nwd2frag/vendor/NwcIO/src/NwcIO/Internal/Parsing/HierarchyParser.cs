@@ -28,7 +28,7 @@ internal static class HierarchyParser
 
     private static ReadOnlySpan<int> TopLevelClassesWithoutPropertyStreams => [22, 53, 32];
 
-    private static ReadOnlySpan<int> ChildClasses => [22, 53];
+    private static ReadOnlySpan<int> ChildClasses => [22, 53, 32];
 
     private static ReadOnlySpan<int> UsernameClasses => [52];
 
@@ -711,11 +711,11 @@ internal static class HierarchyParser
             _reader.ReadInt32();
             _reader.ReadString();
             SkipDoubles(7);
-            // Short DWG trailers have one final word (zero) before the next partition or hierarchy tail.
+            // Short DWG trailers have one final word (zero) before the next partition, sibling node, parent trailer (2), or hierarchy tail.
             int flags = _reader.ReadInt32();
             // A reference to this partition becomes valid when its body returns.
-            if (flags == 0 && (_reader.NextIsPointer(32)
-                || _reader.NextWordsAre([1, partitionId]) || _reader.NextInt32IsEnd(1)))
+            if (flags == 0 && (_reader.NextIsPointer(32) || _reader.NextIsPointer(53) || _reader.NextIsPointer(22)
+                || _reader.NextWordsAre([1, partitionId]) || _reader.NextInt32IsEnd(1) || _reader.PeekInt32() == 2))
             {
                 return;
             }
@@ -741,7 +741,13 @@ internal static class HierarchyParser
             }
 
             SkipDoubles(12);
-            // The short form is identified by the next new light's header and its new asset pointer.
+            // The last asset light may also omit the thirteenth double. Only accept
+            // that boundary when the partition metadata starts at the exact offset.
+            if (hasAsset && !hasFollowingLight && HasLoaderAfterShortLight(_reader.RemainingData))
+            {
+                return Dropped;
+            }
+
             int next = _reader.Next;
             if (!hasAsset || !hasFollowingLight || !_reader.NextWordsAre([next, 27, 1, next + 1, 185]))
             {
@@ -749,6 +755,22 @@ internal static class HierarchyParser
             }
 
             return Dropped;
+        }
+
+        private static bool HasLoaderAfterShortLight(ReadOnlySpan<byte> tail)
+        {
+            // Three doubles, a word, then the length-prefixed loader name.
+            const int lengthOffset = 3 * sizeof(double) + sizeof(int);
+            const int nameOffset = lengthOffset + sizeof(int);
+            ReadOnlySpan<byte> prefix = "LcNwcLoaderPlugin:"u8;
+            if (tail.Length < nameOffset + prefix.Length)
+            {
+                return false;
+            }
+
+            int length = BinaryPrimitives.ReadInt32LittleEndian(tail[lengthOffset..]);
+            return length > prefix.Length && length <= tail.Length - nameOffset
+                && tail[nameOffset..].StartsWith(prefix);
         }
 
         private void SkipDoubles(int count)

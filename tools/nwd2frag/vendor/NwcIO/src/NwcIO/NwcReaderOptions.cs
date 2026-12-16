@@ -30,6 +30,9 @@ public sealed class NwcReaderOptions
     /// <summary>Extract materials, RGBA colors, and surface parameters (default: true).</summary>
     public bool ReadMaterials { get; set; } = true;
 
+    /// <summary>Also extract fragment materials when <see cref="BuildSceneTree"/> is false (default: false).</summary>
+    public bool ReadMaterialsWithoutSceneTree { get; set; }
+
     /// <summary>Parse saved viewpoints and camera orientation records (default: true).</summary>
     public bool ReadSavedViewpoints { get; set; } = true;
 

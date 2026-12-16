@@ -598,6 +598,30 @@ public class HierarchyParserTests
         Assert.Equal(["Model", "A", "L", "B"], nodes.Select(node => node.Name));
     }
 
+    [Theory]
+    [InlineData(12)]
+    [InlineData(13)]
+    public void Read_FinalAssetLight_PreservesFollowingPartitionProperties(int doubles)
+    {
+        var w = Begin(n: 2);
+        Partition(w, "A", 0, _ => { }, lights: [p => PartitionLight(p, assetClass: 185, tailDoubles: doubles)],
+            loader: "LcNwcLoaderPlugin:synthetic");
+        Partition(w, "B", 1, p => Leaf(p, 1, a => PropertyTab(a, 3)));
+
+        var nodes = HierarchyParser.Read(End(w), "Model");
+        Assert.Equal(["Model", "A", "B", "L"], nodes.Select(node => node.Name));
+        Assert.Same(nodes[2], nodes[3].Parent);
+        Assert.Equal(3, nodes[3].Properties.Count);
+    }
+
+    [Fact]
+    public void Read_ShortFinalLightWithoutLoaderFraming_Throws()
+    {
+        var w = Begin();
+        Partition(w, "A", 0, _ => { }, lights: [p => PartitionLight(p, assetClass: 185, tailDoubles: 12)]);
+        Assert.Throws<InvalidDataException>(() => HierarchyParser.Read(End(w), "Model"));
+    }
+
     [Fact]
     public void Read_ShortAssetLightFollowedByNewLight_PreservesPartitionBoundaries()
     {
@@ -950,7 +974,7 @@ public class HierarchyParserTests
     // A class-32 node named after its source file: an empty string, a class-53 body without attributes whose childCount children
     // the callback writes, then the trailer.
     internal static LcGraphWriter Partition(LcGraphWriter w, string name, int childCount, Action<LcGraphWriter> children,
-        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null, bool shortTrailer = false)
+        int trailerTag = 2, Action<LcGraphWriter>[]? lights = null, bool shortTrailer = false, string? loader = null)
     {
         w.New(32);
         w.Str("");
@@ -966,7 +990,7 @@ public class HierarchyParserTests
         }
 
         w.Double(0).Double(0).Double(0).Int(0);
-        w.Str(shortTrailer ? "lcodpdbx0" : "Loader").Int(448).Int(0).Int(1);
+        w.Str(loader ?? (shortTrailer ? "lcodpdbx0" : "Loader")).Int(448).Int(0).Int(1);
         w.Double(0).Double(0).Double(1).Double(0).Double(1).Double(0);
         w.Int(0).Str(null).Int(1).Str("dir/" + name);
         w.Double(0).Double(1).Double(double.Epsilon);
