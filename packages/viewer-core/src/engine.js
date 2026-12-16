@@ -8,6 +8,7 @@ import { createCoordinateFrame } from "./coordinates.js";
 import { createVisibilityController } from "./visibility-controller.js";
 import { createSectionController, isPointClippedByPlanes } from "./section-controller.js";
 import { createRulerController } from "./ruler-controller.js";
+import { createViewpointsController } from "./viewpoints-controller.js";
 import {
   createCameraNavigationController,
   computeRobustCoreBoundingBox,
@@ -558,6 +559,11 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
     container,
   });
 
+  const viewpoints = createViewpointsController({
+    world,
+    section,
+  });
+
   async function applyDynamicModelBounds(model) {
     if (!model) {
       cameraNav.refreshModelBounds(null);
@@ -619,6 +625,7 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
     section,
     ruler,
     cameraNav,
+    viewpoints,
     isolation,
     visibility: visibility,
     exportPng,

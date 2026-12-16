@@ -213,7 +213,7 @@ export function selectChunksForCamera(
       )
     : camVec.clone();
 
-  const candidates = [];
+  const rawCandidates = [];
   const diags = [];
 
   for (let i = 0; i < chunks.length; i++) {
@@ -230,13 +230,11 @@ export function selectChunksForCamera(
     const distCam = box.distanceToPoint(camVec);
     const effectiveDist = Math.min(distTarget, distCam);
     const isLoaded = currentlyLoadedIds.has(ch.id);
-    // Hysteresis: already-loaded zones get a distance bonus so border panning doesn't thrash
-    const score = isLoaded ? effectiveDist * (1 - hysteresisMargin) : effectiveDist;
 
-    candidates.push({ chunk: ch, box, diag, distTarget, distCam, effectiveDist, score });
+    rawCandidates.push({ chunk: ch, box, diag, distTarget, distCam, effectiveDist, isLoaded });
   }
 
-  if (candidates.length === 0) {
+  if (rawCandidates.length === 0) {
     return { desiredIds, zoomedOut: false, nearestChunk: null, viewDistance: camVec.distanceTo(tgtVec) };
   }
 
@@ -244,14 +242,26 @@ export function selectChunksForCamera(
   const medianDiag = diags[Math.floor(diags.length / 2)] || 20;
   const viewDistance = camVec.distanceTo(tgtVec);
 
+  // Sticky hysteresis: already-loaded chunks get both a multiplicative margin AND a fixed
+  // meter bonus so chunks with effectiveDist === 0 (camera/target inside box) stay sticky.
+  const stickyBonusM = Math.max(15, medianDiag * hysteresisMargin);
+  const candidates = rawCandidates.map((c) => ({
+    ...c,
+    score: c.isLoaded ? c.effectiveDist * (1 - hysteresisMargin) - stickyBonusM : c.effectiveDist,
+  }));
+
   candidates.sort((a, b) => a.score - b.score);
   const nearest = candidates[0];
 
-  // Zoomed-out overview guard: only skip detail chunks when zoomed far out overlooking the entire plant
+  // Zoomed-out overview guard with hysteresis so small zoom adjustments don't pop detail chunks
+  const hasLoadedDetail = rawCandidates.some((c) => c.isLoaded);
+  const zoomThreshold = hasLoadedDetail
+    ? Math.max(zoomOutThresholdFactor + 1.5, 5.0)
+    : Math.max(zoomOutThresholdFactor, 4.2);
   if (
     cameraTarget &&
-    viewDistance > medianDiag * zoomOutThresholdFactor &&
-    nearest.distCam > medianDiag * 2.0
+    viewDistance > medianDiag * zoomThreshold &&
+    nearest.distCam > medianDiag * 2.5
   ) {
     return { desiredIds, zoomedOut: true, nearestChunk: nearest.chunk, viewDistance };
   }
@@ -267,6 +277,42 @@ export function selectChunksForCamera(
   }
 
   return { desiredIds, zoomedOut: false, nearestChunk: nearest.chunk, viewDistance };
+}
+
+/**
+ * Pure spatial selector: returns all non-principal chunk IDs whose bounding box
+ * lies within `radiusM` meters of `centerPoint`, sorted closest-first.
+ */
+export function selectChunksInRadius(
+  chunks,
+  centerPoint,
+  radiusM = 60,
+  { manifest = null } = {},
+) {
+  if (!Array.isArray(chunks) || chunks.length === 0 || !centerPoint) {
+    return [];
+  }
+  const center = new THREE.Vector3(
+    Number(centerPoint.x) || 0,
+    Number(centerPoint.y) || 0,
+    Number(centerPoint.z) || 0,
+  );
+  const safeRadius = Math.max(1, Number(radiusM) || 60);
+  const hits = [];
+
+  for (let i = 0; i < chunks.length; i++) {
+    const ch = chunks[i];
+    if (isPrincipalChunk(ch, i, manifest)) continue;
+    const box = chunkBboxToBox3(ch.bbox);
+    if (!box) continue;
+    const dist = box.distanceToPoint(center);
+    if (dist <= safeRadius) {
+      hits.push({ id: ch.id, dist });
+    }
+  }
+
+  hits.sort((a, b) => a.dist - b.dist);
+  return hits.map((h) => h.id);
 }
 
 /**
@@ -302,8 +348,8 @@ function readEngineCameraPose(engine) {
 export function createChunkedModelManager({
   engine,
   onChange = null,
-  autoStreamDebounceMs = 150,
-  maxActiveDetailChunks = 2,
+  autoStreamDebounceMs = 400,
+  maxActiveDetailChunks = 6,
 } = {}) {
   let activeTransport = null;
   let activeManifest = null;
@@ -316,6 +362,7 @@ export function createChunkedModelManager({
 
   // Auto-Stream state
   let autoStreamEnabled = false;
+  let autoStreamFrozen = false;
   let autoStreamZoomedOut = false;
   let autoStreamTimer = null;
   let autoStreamBoundControls = null;
@@ -352,6 +399,7 @@ export function createChunkedModelManager({
       loadedCompressedBytes,
       totalCompressedBytes,
       autoStreamEnabled,
+      autoStreamFrozen,
       autoStreamZoomedOut,
       autoActiveNames,
       maxActiveDetailChunks,
@@ -415,13 +463,13 @@ export function createChunkedModelManager({
     const controls = engine?.world?.camera?.controls;
     if (!controls || typeof controls.addEventListener !== "function") return;
     autoStreamBoundControls = controls;
+    // Reconcile only after camera motion settles (rest / controlend) to prevent mid-pan thrashing
     controls.addEventListener("rest", onCameraMoved);
     controls.addEventListener("controlend", onCameraMoved);
-    controls.addEventListener("update", onCameraMoved);
   }
 
   async function reconcileCameraChunks(overridePose = null) {
-    if (!autoStreamEnabled || !activeManifest || !activeTransport) return;
+    if (!autoStreamEnabled || autoStreamFrozen || !activeManifest || !activeTransport) return;
     if (reconciling) {
       reconcileQueued = true;
       return;
@@ -479,6 +527,15 @@ export function createChunkedModelManager({
     }
   }
 
+  function setAutoStreamFrozen(frozen) {
+    autoStreamFrozen = Boolean(frozen);
+    notify();
+    if (!autoStreamFrozen && autoStreamEnabled) {
+      void reconcileCameraChunks();
+    }
+    return autoStreamFrozen;
+  }
+
   async function setAutoStream(enabled, { unloadAutoOnDisable = true } = {}) {
     const next = Boolean(enabled);
     if (next === autoStreamEnabled) return autoStreamEnabled;
@@ -506,6 +563,7 @@ export function createChunkedModelManager({
 
   async function closeBundle() {
     autoStreamEnabled = false;
+    autoStreamFrozen = false;
     autoStreamZoomedOut = false;
     detachAutoStreamListeners();
     for (const entry of loadedChunks.values()) {
@@ -615,6 +673,59 @@ export function createChunkedModelManager({
     return true;
   }
 
+  async function loadChunksInRadius(
+    radiusM = 60,
+    { center = null, maxChunks = 32, onProgress = null } = {},
+  ) {
+    if (!activeManifest || !activeTransport) {
+      return { matched: 0, loaded: 0, skipped: 0 };
+    }
+    const pose = readEngineCameraPose(engine);
+    const anchor = center || pose?.target || pose?.pos;
+    if (!anchor) {
+      return { matched: 0, loaded: 0, skipped: 0 };
+    }
+
+    const candidateIds = selectChunksInRadius(activeManifest.chunks, anchor, radiusM, {
+      manifest: activeManifest,
+    });
+    const cap = Math.max(1, Number(maxChunks) || 32);
+    const targetIds = candidateIds.slice(0, cap);
+
+    let loaded = 0;
+    for (let i = 0; i < targetIds.length; i++) {
+      const id = targetIds[i];
+      const alreadyLoaded = loadedChunks.has(id);
+      if (typeof onProgress === "function") {
+        onProgress(i + 1, targetIds.length, id);
+      }
+      await loadChunk(id, { source: "manual" });
+      if (!alreadyLoaded && loadedChunks.has(id)) {
+        loaded++;
+      }
+    }
+
+    return {
+      matched: candidateIds.length,
+      loaded,
+      skipped: Math.max(0, candidateIds.length - targetIds.length),
+    };
+  }
+
+  async function clearPinnedDetailChunks() {
+    let unloaded = 0;
+    for (const chunkId of Array.from(pinnedChunks)) {
+      const idx = activeManifest?.chunks?.findIndex((c) => c.id === chunkId) ?? -1;
+      if (idx >= 0 && isPrincipalChunk(activeManifest.chunks[idx], idx, activeManifest)) {
+        continue;
+      }
+      if (await unloadChunk(chunkId)) {
+        unloaded++;
+      }
+    }
+    return unloaded;
+  }
+
   function focusChunk(chunkId) {
     if (!activeManifest) return false;
     const chunk = activeManifest.chunks.find((c) => c.id === chunkId);
@@ -636,8 +747,11 @@ export function createChunkedModelManager({
     loadChunk,
     unloadChunk,
     toggleChunk,
+    loadChunksInRadius,
+    clearPinnedDetailChunks,
     focusChunk,
     setAutoStream,
+    setAutoStreamFrozen,
     reconcileCameraChunks,
     getState,
     subscribe,

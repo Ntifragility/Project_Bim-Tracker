@@ -35,19 +35,39 @@
 // main.js is owned by another task, so this module ships unwired and the
 // callsite is documented here + in the PR (state this clearly in the PR).
 
+import { createCommandHistory, isTypingTarget } from 'viewer-core';
+
 /**
  * @param {object} ctx app context (`src/ui/context.js`)
  * @param {object} dom DOM handles (`src/ui/dom.js`)
  * @param {object} api shared runtime API (populated by feature modules)
- * @returns {{ destroy: () => void }} handle to detach the listener (tests)
+ * @returns {{ destroy: () => void, commandHistory: object }} handle to detach the listener (tests)
  */
 export function initEscapeHandler(ctx, dom, api) {
-  function isTypingTarget(target) {
-    if (!target || target === document.body) return false;
-    if (typeof target.isContentEditable === 'boolean' && target.isContentEditable) return true;
-    const tag = String(target.tagName || '').toUpperCase();
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-  }
+  const commandHistory = createCommandHistory({
+    cameraNav: ctx.engine?.cameraNav || null,
+  });
+
+  commandHistory.registerProvider({
+    id: 'tagging-aux',
+    priority: 100,
+    canUndo: () => true,
+    undo: () => Boolean(api.taggingAuxBar?.undoLast?.()),
+    canRedo: () => true,
+    redo: () => Boolean(api.taggingAuxBar?.redoLast?.()),
+  });
+
+  commandHistory.registerProvider({
+    id: 'batch-tags',
+    priority: 90,
+    canUndo: () => typeof api.undoBatchTags === 'function' && Boolean(ctx.lastBatchSnapshot?.length),
+    undo: () => {
+      api.undoBatchTags();
+      return true;
+    },
+  });
+
+  api.commandHistory = commandHistory;
 
   function isLoadingVisible() {
     if (!dom.loadingOverlay) return false;
@@ -79,28 +99,9 @@ export function initEscapeHandler(ctx, dom, api) {
   function onKeyDown(event) {
     if (event.defaultPrevented) return;
 
-    // Tag Undo (Ctrl+Z / Cmd+Z) and Redo (Ctrl+Y / Ctrl+Shift+Z)
-    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
-      const key = event.key.toLowerCase();
-      if (key === 'z' && !event.shiftKey) {
-        if (isTypingTarget(event.target)) return;
-        if (api.taggingAuxBar?.undoLast?.()) {
-          event.preventDefault();
-          return;
-        }
-        if (typeof api.undoBatchTags === 'function' && ctx.lastBatchSnapshot?.length) {
-          event.preventDefault();
-          api.undoBatchTags();
-          return;
-        }
-      }
-      if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)) {
-        if (isTypingTarget(event.target)) return;
-        if (api.taggingAuxBar?.redoLast?.()) {
-          event.preventDefault();
-          return;
-        }
-      }
+    commandHistory.setCameraNav(ctx.engine?.cameraNav || null);
+    if (commandHistory.handleKeyDown(event)) {
+      return;
     }
 
     // Delete / Backspace removes tags from selected elements when Aux Tagging Bar is open

@@ -222,6 +222,31 @@ export function createConduitRibbonDef(ctx) {
                   },
                 },
               ],
+              [
+                {
+                  id: 'conduit.save-viewpoint',
+                  label: 'Save View',
+                  icon: 'views',
+                  size: 'small',
+                  keytip: 'MVS',
+                  tooltip: 'Save current camera viewpoint (1-click)',
+                  run(c) {
+                    const engine = c.engine || c.api?.engine;
+                    engine?.viewpoints?.captureCurrentViewpoint?.();
+                  },
+                },
+                {
+                  id: 'conduit.viewpoints',
+                  label: 'Saved Viewpoints',
+                  icon: 'views',
+                  size: 'small',
+                  keytip: 'MVP',
+                  tooltip: 'Open Saved Viewpoints panel (Ctrl+Shift+V)',
+                  run(c) {
+                    c.api?.toggleViewpointsPanel?.();
+                  },
+                },
+              ],
             ],
           },
           {

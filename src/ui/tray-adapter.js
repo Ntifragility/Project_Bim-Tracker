@@ -257,6 +257,30 @@ export function createTrayRibbonDef(ctx) {
                   },
                 },
               ],
+              [
+                {
+                  id: 'tray.save-viewpoint',
+                  label: 'Save View',
+                  icon: 'views',
+                  size: 'small',
+                  keytip: 'MVS',
+                  tooltip: 'Save current camera viewpoint (1-click)',
+                  run: () => {
+                    ctx.engine?.viewpoints?.captureCurrentViewpoint?.();
+                  },
+                },
+                {
+                  id: 'tray.viewpoints',
+                  label: 'Saved Viewpoints',
+                  icon: 'views',
+                  size: 'small',
+                  keytip: 'MVP',
+                  tooltip: 'Open Saved Viewpoints panel (Ctrl+Shift+V)',
+                  run: () => {
+                    api.toggleViewpointsPanel?.();
+                  },
+                },
+              ],
             ],
           },
           {

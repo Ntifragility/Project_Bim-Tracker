@@ -1,0 +1,382 @@
+// Saved Viewpoints UI Panel for viewer-core (Navisworks & Revizto style).
+//
+// Provides a compact floating drawer for capturing, organizing, stepping through,
+// renaming, updating, and importing/exporting Saved Viewpoints.
+
+import { computePerfHudTopOffset } from "./perf-hud.js";
+
+export function mountViewpointsPanel(container, controller, { chunkedManager = null, onOpenChange = null } = {}) {
+  if (!container || !controller || typeof document === "undefined") {
+    return {
+      open() {},
+      close() {},
+      toggle() {},
+      isOpen: () => false,
+      dispose() {},
+    };
+  }
+
+  const root = document.createElement("aside");
+  root.className = "vc-viewpoints-panel";
+  root.hidden = true;
+  root.setAttribute("aria-label", "Saved Viewpoints");
+  root.style.cssText = [
+    "position:absolute",
+    "top:172px",
+    "right:14px",
+    "width:296px",
+    "max-height:calc(100% - 210px)",
+    "display:flex",
+    "flex-direction:column",
+    "background:rgba(16,19,25,0.94)",
+    "backdrop-filter:blur(10px)",
+    "border:1px solid rgba(148,163,184,0.22)",
+    "border-radius:10px",
+    "box-shadow:0 12px 32px rgba(0,0,0,0.45)",
+    "color:#e2e8f0",
+    "font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif",
+    "font-size:12px",
+    "z-index:106",
+    "overflow:hidden",
+  ].join(";");
+
+  root.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 11px;border-bottom:1px solid rgba(148,163,184,0.16);background:rgba(30,41,59,0.5);">
+      <span style="font-weight:600;letter-spacing:0.02em;color:#f8fafc;">Saved Viewpoints <span data-vp-count style="color:#94a3b8;font-weight:500;">(0)</span></span>
+      <div style="display:flex;gap:4px;align-items:center;">
+        <button type="button" data-vp-prev title="Previous Viewpoint" style="background:rgba(51,65,85,0.7);border:1px solid rgba(148,163,184,0.25);color:#e2e8f0;border-radius:5px;padding:2px 7px;cursor:pointer;">◀</button>
+        <button type="button" data-vp-next title="Next Viewpoint" style="background:rgba(51,65,85,0.7);border:1px solid rgba(148,163,184,0.25);color:#e2e8f0;border-radius:5px;padding:2px 7px;cursor:pointer;">▶</button>
+        <button type="button" data-vp-close title="Close (Esc)" style="background:transparent;border:none;color:#94a3b8;font-size:15px;line-height:1;padding:2px 5px;cursor:pointer;">✕</button>
+      </div>
+    </div>
+    <div style="display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid rgba(148,163,184,0.12);">
+      <input type="text" data-vp-name placeholder="Viewpoint name (optional)..." style="flex:1;min-width:0;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.28);border-radius:6px;padding:5px 8px;color:#f8fafc;font-size:12px;outline:none;" />
+      <button type="button" data-vp-save style="background:#2563eb;border:none;color:#ffffff;border-radius:6px;padding:5px 10px;font-weight:600;cursor:pointer;white-space:nowrap;">+ Save</button>
+    </div>
+    <div data-vp-list style="flex:1;overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:5px;min-height:80px;"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-top:1px solid rgba(148,163,184,0.14);background:rgba(15,23,42,0.55);gap:6px;">
+      <button type="button" data-vp-export style="flex:1;background:rgba(51,65,85,0.65);border:1px solid rgba(148,163,184,0.24);color:#cbd5e1;border-radius:5px;padding:4px 8px;font-size:11px;cursor:pointer;">Export JSON</button>
+      <button type="button" data-vp-import style="flex:1;background:rgba(51,65,85,0.65);border:1px solid rgba(148,163,184,0.24);color:#cbd5e1;border-radius:5px;padding:4px 8px;font-size:11px;cursor:pointer;">Import JSON</button>
+      <input type="file" data-vp-file accept=".json,application/json" hidden />
+    </div>
+  `;
+
+  const stopProp = (e) => e.stopPropagation();
+
+  // Always-visible Revizto-style quick-capture pill in top-right of viewport:
+  // [ Camera+ Save Viewpoint ] [ Viewpoints (N) ▾ ]
+  const quickPill = document.createElement("div");
+  quickPill.className = "vc-viewpoints-pill";
+  quickPill.style.cssText = [
+    "position:absolute",
+    "top:128px",
+    "right:14px",
+    "display:flex",
+    "align-items:center",
+    "gap:2px",
+    "background:rgba(16,19,25,0.92)",
+    "backdrop-filter:blur(10px)",
+    "border:1px solid rgba(148,163,184,0.28)",
+    "border-radius:8px",
+    "padding:3px",
+    "box-shadow:0 6px 20px rgba(0,0,0,0.35)",
+    "font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif",
+    "font-size:12px",
+    "z-index:107",
+  ].join(";");
+
+  quickPill.innerHTML = `
+    <div data-vp-area-wrap style="display:none;align-items:center;gap:3px;padding-right:4px;margin-right:2px;border-right:1px solid rgba(148,163,184,0.22);">
+      <button type="button" data-vp-load-area title="Load & pin all chunks within radius around your current view" style="display:flex;align-items:center;gap:4px;background:#0f766e;border:none;color:#ffffff;border-radius:6px;padding:5px 9px;font-weight:600;cursor:pointer;white-space:nowrap;">
+        <span data-vp-load-area-label>Load Area</span>
+      </button>
+      <select data-vp-radius title="Load radius around camera target" style="background:rgba(15,23,42,0.9);border:1px solid rgba(148,163,184,0.28);color:#e2e8f0;border-radius:5px;padding:4px 4px;font-size:11px;cursor:pointer;outline:none;">
+        <option value="30">30 m</option>
+        <option value="60" selected>60 m</option>
+        <option value="120">120 m</option>
+        <option value="250">250 m</option>
+      </select>
+      <button type="button" data-vp-clear-area title="Unload pinned area chunks (keep Principal)" style="display:none;background:rgba(51,65,85,0.75);border:1px solid rgba(148,163,184,0.25);color:#cbd5e1;border-radius:5px;padding:4px 7px;font-size:11px;cursor:pointer;white-space:nowrap;">Clear</button>
+    </div>
+    <button type="button" data-vp-quick-save title="Save Viewpoint (1-click)" style="display:flex;align-items:center;gap:5px;background:#2563eb;border:none;color:#ffffff;border-radius:6px;padding:5px 9px;font-weight:600;cursor:pointer;white-space:nowrap;">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/><line x1="12" y1="10" x2="12" y2="16"/><line x1="9" y1="13" x2="15" y2="13"/></svg>
+      <span data-vp-quick-label>Save View</span>
+    </button>
+    <button type="button" data-vp-toggle title="Saved Viewpoints (Ctrl+Shift+V)" style="display:flex;align-items:center;gap:4px;background:transparent;border:none;color:#e2e8f0;border-radius:6px;padding:5px 8px;font-weight:500;cursor:pointer;white-space:nowrap;">
+      <span data-vp-pill-count>0</span>
+      <span style="font-size:10px;opacity:0.75;">▾</span>
+    </button>
+  `;
+
+  for (const evt of ["pointerdown", "pointerup", "mousedown", "click", "dblclick", "wheel"]) {
+    quickPill.addEventListener(evt, stopProp);
+  }
+  container.appendChild(quickPill);
+
+  function syncTopOffset() {
+    try {
+      const ribbon = document.getElementById("ribbon");
+      const cRect = container.getBoundingClientRect?.();
+      const rRect = ribbon?.getBoundingClientRect?.();
+      const topPx = computePerfHudTopOffset({
+        containerTop: cRect?.top || 0,
+        ribbonBottom: rRect && rRect.height > 0 ? rRect.bottom : null,
+        ribbonHeight: rRect && rRect.height > 0 ? rRect.height : null,
+        gapPx: 10,
+      });
+      quickPill.style.top = `${topPx}px`;
+      root.style.top = `${topPx + 42}px`;
+    } catch { /* headless */ }
+  }
+  syncTopOffset();
+  let ro = null;
+  if (typeof ResizeObserver !== "undefined") {
+    const ribbon = document.getElementById("ribbon");
+    if (ribbon) {
+      ro = new ResizeObserver(syncTopOffset);
+      ro.observe(ribbon);
+    }
+  }
+  window.addEventListener("resize", syncTopOffset);
+
+  const areaWrap = quickPill.querySelector("[data-vp-area-wrap]");
+  const loadAreaBtn = quickPill.querySelector("[data-vp-load-area]");
+  const loadAreaLabel = quickPill.querySelector("[data-vp-load-area-label]");
+  const radiusSelect = quickPill.querySelector("[data-vp-radius]");
+  const clearAreaBtn = quickPill.querySelector("[data-vp-clear-area]");
+  const quickSaveBtn = quickPill.querySelector("[data-vp-quick-save]");
+  const quickSaveLabel = quickPill.querySelector("[data-vp-quick-label]");
+  const toggleBtn = quickPill.querySelector("[data-vp-toggle]");
+  const pillCountEl = quickPill.querySelector("[data-vp-pill-count]");
+
+  let areaBusy = false;
+  function syncChunkedState(st) {
+    if (!st || !st.active) {
+      areaWrap.style.display = "none";
+      return;
+    }
+    areaWrap.style.display = "flex";
+    const pinnedDetailCount = (st.chunks || []).filter((c) => c.loaded && c.pinned && !c.isPrincipal).length;
+    clearAreaBtn.style.display = pinnedDetailCount > 0 ? "inline-block" : "none";
+    if (pinnedDetailCount > 0) {
+      clearAreaBtn.textContent = `Clear (${pinnedDetailCount})`;
+    }
+  }
+
+  let unsubChunked = null;
+  if (chunkedManager && typeof chunkedManager.subscribe === "function") {
+    unsubChunked = chunkedManager.subscribe(syncChunkedState);
+    syncChunkedState(chunkedManager.getState?.());
+  }
+
+  loadAreaBtn.addEventListener("click", async () => {
+    if (areaBusy || !chunkedManager?.loadChunksInRadius) return;
+    areaBusy = true;
+    loadAreaBtn.disabled = true;
+    const radiusM = Number(radiusSelect.value) || 60;
+    try {
+      const res = await chunkedManager.loadChunksInRadius(radiusM, {
+        onProgress: (done, total) => {
+          loadAreaLabel.textContent = `Loading ${done}/${total}...`;
+        },
+      });
+      loadAreaLabel.textContent = res.matched > 0 ? `Loaded (${res.matched})` : "No chunks";
+      setTimeout(() => {
+        if (!areaBusy) loadAreaLabel.textContent = "Load Area";
+      }, 1400);
+    } catch (err) {
+      console.error("[Load Area] error:", err);
+      loadAreaLabel.textContent = "Load Area";
+    } finally {
+      areaBusy = false;
+      loadAreaBtn.disabled = false;
+    }
+  });
+
+  clearAreaBtn.addEventListener("click", async () => {
+    if (areaBusy || !chunkedManager?.clearPinnedDetailChunks) return;
+    areaBusy = true;
+    clearAreaBtn.disabled = true;
+    try {
+      await chunkedManager.clearPinnedDetailChunks();
+    } finally {
+      areaBusy = false;
+      clearAreaBtn.disabled = false;
+    }
+  });
+
+  let flashTimer = null;
+  quickSaveBtn.addEventListener("click", () => {
+    const vp = controller.captureCurrentViewpoint();
+    if (!vp) return;
+    quickSaveBtn.style.background = "#16a34a";
+    quickSaveLabel.textContent = "Saved!";
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      quickSaveBtn.style.background = "#2563eb";
+      quickSaveLabel.textContent = "Save View";
+    }, 1100);
+  });
+  toggleBtn.addEventListener("click", () => setOpen(root.hidden));
+
+  // Prevent viewport raycasting / camera drag from firing when interacting with the panel
+  for (const evt of ["pointerdown", "pointerup", "mousedown", "click", "dblclick", "wheel"]) {
+    root.addEventListener(evt, stopProp);
+  }
+
+  container.appendChild(root);
+
+  const countEl = root.querySelector("[data-vp-count]");
+  const nameInput = root.querySelector("[data-vp-name]");
+  const saveBtn = root.querySelector("[data-vp-save]");
+  const prevBtn = root.querySelector("[data-vp-prev]");
+  const nextBtn = root.querySelector("[data-vp-next]");
+  const closeBtn = root.querySelector("[data-vp-close]");
+  const listEl = root.querySelector("[data-vp-list]");
+  const exportBtn = root.querySelector("[data-vp-export]");
+  const importBtn = root.querySelector("[data-vp-import]");
+  const fileInput = root.querySelector("[data-vp-file]");
+
+  function doSave() {
+    const vp = controller.captureCurrentViewpoint({ name: nameInput.value });
+    if (vp) {
+      nameInput.value = "";
+    }
+  }
+
+  saveBtn.addEventListener("click", doSave);
+  nameInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      doSave();
+    }
+  });
+  prevBtn.addEventListener("click", () => void controller.prevViewpoint({ animate: true }));
+  nextBtn.addEventListener("click", () => void controller.nextViewpoint({ animate: true }));
+  closeBtn.addEventListener("click", () => setOpen(false));
+
+  exportBtn.addEventListener("click", () => {
+    const json = controller.exportJson();
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "viewpoints.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  importBtn.addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      controller.importJson(text, { merge: true });
+    } catch (err) {
+      console.error("[Viewpoints] import error:", err);
+    }
+  });
+
+  function render(state) {
+    countEl.textContent = `(${state.count})`;
+    pillCountEl.textContent = String(state.count);
+    prevBtn.disabled = state.count === 0;
+    nextBtn.disabled = state.count === 0;
+    listEl.innerHTML = "";
+
+    if (state.viewpoints.length === 0) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "color:#64748b;text-align:center;padding:18px 8px;line-height:1.4;";
+      empty.textContent = "No saved viewpoints yet. Navigate to any angle and click + Save.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    for (const vp of state.viewpoints) {
+      const isActive = vp.id === state.activeId;
+      const row = document.createElement("div");
+      row.style.cssText = [
+        "display:flex",
+        "align-items:center",
+        "justify-content:space-between",
+        "gap:6px",
+        "padding:6px 8px",
+        "border-radius:6px",
+        "cursor:pointer",
+        `background:${isActive ? "rgba(37,99,235,0.24)" : "rgba(30,41,59,0.55)"}`,
+        `border:1px solid ${isActive ? "rgba(96,165,250,0.55)" : "rgba(148,163,184,0.14)"}`,
+      ].join(";");
+
+      const labelWrap = document.createElement("div");
+      labelWrap.style.cssText = "flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;";
+
+      const title = document.createElement("span");
+      title.style.cssText = "font-weight:500;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+      title.textContent = vp.name;
+      labelWrap.appendChild(title);
+
+      if (vp.section) {
+        const badge = document.createElement("span");
+        badge.style.cssText = "font-size:10px;color:#38bdf8;";
+        badge.textContent = "Section Box";
+        labelWrap.appendChild(badge);
+      }
+
+      const actions = document.createElement("div");
+      actions.style.cssText = "display:flex;gap:2px;flex-shrink:0;";
+
+      const mkBtn = (txt, titleText, onClick) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = txt;
+        b.title = titleText;
+        b.style.cssText = "background:transparent;border:none;color:#94a3b8;font-size:12px;padding:2px 5px;border-radius:4px;cursor:pointer;";
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          onClick();
+        });
+        return b;
+      };
+
+      actions.appendChild(mkBtn("↻", "Update to current camera", () => controller.updateViewpointCamera(vp.id)));
+      actions.appendChild(mkBtn("✎", "Rename viewpoint", () => {
+        const next = window.prompt("Rename viewpoint:", vp.name);
+        if (next !== null && next.trim()) controller.renameViewpoint(vp.id, next);
+      }));
+      actions.appendChild(mkBtn("✕", "Delete viewpoint", () => controller.deleteViewpoint(vp.id)));
+
+      row.appendChild(labelWrap);
+      row.appendChild(actions);
+      row.addEventListener("click", () => void controller.applyViewpoint(vp.id, { animate: true }));
+      listEl.appendChild(row);
+    }
+  }
+
+  const unsub = controller.subscribe(render);
+
+  function setOpen(open) {
+    const next = Boolean(open);
+    root.hidden = !next;
+    root.style.display = next ? "flex" : "none";
+    onOpenChange?.(next);
+  }
+  setOpen(false);
+
+  return {
+    open: () => setOpen(true),
+    close: () => setOpen(false),
+    toggle: () => setOpen(root.hidden),
+    isOpen: () => !root.hidden,
+    dispose() {
+      clearTimeout(flashTimer);
+      ro?.disconnect();
+      window.removeEventListener("resize", syncTopOffset);
+      unsub();
+      unsubChunked?.();
+      quickPill.remove();
+      root.remove();
+    },
+  };
+}
