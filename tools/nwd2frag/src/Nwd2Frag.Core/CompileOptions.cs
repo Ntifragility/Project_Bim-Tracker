@@ -10,6 +10,7 @@ public enum SplitMode
     ByCategory = 3,
     ByPartition = 4,
     AutoBundle = 5,
+    Streaming = 6,
 }
 
 public sealed class CompileOptions

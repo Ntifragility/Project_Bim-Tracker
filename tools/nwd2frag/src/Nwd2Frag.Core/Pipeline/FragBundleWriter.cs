@@ -144,7 +144,7 @@ public static class FragBundleWriter
         result.OutputPath = bundleDir;
     }
 
-    private static (ChunkSummary Summary, uint RelCount) PackChunkToFile(
+    internal static (ChunkSummary Summary, uint RelCount) PackChunkToFile(
         NormalizedScene scene,
         ChunkBucket bucket,
         List<int>[] samplesByElement,
@@ -582,7 +582,7 @@ public static class FragBundleWriter
         return (ulong)fs.Length;
     }
 
-    private static void WriteManifest(
+    internal static void WriteManifest(
         string manifestPath,
         NormalizedScene scene,
         SplitMode effectiveMode,
@@ -590,6 +590,7 @@ public static class FragBundleWriter
     {
         string splitModeStr = effectiveMode switch
         {
+            SplitMode.Streaming => "streaming",
             SplitMode.SingleBundle => "single",
             SplitMode.Spatial => "spatial",
             SplitMode.ByPartition => "partition",
@@ -639,7 +640,7 @@ public static class FragBundleWriter
         File.WriteAllText(manifestPath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 
-    private static List<int>[] BuildSamplesByElement(NormalizedScene scene)
+    internal static List<int>[] BuildSamplesByElement(NormalizedScene scene)
     {
         var byElem = new List<int>[scene.Elements.Count];
         for (int i = 0; i < byElem.Length; i++) byElem[i] = [];

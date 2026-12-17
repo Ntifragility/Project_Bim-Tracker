@@ -190,6 +190,10 @@ public sealed partial class NwcDocument
         progress?.Report(new NwcProgress("read-container", 1, 1));
         await StreamClassifier.ClassifyAllAsync(container.Streams, cancellationToken).ConfigureAwait(false);
         var segments = await ModelGraphReader.LocateAsync(container).ConfigureAwait(false);
+        if (options.BatchSink is not null && segments is null)
+        {
+            throw new NotSupportedException("Streaming requires a DbCache model. Use classic conversion for other inputs.");
+        }
 
         var fileInfo = new NwcFileInfo();
         var headerStream = container.Streams.FirstOrDefault(s => s.Kind == NwcStreamKind.PartitionHeader);
@@ -214,7 +218,8 @@ public sealed partial class NwcDocument
         var diagnostics = new List<NwcDiagnostic>();
         var records = new List<NwcPropertyRecord>();
         cancellationToken.ThrowIfCancellationRequested();
-        if (options.ReadPropertyRecords)
+        // Batch consumers use the validated hierarchy tabs, never the separate flat scan.
+        if (options.ReadPropertyRecords && options.BatchSink is null)
         {
             foreach (var s in container.Streams.Where(s => s.Kind == NwcStreamKind.SceneTree))
             {
@@ -260,6 +265,7 @@ public sealed partial class NwcDocument
         cancellationToken.ThrowIfCancellationRequested();
         if (segments is not null)
         {
+            if (options.BatchSink is { } sink) sink.FileInfo = fileInfo;
             var graph = await ModelGraphReader.ReadAsync(segments, options, rootName, xRefs, cancellationToken).ConfigureAwait(false);
             transforms.AddRange(graph.Transforms);
             meshes.AddRange(graph.Meshes);

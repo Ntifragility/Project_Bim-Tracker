@@ -207,7 +207,7 @@ internal sealed class LcObjectReader
         ReadOnlySpan<int> allowedClasses,
         Func<int, object> readBody,
         bool allowNull = true,
-        bool allowBackReference = true)
+        bool allowBackReference = true, bool retainBody = true)
     {
         int lead = ReadInt32();
         if (lead == 0)
@@ -263,7 +263,12 @@ internal sealed class LcObjectReader
         _depth++;
         object read = readBody(newClass);
         _depth--;
-        _objects[index] = (newClass, read);
+        // Fragment slots are always new. Keep the ID occupied without rooting a
+        // second boxed copy of every fragment for the entire parse.
+        if (retainBody)
+        {
+            _objects[index] = (newClass, read);
+        }
         return read;
     }
 

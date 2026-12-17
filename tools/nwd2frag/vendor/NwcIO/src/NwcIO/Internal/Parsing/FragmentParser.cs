@@ -107,7 +107,7 @@ internal static class FragmentParser
             if (paddedCount) _reader.ReadInt32();
             for (int i = 0; i < fragments.Length; i++)
             {
-                fragments[i] = (Fragment)_reader.ReadPointer(FragmentClasses, _readBody, allowNull: false, allowBackReference: false)!;
+                fragments[i] = (Fragment)_reader.ReadPointer(FragmentClasses, _readBody, allowNull: false, allowBackReference: false, retainBody: false)!;
             }
 
             _reader.ReadEnd(compact ? 4 : 8);

@@ -8,6 +8,7 @@ public static class NwdCompiler
 {
     public static CompileResult Compile(CompileOptions options)
     {
+        if (options.SplitMode == SplitMode.Streaming) return StreamingCompiler.Compile(options);
         var sw = Stopwatch.StartNew();
 
         options.OnProgress?.Invoke(1, 5, "Reading Navisworks file...");

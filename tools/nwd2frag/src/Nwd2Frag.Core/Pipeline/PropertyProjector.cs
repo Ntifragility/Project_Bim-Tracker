@@ -26,7 +26,7 @@ public static class PropertyProjector
             var key = (propName, valStr);
             if (dimSingleValueCache.TryGetValue(key, out uint id)) return id;
 
-            id = nextId++;
+            id = checked(nextId++);
             scene.PropertyItems[id] = ("IFCPROPERTYSINGLEVALUE",
             [
                 $"[\"Name\",\"{propName}\",\"IFCLABEL\"]",
@@ -49,7 +49,7 @@ public static class PropertyProjector
             uint wId = GetOrCreateDimSingleValue("Width", wStr);
             uint hId = GetOrCreateDimSingleValue("Height", hStr);
 
-            psetId = nextId++;
+            psetId = checked(nextId++);
             psetCount++;
             scene.PropertyItems[psetId] = ("IFCPROPERTYSET", ["[\"Name\",\"Dimensions\",\"IFCLABEL\"]"]);
             scene.Relations[psetId] = new Dictionary<string, List<uint>>
@@ -89,7 +89,7 @@ public static class PropertyProjector
                             hasLengthProp = true;
                         }
 
-                        uint propId = nextId++;
+                        uint propId = checked(nextId++);
                         var entries = new List<string>(2);
                         if (!string.IsNullOrEmpty(rec.Name))
                         {
@@ -106,7 +106,7 @@ public static class PropertyProjector
 
                     if (propIds.Count == 0) continue;
 
-                    uint psetId = nextId++;
+                    uint psetId = checked(nextId++);
                     psetCount++;
                     scene.PropertyItems[psetId] = ("IFCPROPERTYSET", [$"[\"Name\",\"{JsonEscape(tabName)}\",\"IFCLABEL\"]"]);
                     scene.Relations[psetId] = new Dictionary<string, List<uint>>

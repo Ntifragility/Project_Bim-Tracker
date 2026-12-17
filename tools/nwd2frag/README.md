@@ -5,6 +5,35 @@ Build with `dotnet build nwd2frag.slnx -c Release` and test with
 Double-click `src/Nwd2Frag.Cli/bin/Release/net8.0-windows/nwd2frag.exe`
 or run it from a terminal. Both entry points use the same protections.
 
+## Experimental streaming branch
+
+Choose **Yes** in the streaming dialog or run
+`nwd2frag.exe model.nwd --streaming`. The default CLI mode remains classic.
+The new mode supports DbCache models and produces a separate
+`model.streaming.fragbundle`. Use a unique `--out-dir` for a custom destination.
+Single-file and spatial/partition split modes are separate options.
+
+The worker indexes original geometry records in the open NWD,
+validates fragment references and stores class-86 tab values in temporary
+files. It checks SHA-256 digests when reading them back. A geometry layout
+retry rebuilds the index. The worker restores complete element groups by
+the original owner node and checks bounds and primitive counts before
+writing each batch. It writes a common coordinate shift based on the first
+eligible batch. Local element and property IDs advance across batches.
+
+Batches target 512 owners, 200,000 triangles or 8,192 meshes. One owner is
+never split. Chunks follow owner order, with no spatial grid or principal
+chunk. Consumers must support this bundle layout. Shared geometry and
+computed property sets may repeat across files. Shell totals count these
+copies. Output IDs and the shift may differ from a classic run.
+
+The hierarchy, fragment table, record index and one batch still need RAM.
+Allow free space above the reserve for temporary property values and staged
+output together. The optional output limit counts
+published files. Disk reserve checks cover scratch space too. Existing
+triangle, visibility, property projection and category filters still apply.
+The mode does not promise lossless support for every native record.
+
 ## Conversion safeguards
 
 Each model runs in a separate Windows worker. The launcher verifies the Windows

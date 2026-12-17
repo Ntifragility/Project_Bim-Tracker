@@ -48,6 +48,9 @@ internal static class Program
                         _ => limits with { MaxOutputBytes = value * 1048576L },
                     };
                     break;
+                case "--streaming":
+                    baseOpts.SplitMode = SplitMode.Streaming;
+                    break;
                 case "--bundle":
                     baseOpts.SplitMode = SplitMode.AutoBundle;
                     break;
@@ -143,6 +146,14 @@ internal static class Program
             return 1;
         }
 
+        if (args.Contains("--streaming") && (args.Any(a => a is "--single" or "--bundle" or
+            "--split-spatial" or "--split-by-category" or "--split-by-partition") ||
+            positional.Any(p => p.EndsWith(".frag", StringComparison.OrdinalIgnoreCase))))
+        {
+            Console.Error.WriteLine("Streaming produces an owner-batched bundle. Use --out-dir without other split modes.");
+            return 1;
+        }
+
         var jobs = new List<(string Input, string Output)>();
         if (positional.Count == 2 && !Directory.Exists(positional[0]) &&
             positional[1].EndsWith(".frag", StringComparison.OrdinalIgnoreCase))
@@ -174,6 +185,12 @@ internal static class Program
         if (jobs.Count == 0)
         {
             Console.Error.WriteLine("ERROR: No .nwd/.nwc/.nwf files found to compile.");
+            return 1;
+        }
+
+        if (baseOpts.SplitMode == SplitMode.Streaming && jobs.Count > 1 && !string.IsNullOrWhiteSpace(baseOpts.OutDir))
+        {
+            Console.Error.WriteLine("Use a separate output folder per model. Omit --out-dir for multiple inputs.");
             return 1;
         }
 
@@ -335,6 +352,7 @@ internal static class Program
               --max-ram-gb <N>         Windows worker commit limit in GiB (default: 6)
               --min-free-gb <N>        Reserve on system and output volumes in GiB (default: 15)
               --max-output-mb <N>      Maximum published output per model in MiB (optional)
+              --streaming              Experimental owner-batched DbCache bundle
               --bundle                 Output SVF2-Lite .fragbundle/ (auto: 1 chunk <50 MB, spatial >=50 MB) [default]
               --single                 Output a single standalone .frag file
               --split-spatial          Output SVF2-Lite .fragbundle/ (Principal Structure + Spatial X-Z Grid)

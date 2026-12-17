@@ -162,7 +162,7 @@ internal static class ModelGraphReader
         }
     }
 
-    /// <summary>The tree first, so a tree that cannot be read fails before any geometry work; then geometry, fragments and links.</summary>
+    /// <summary>Classic reads the hierarchy first. Streaming indexes geometry and reads fragments before expanding the hierarchy.</summary>
     /// <exception cref="InvalidDataException">A segment breaks its grammar or a fragment breaks a link rule.</exception>
     public static async ValueTask<ModelGraph> ReadAsync(ModelSegments segments, NwcReaderOptions options, string rootName,
         NwcXRefTable? xRefs, CancellationToken cancellationToken)
@@ -176,14 +176,23 @@ internal static class ModelGraphReader
         var sharedNodes = segments.SharedNodes is not null && ((options.BuildSceneTree && segments.Hierarchy is not null) || readGeometry)
             ? new SharedNodeTable(await segments.SharedNodes.GetDataAsync().ConfigureAwait(false), readTextures)
             : null;
+        var sink = options.BatchSink;
+        var recordIndex = sink is null ? null : new GeometryRecordIndex(segments.GeometryChunks, cancellationToken);
+        using var properties = sink is null || !options.ReadPropertyRecords ? null : new PropertySpool(sink.Directory);
         IReadOnlyList<NwcNode>? preorder = null;
-        if (options.BuildSceneTree)
+        async ValueTask ReadTree()
         {
-            preorder = segments.Hierarchy is null
-                ? [new NwcNode { Id = 0, Name = rootName, Class = "Model", Tag = 0 }]
-                : await ReadHierarchy(segments.Hierarchy, rootName, options.ReadPropertyRecords, guids, segments.PartitionProps,
-                    options.MaxExpandedPropertyReferences, sharedNodes).ConfigureAwait(false);
+            if (options.BuildSceneTree)
+            {
+                preorder = segments.Hierarchy is null
+                    ? [new NwcNode { Id = 0, Name = rootName, Class = "Model", Tag = 0 }]
+                    : await ReadHierarchy(segments.Hierarchy, rootName, options.ReadPropertyRecords, guids, segments.PartitionProps,
+                        options.MaxExpandedPropertyReferences, sharedNodes, properties).ConfigureAwait(false);
+            }
         }
+
+        // Release the fragment parser's reference table before expanding a large tree.
+        if (sink is null || !readGeometry) await ReadTree().ConfigureAwait(false);
 
         var meshes = new List<NwcMesh>();
         var transforms = new List<NwcTransform>();
@@ -199,16 +208,50 @@ internal static class ModelGraphReader
 
             // Some geometry-only caches have a packed TOC, four-byte-aligned records and literal triangle indices.
             var (records, compact) = await GeometrySegmentReader.ReadAsync(segments.GeometryChunks, segments.Toc, cancellationToken,
-                allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion).ConfigureAwait(false);
+                allowCompact: segments.Hierarchy is null && segments.Fragments is not null, segments.FormatVersion, recordIndex).ConfigureAwait(false);
             Fragment[] fragments = segments.Fragments is null ? [] : FragmentParser.Read(await segments.Fragments.GetDataAsync().ConfigureAwait(false),
                 sharedNodes, readTextures, compact, segments.FormatVersion);
-            CheckLinks(fragments, records, compact ? null : preorder, compact);
+            if (sink is not null) await ReadTree().ConfigureAwait(false);
+            var leaves = compact ? null : preorder;
+            CheckLinks(fragments, records, leaves, compact, recordIndex);
+            int[]? order = sink is null ? null : GroupByOwner(fragments, leaves);
+            var batchRecords = new Dictionary<int, GeometryRecord>();
+            int owners = 0;
+            long triangles = 0;
             object? elementKey = null;
-            for (int k = 0; k < fragments.Length; k++)
+            for (int i = 0; i < fragments.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                int k = order?[i] ?? i;
                 var fragment = fragments[k];
-                var record = records[fragment.Record - 1];
+                int index = fragment.Record - 1;
+                GeometryRecord record;
+                if (sink is not null && recordIndex is not null)
+                {
+                    if (i == 0 || !SameOwner(fragments, leaves, order![i - 1], k))
+                    {
+                        if (owners >= sink.TargetOwners || triangles >= 200000 || meshes.Count >= 8192)
+                        {
+                            sink.Emit(meshes);
+                            batchRecords.Clear();
+                            owners = 0;
+                            triangles = 0;
+                        }
+                        owners++;
+                    }
+                    if (!batchRecords.TryGetValue(index, out var decoded))
+                    {
+                        decoded = recordIndex.Read(index);
+                        batchRecords.Add(index, decoded);
+                    }
+                    record = decoded;
+                    CheckRecord(fragment, record, compact, k);
+                    triangles += record.Indices.Count / 3;
+                }
+                else
+                {
+                    record = records[index];
+                }
                 // Keep the source envelope and include vertices beyond its rounded float endpoints.
                 var parametricBounds = record.Parametric is null ? (BoundingBox3d?)null : fragment.Bounds.Union(record.Bounds);
                 NwcTransform? transform = null;
@@ -223,7 +266,7 @@ internal static class ModelGraphReader
                         Matrix = fragment.Matrix,
                         BoundingBox = parametricBounds ?? fragment.Bounds,
                     };
-                    transforms.Add(transform);
+                    if (sink is null) transforms.Add(transform);
                 }
 
                 if (options.ReadMeshes)
@@ -258,7 +301,7 @@ internal static class ModelGraphReader
                             ? MaterialOf(leaf?.MaterialName, fragment.Look, references, materialsByKey, materials) : null,
                     };
                     meshes.Add(mesh);
-                    if (leaf is not null)
+                    if (sink is null && leaf is not null)
                     {
                         leaf.Meshes.Add(mesh);
                         leaf.Mesh ??= mesh;
@@ -267,6 +310,7 @@ internal static class ModelGraphReader
             }
         }
 
+        sink?.Emit(meshes);
         return new ModelGraph(preorder?[0], meshes, transforms, guids, materials);
     }
 
@@ -340,13 +384,13 @@ internal static class ModelGraphReader
 
     private static async ValueTask<IReadOnlyList<NwcNode>> ReadHierarchy(
         LcRawStream hierarchy, string rootName, bool includeProperties, Guid[] guids,
-        Func<ValueTask<IReadOnlyList<byte[]>?>> partitionProps, int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes)
+        Func<ValueTask<IReadOnlyList<byte[]>?>> partitionProps, int maxExpandedPropertyReferences, SharedNodeTable? sharedNodes, PropertySpool? properties)
     {
         byte[] data = await hierarchy.GetDataAsync().ConfigureAwait(false);
         if (!hierarchy.RequiresAsyncRead)
         {
             return HierarchyParser.Read(data, rootName, includeProperties, guids,
-                () => partitionProps().GetSynchronousResult(), maxExpandedPropertyReferences, sharedNodes);
+                () => partitionProps().GetSynchronousResult(), maxExpandedPropertyReferences, sharedNodes, properties);
         }
 
         // The hierarchy always checks the roots on a successful parse. Defer validation failures to that same point.
@@ -365,7 +409,7 @@ internal static class ModelGraphReader
         {
             failure?.Throw();
             return roots;
-        }, maxExpandedPropertyReferences, sharedNodes);
+        }, maxExpandedPropertyReferences, sharedNodes, properties);
     }
 
     // The LcOaPartitionProps root streams, once the last stream, the table of contents [i32 k][k x i32 compressed length] zero-padded
@@ -533,10 +577,47 @@ internal static class ModelGraphReader
 
     private static long EndOf(LcRawStream stream) => stream.FileOffset + stream.CompressedLength;
 
-    // The links of docs/format-notes.md §2.2, §2.4 and §2.5, all checked before any mesh or transform is built.
-    private static void CheckLinks(Fragment[] fragments, GeometryRecord[] records, IReadOnlyList<NwcNode>? preorder, bool compact)
+    // Preserve first-use order, including non-adjacent leaves of the same owner.
+    private static NwcNode Owner(Fragment fragment, IReadOnlyList<NwcNode> leaves)
     {
-        if (compact && fragments.Length != records.Length)
+        var leaf = leaves[fragment.Seq];
+        return leaf.Element ?? leaf;
+    }
+
+    private static bool SameOwner(Fragment[] fragments, IReadOnlyList<NwcNode>? leaves, int previous, int current) =>
+        leaves is not null && ReferenceEquals(Owner(fragments[previous], leaves), Owner(fragments[current], leaves));
+
+    private static int[] GroupByOwner(Fragment[] fragments, IReadOnlyList<NwcNode>? leaves)
+    {
+        var order = new int[fragments.Length];
+        if (leaves is null)
+        {
+            for (int i = 0; i < order.Length; i++) order[i] = i;
+            return order;
+        }
+        var first = new Dictionary<NwcNode, int>(ReferenceEqualityComparer.Instance);
+        var next = new int[fragments.Length];
+        for (int i = fragments.Length - 1; i >= 0; i--)
+        {
+            var owner = Owner(fragments[i], leaves);
+            next[i] = first.GetValueOrDefault(owner, -1);
+            first[owner] = i;
+        }
+        int written = 0;
+        for (int i = 0; i < fragments.Length; i++)
+        {
+            if (first[Owner(fragments[i], leaves)] != i) continue;
+            for (int j = i; j >= 0; j = next[j]) order[written++] = j;
+        }
+        if (written != order.Length) throw new InvalidDataException("Incomplete fragment grouping.");
+        return order;
+    }
+
+    // Validate all references up front. Indexed record contents are checked when decoded.
+    private static void CheckLinks(Fragment[] fragments, GeometryRecord[] records, IReadOnlyList<NwcNode>? preorder, bool compact, GeometryRecordIndex? recordIndex)
+    {
+        int count = recordIndex?.Count ?? records.Length;
+        if (compact && fragments.Length != count)
         {
             throw new InvalidDataException($"{FragmentsSegment}: compact fragment count differs from the geometry record count");
         }
@@ -567,28 +648,32 @@ internal static class ModelGraphReader
                 }
             }
 
-            if (fragment.Record < 1 || fragment.Record > records.Length)
+            if (fragment.Record < 1 || fragment.Record > count)
             {
-                throw Link(k, $"record {fragment.Record} is outside 1..{records.Length}");
+                throw Link(k, $"record {fragment.Record} is outside 1..{count}");
             }
 
-            var record = records[fragment.Record - 1];
-            if (fragment.Bounds != record.Bounds)
-            {
-                bool matches = record.Parametric is { } parametric
-                    ? parametric.MatchesBounds(fragment.Bounds)
-                    : record.Indices.Count != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
-                if (!matches)
-                {
-                    throw Link(k, "bounding box differs from the record's");
-                }
-            }
+            if (recordIndex is null) CheckRecord(fragment, records[fragment.Record - 1], compact, k);
+        }
+    }
 
-            // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
-            if (!compact && record.Text is null && fragment.PrimitiveCount != (record.Parametric?.StoredPrimitiveCount ?? record.PrimitiveCount))
+    private static void CheckRecord(Fragment fragment, GeometryRecord record, bool compact, int k)
+    {
+        if (fragment.Bounds != record.Bounds)
+        {
+            bool matches = record.Parametric is { } parametric
+                ? parametric.MatchesBounds(fragment.Bounds)
+                : record.Indices.Count != 0 && MatchesTriangleBounds(fragment.Bounds, record.Bounds);
+            if (!matches)
             {
-                throw Link(k, "primitive count differs from the record's");
+                throw Link(k, "bounding box differs from the record's");
             }
+        }
+
+        // Text records carry the annotation and its bounds. Their glyph triangles are not in the record.
+        if (!compact && record.Text is null && fragment.PrimitiveCount != (record.Parametric?.StoredPrimitiveCount ?? record.PrimitiveCount))
+        {
+            throw Link(k, "primitive count differs from the record's");
         }
     }
 

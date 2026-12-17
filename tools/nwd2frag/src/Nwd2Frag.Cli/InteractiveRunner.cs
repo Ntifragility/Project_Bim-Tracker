@@ -37,7 +37,14 @@ internal static class InteractiveRunner
             inputPaths = ofd.FileNames;
         }
 
-        var modeChoice = MessageBox.Show(
+        var streaming = MessageBox.Show(
+            "Use experimental geometry streaming? This writes a separate .streaming.fragbundle " +
+            "in element batches and requires temporary disk space. Choose No for classic mode.",
+            "nwd2frag - Streaming branch", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2);
+        if (streaming == DialogResult.Cancel) return 0;
+
+        var modeChoice = streaming == DialogResult.Yes ? DialogResult.Yes : MessageBox.Show(
             "Choose output bundle mode for the selected Navisworks file(s):\n\n" +
             "  • YES    = SVF2-Lite Auto .fragbundle (1 chunk <50 MB, Principal + Spatial Zones >=50 MB) [Recommended]\n" +
             "  • NO     = Split by Navisworks Model Partition (one .frag per appended LcOaPartition model)\n" +
@@ -57,7 +64,7 @@ internal static class InteractiveRunner
             catch { return false; }
         });
 
-        var splitMode = modeChoice == DialogResult.Yes
+        var splitMode = streaming == DialogResult.Yes ? SplitMode.Streaming : modeChoice == DialogResult.Yes
             ? SplitMode.AutoBundle
             : SplitMode.ByPartition;
 
@@ -82,7 +89,7 @@ internal static class InteractiveRunner
                         string inPath = inputPaths[i];
                         string outDir = Path.Combine(
                             Path.GetDirectoryName(inPath) ?? ".",
-                            Path.GetFileNameWithoutExtension(inPath) + ".fragbundle");
+                            Path.GetFileNameWithoutExtension(inPath) + (splitMode == SplitMode.Streaming ? ".streaming.fragbundle" : ".fragbundle"));
 
                         string fileLabel = $"[{i + 1}/{inputPaths.Length}] {Path.GetFileName(inPath)}";
                         form.UpdateProgress(fileLabel, "Starting...", (i * 100) / inputPaths.Length);

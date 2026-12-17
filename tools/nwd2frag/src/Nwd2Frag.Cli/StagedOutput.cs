@@ -15,7 +15,7 @@ internal sealed class StagedOutput : IDisposable
         single = options.SplitMode == SplitMode.None;
         destination = Path.GetFullPath(single ? options.OutputPath :
             string.IsNullOrWhiteSpace(options.OutDir)
-                ? Path.ChangeExtension(options.InputPath, ".fragbundle")
+                ? Path.ChangeExtension(options.InputPath, options.SplitMode == SplitMode.Streaming ? ".streaming.fragbundle" : ".fragbundle")
                 : options.OutDir);
         var parent = !single && Directory.Exists(destination)
             ? destination : Path.GetDirectoryName(destination) ?? throw new IOException("Invalid output path.");

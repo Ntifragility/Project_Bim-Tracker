@@ -26,7 +26,7 @@ public static class NwcIngestor
         return NwcDocument.Open(options.InputPath, reader, progress, options.CancellationToken);
     }
 
-    private static NwcReaderOptions CreateReaderOptions(
+    internal static NwcReaderOptions CreateReaderOptions(
         CompileOptions options,
         bool buildSceneTree,
         bool readProperties) => new()

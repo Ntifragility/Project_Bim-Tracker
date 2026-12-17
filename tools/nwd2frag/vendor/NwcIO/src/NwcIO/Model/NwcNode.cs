@@ -26,7 +26,11 @@ public sealed class NwcNode
     public List<NwcNode> Children { get; } = [];
 
     /// <summary>Properties attached directly to this node.</summary>
-    public List<NwcPropertyRecord> Properties { get; } = [];
+    public List<NwcPropertyRecord> Properties => _properties ??= PropertyTabs.SelectMany(tab => tab.Properties).ToList();
+
+    private List<NwcPropertyRecord>? _properties = [];
+
+    internal void DeferProperties() => _properties = null;
 
     /// <summary>Property tabs in DbCache slot order, or grouped by record class for a linked writer cache. Tab records also appear in <see cref="Properties"/>.</summary>
     public List<NwcPropertyTab> PropertyTabs { get; } = [];

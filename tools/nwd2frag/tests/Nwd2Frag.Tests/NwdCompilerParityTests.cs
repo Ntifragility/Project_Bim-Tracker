@@ -4,6 +4,7 @@ using System.Text.Json;
 using Google.FlatBuffers;
 using NwcIO;
 using NwcIO.Model;
+using NwcIO.Tests;
 using Nwd2Frag.Core;
 using Xunit;
 
@@ -206,10 +207,100 @@ public sealed class NwdCompilerParityTests : IDisposable
             new Cli.ResourceLimits(ReserveGiB: 1), (_, _) => throw new InvalidOperationException("Unexpected prompt")));
     }
 
+    [Fact]
+    public void Streaming_PreservesOwnersPropertiesAndSharedGeometryAcrossBatches()
+    {
+        const int count = 513;
+        var leaves = Enumerable.Range(0, count).Select(i => new TreeNode($"Item {i}", "Leaf", Slots:
+            [new HTab(new Tab("Data", "Data", "data", new Prop("Tag", "tag", 4, $"Tag-{i}")))]));
+        var (hierarchy, _) = SyntheticTree.Write(1, new TreeNode("Group", "Group", Children: leaves.ToArray()));
+        var fragments = Enumerable.Range(0, count).Select(i =>
+            new Frag(2 + i, new Vector3d(i, 0, 0), 1, 2, 4, Rec: 1, SharesGeometryOf: i == 0 ? -1 : 0)).ToArray();
+        string path = CreateModel(hierarchy, SyntheticFragments.Build(fragments), "shared.nwd");
+        var classic = NwcDocument.Open(path);
+        int seen = 0;
+        NwcDocument.StreamMeshBatches(path, new NwcReaderOptions(), _tempDir, 7, batch =>
+        {
+            Assert.InRange(batch.Meshes.Count, 1, 7);
+            foreach (var mesh in batch.Meshes)
+            {
+                var source = classic.Meshes[seen];
+                Assert.Equal(source.Id, mesh.Id);
+                Assert.Equal(source.GeometryIndex, mesh.GeometryIndex);
+                Assert.Equal(source.Transform!.Translation, mesh.Transform!.Translation);
+                Assert.Equal(source.Vertices.ToArray(), mesh.Vertices.ToArray());
+                Assert.Equal(source.Indices.ToArray(), mesh.Indices.ToArray());
+                Assert.Equal(source.Node!.Id, mesh.Node!.Id);
+                Assert.Equal($"Tag-{seen}", Assert.Single(mesh.Node.Properties).Value);
+                seen++;
+            }
+        });
+        Assert.Equal(count, seen);
+        Assert.Single(Directory.GetFiles(_tempDir));
+        var run = RunCli(path, "--streaming", "--min-free-gb", "1");
+        Assert.True(run.Exit == 0, run.Error);
+        string folder = Path.ChangeExtension(path, ".streaming.fragbundle");
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "manifest.json")));
+        Assert.Equal(count, manifest.RootElement.GetProperty("totalElements").GetInt32());
+        Assert.Equal(2, manifest.RootElement.GetProperty("chunks").GetArrayLength());
+        var ids = new HashSet<uint>();
+        int verified = 0;
+        foreach (var entry in manifest.RootElement.GetProperty("chunks").EnumerateArray())
+        {
+            string chunk = Path.Combine(folder, entry.GetProperty("file").GetString()!);
+            AssertValidFragBinary(chunk, entry.GetProperty("samples").GetInt32());
+            using var stream = new ZLibStream(File.OpenRead(chunk), CompressionMode.Decompress);
+            using var raw = new MemoryStream();
+            stream.CopyTo(raw);
+            var model = Model.GetRootAsModel(new ByteBuffer(raw.ToArray()));
+            var byId = Enumerable.Range(0, model.LocalIdsLength).ToDictionary(i => model.LocalIds(i));
+            foreach (var id in byId.Keys) Assert.True(ids.Add(id));
+            var relations = Enumerable.Range(0, model.RelationsItemsLength)
+                .ToDictionary(i => (uint)model.RelationsItems(i), i => model.Relations(i)!.Value);
+            uint Target(uint owner, string kind)
+            {
+                using var data = JsonDocument.Parse(relations[owner].Data(0)!);
+                Assert.Equal(kind, data.RootElement[0].GetString());
+                return data.RootElement[1].GetUInt32();
+            }
+            for (int i = 0; i < entry.GetProperty("elements").GetInt32(); i++)
+            {
+                var tab = Target(model.LocalIds(i), "IsDefinedBy");
+                var property = Target(tab, "HasProperties");
+                using var value = JsonDocument.Parse(model.Attributes(byId[property])!.Value.Data(1)!);
+                Assert.Equal($"Tag-{verified++}", value.RootElement[1].GetString());
+            }
+        }
+        Assert.Equal(count, verified);
+    }
+
+    [Fact]
+    public void Streaming_InvalidLinkDoesNotPublishStagedData()
+    {
+        string path = CreateModel(FormatVectors.H1, SyntheticFragments.Build(
+            new Frag(2, Vector3d.Zero, 1, 99, 4, Rec: 1)), "bad.nwd");
+        string output = Path.ChangeExtension(path, ".streaming.fragbundle");
+        Directory.CreateDirectory(output);
+        string manifest = Path.Combine(output, "manifest.json");
+        File.WriteAllText(manifest, "keep");
+        var run = RunCli(path, "--streaming", "--min-free-gb", "1");
+        Assert.NotEqual(0, run.Exit);
+        Assert.Contains("primitive count", run.Error);
+        Assert.Equal("keep", File.ReadAllText(manifest));
+        Assert.Single(Directory.GetFileSystemEntries(output));
+    }
+
     // DbCache fixture with a truncated tree and intact fragment and triangle streams.
     private string CreateBrokenHierarchy()
     {
-        string path = Path.Combine(_tempDir, "broken.nwd");
+        byte[] tree = FormatVectors.H1[..32];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(tree.AsSpan(24), 2 << 20);
+        return CreateModel(tree, FormatVectors.F1, "broken.nwd");
+    }
+
+    private string CreateModel(byte[] tree, byte[] fragments, string fileName)
+    {
+        string path = Path.Combine(_tempDir, fileName);
         using var file = File.Create(path);
         var header = "#LcUStream-V1.1 binary double release utf8 navisworks:448 lizlib\n"u8;
         file.Write(header);
@@ -225,13 +316,10 @@ public sealed class NwdCompilerParityTests : IDisposable
             directory.Str(@"cache\" + name).Int(1).Long(start).Long(file.Position - start).Int(prefix).Int(toc);
 
         long offset = file.Position;
-        byte[] tree = NwcIO.Tests.FormatVectors.H1[..32];
-        // The first string claims 2 MiB with only four bytes left.
-        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(tree.AsSpan(24), 2 << 20);
         Compress(tree);
         Entry("LcOpNwdLogicalHierarchy", offset);
         offset = file.Position;
-        Compress(NwcIO.Tests.FormatVectors.F1);
+        Compress(fragments);
         Entry("LcOpNwdFragments", offset);
         offset = file.Position;
         file.Write(BitConverter.GetBytes(65536));

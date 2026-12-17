@@ -101,7 +101,9 @@ internal static class GuardedCompiler
                 options.CancellationToken.ThrowIfCancellationRequested();
                 limits.Check(output.DirectoryPath);
                 if (limits.MaxOutputBytes is long max &&
-                    new DirectoryInfo(output.DirectoryPath).EnumerateFiles().Sum(f => f.Length) > max)
+                    new DirectoryInfo(output.DirectoryPath).EnumerateFiles()
+                        .Where(f => f.Extension.Equals(".frag", StringComparison.OrdinalIgnoreCase) || f.Name == "manifest.json")
+                        .Sum(f => f.Length) > max)
                     throw new IOException($"Output exceeds the configured {max / 1048576.0:F2} MiB limit.");
             }
         }

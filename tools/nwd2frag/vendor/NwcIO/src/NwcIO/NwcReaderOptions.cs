@@ -5,6 +5,16 @@ public sealed class NwcReaderOptions
 {
     private int _maxExpandedPropertyReferences = Internal.Parsing.HierarchyParser.DefaultMaxExpandedPropertyReferences;
 
+    internal MeshBatchSink? BatchSink { get; private set; }
+
+    internal NwcReaderOptions ForBatches(MeshBatchSink sink)
+    {
+        var copy = (NwcReaderOptions)MemberwiseClone();
+        copy.BatchSink = sink;
+        copy.KeepStreamCatalog = false;
+        return copy;
+    }
+
     public static NwcReaderOptions Default { get; } = new();
 
     /// <summary>Parse the scene-tree/property streams (default: true).</summary>

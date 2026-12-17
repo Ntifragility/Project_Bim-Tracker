@@ -88,6 +88,22 @@ public class GeometrySegmentReaderTests
         Assert.Equal([0, 1, 2, 2, 1, 3, 4, 5, 6], records[1].Indices);
     }
 
+    [Fact]
+    public async Task IndexedRecords_SupportOutOfOrderReadsAndRejectChangedBytes()
+    {
+        byte[] block = [.. FormatVectors.R1, .. FormatVectors.R2, .. FormatVectors.R3];
+        LcRawStream[] chunks = [Chunk(block[..200], 82), Chunk(block[200..], 119)];
+        var index = new GeometryRecordIndex(chunks, default);
+        var result = await GeometrySegmentReader.ReadAsync(chunks,
+            Toc(3, [82, 119], [120, 152, 120], padTo8: true), default, recordIndex: index);
+        Assert.Empty(result.Records);
+        Assert.True(index.Read(2).IsLines);
+        Assert.Equal([0, 1, 2, 2, 1, 3, 4, 5, 6], index.Read(1).Indices);
+        Assert.Equal(2, index.Read(0).PrimitiveCount);
+        chunks[1].Data[0] ^= 1;
+        Assert.Throws<InvalidDataException>(() => index.Read(1));
+    }
+
     // TOC defects (Toc() emits [3][2][82][119][120][152][120] + 4 zero bytes = 32 bytes)
     [Theory]
     [InlineData("pad", "pad byte is not zero at +28")]                                    // byte 28 = 1

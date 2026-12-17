@@ -27,6 +27,12 @@ public static class GeometryBuilder
 
     public static NormalizedScene Build(NwcDocument doc, CompileOptions options)
     {
+        Vec3d? origin = null;
+        return BuildBatch(doc, options, ref origin, 1);
+    }
+
+    internal static NormalizedScene BuildBatch(NwcDocument doc, CompileOptions options, ref Vec3d? origin, uint firstId)
+    {
         var scene = new NormalizedScene
         {
             SourceFileName = Path.GetFileName(options.InputPath),
@@ -108,8 +114,16 @@ public static class GeometryBuilder
         double originX = 0, originY = 0, originZ = 0;
         if (options.CoordinateToOrigin)
         {
-            ComputeMedianOriginShift(doc.Meshes, groupHead, nextMeshInElem, scaleToMeters, options.ConvertZUpToYUp,
-                out originX, out originY, out originZ);
+            if (origin is { } shared)
+            {
+                (originX, originY, originZ) = shared;
+            }
+            else
+            {
+                ComputeMedianOriginShift(doc.Meshes, groupHead, nextMeshInElem, scaleToMeters, options.ConvertZUpToYUp,
+                    out originX, out originY, out originZ);
+                origin = new Vec3d(originX, originY, originZ);
+            }
 
             scene.CoordinationMatrix = new FragTransformData(
                 CoordinateNormalizer.RoundTo(-originX, 1e5),
@@ -128,7 +142,7 @@ public static class GeometryBuilder
             [FragTransformData.Identity] = 0,
         };
 
-        uint nextLocalId = 1;
+        uint nextLocalId = firstId;
         var elementNodeMap = new List<(ElementItem Element, NwcNode? Node)>(groupCount);
         var meshEntries = new List<(NwcMesh Mesh, DecomposedTransform Decomp, uint ShellIdx, uint MatIdx)>(8);
         double minDiagMeters = options.MinElementSizeMm > 0.0 ? options.MinElementSizeMm * 0.001 : 0.0;
@@ -183,7 +197,7 @@ public static class GeometryBuilder
                 continue;
             }
 
-            uint elemLocalId = nextLocalId++;
+            uint elemLocalId = checked(nextLocalId++);
             uint elemItemIndex = (uint)scene.Elements.Count;
 
             string elemName = ResolveElementName(ownerNode, meshEntries[0].Mesh, elemLocalId);
