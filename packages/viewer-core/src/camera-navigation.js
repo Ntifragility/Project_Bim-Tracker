@@ -225,7 +225,95 @@ export function createCameraNavigationController({
   let pickInFlight = false;
   let disposed = false;
 
+  // Bounded Camera Pose Undo/Redo History (records settled poses that moved meaningfully)
+  const MAX_HISTORY = 40;
+  const MIN_HISTORY_MOVE_M = 0.35;
+  const undoStack = [];
+  const redoStack = [];
+  let currentPose = null;
+  let isRestoringHistory = false;
+
   const targetVec = new THREE.Vector3();
+
+  function capturePose() {
+    if (!camera || !controls) return null;
+    if (controls.getTarget) {
+      controls.getTarget(targetVec);
+    } else {
+      targetVec.set(0, 0, 0);
+    }
+    return {
+      px: camera.position.x,
+      py: camera.position.y,
+      pz: camera.position.z,
+      tx: targetVec.x,
+      ty: targetVec.y,
+      tz: targetVec.z,
+    };
+  }
+
+  function posesDiffer(a, b) {
+    if (!a || !b) return true;
+    const dp = Math.hypot(a.px - b.px, a.py - b.py, a.pz - b.pz);
+    const dt = Math.hypot(a.tx - b.tx, a.ty - b.ty, a.tz - b.tz);
+    return dp >= MIN_HISTORY_MOVE_M || dt >= MIN_HISTORY_MOVE_M;
+  }
+
+  function recordSettledPose() {
+    if (disposed || isRestoringHistory) return;
+    const next = capturePose();
+    if (!next) return;
+    if (!currentPose) {
+      currentPose = next;
+      return;
+    }
+    if (!posesDiffer(currentPose, next)) return;
+    undoStack.push(currentPose);
+    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    redoStack.length = 0;
+    currentPose = next;
+  }
+
+  async function applyHistoryPose(pose, { animate = true } = {}) {
+    if (!pose || !controls) return false;
+    isRestoringHistory = true;
+    currentPose = { ...pose };
+    try {
+      if (typeof controls.setLookAt === "function") {
+        await controls.setLookAt(pose.px, pose.py, pose.pz, pose.tx, pose.ty, pose.tz, Boolean(animate));
+      } else if (camera) {
+        camera.position.set(pose.px, pose.py, pose.pz);
+        camera.lookAt?.(pose.tx, pose.ty, pose.tz);
+      }
+    } finally {
+      isRestoringHistory = false;
+    }
+    return true;
+  }
+
+  function undoCamera({ animate = true } = {}) {
+    if (disposed || undoStack.length === 0) return false;
+    const live = capturePose() || currentPose;
+    const prev = undoStack.pop();
+    if (live) {
+      redoStack.push(live);
+      if (redoStack.length > MAX_HISTORY) redoStack.shift();
+    }
+    void applyHistoryPose(prev, { animate });
+    return true;
+  }
+
+  function redoCamera({ animate = true } = {}) {
+    if (disposed || redoStack.length === 0) return false;
+    const live = capturePose() || currentPose;
+    const next = redoStack.pop();
+    if (live) {
+      undoStack.push(live);
+      if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    }
+    void applyHistoryPose(next, { animate });
+    return true;
+  }
 
   // 1. Apply Revizto 5 camera-controls tuning (replaces OBC's minDistance = 6m)
   function applyControlsTuning() {
@@ -235,7 +323,15 @@ export function createCameraNavigationController({
     controls.dollyToCursor = true;
     controls.infinityDolly = true;
     controls.dollySpeed = 0.85;
+    controls.truckSpeed = 2.0;
     controls.smoothTime = 0.12;
+    if ("draggingSmoothTime" in controls) {
+      controls.draggingSmoothTime = 0.06;
+    }
+    const truckAction = controls.constructor?.ACTION?.TRUCK;
+    if (truckAction !== undefined && controls.mouseButtons) {
+      controls.mouseButtons.middle = truckAction;
+    }
   }
   applyControlsTuning();
 
@@ -346,6 +442,8 @@ export function createCameraNavigationController({
   }
 
   const onPointerMove = (event) => {
+    // Pause raycasting while dragging (orbit / middle-mouse pan) so panning stays 60 FPS
+    if ((event.buttons & 7) !== 0) return;
     void sampleSurfaceUnderPointer(event, false);
   };
 
@@ -374,8 +472,35 @@ export function createCameraNavigationController({
     enforceAdaptiveFrustum();
   };
 
+  const onMouseDown = (event) => {
+    // Prevent Windows Chrome/Edge middle-click autoscroll circle from hijacking middle-mouse pan
+    if (event.button === 1) {
+      event.preventDefault();
+    }
+  };
+
   const onPointerDown = (event) => {
-    if (disposed || !cursorPivotEnabled || !controls || !camera) return;
+    if (disposed || !controls || !camera) return;
+
+    if (event.button === 1) {
+      // Tune middle-mouse truckSpeed smoothly based on target vs hovered surface distance
+      if (controls.getTarget) {
+        controls.getTarget(targetVec);
+        const camDist = camera.position.distanceTo(targetVec);
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const freshSurf = lastHit && now - lastHit.at <= HIT_STALE_MS
+          ? camera.position.distanceTo(lastHit.point)
+          : null;
+        if (freshSurf && camDist > 0.01 && freshSurf < camDist * 0.5) {
+          controls.truckSpeed = Math.min(4.5, Math.max(1.8, (camDist / Math.max(freshSurf, 0.25)) * 0.6));
+        } else {
+          controls.truckSpeed = 2.0;
+        }
+      }
+      return;
+    }
+
+    if (!cursorPivotEnabled) return;
     // Left or Right drag orbit without Shift+Middle explicit pivot override
     if (event.button !== 0 && event.button !== 2) return;
     if (event.shiftKey) return;
@@ -395,7 +520,7 @@ export function createCameraNavigationController({
     if (!force && now - lastFragUpdateAt < FRAG_UPDATE_THROTTLE_MS) return;
     lastFragUpdateAt = now;
     try {
-      fragments.core.update(true);
+      fragments.core.update(force);
     } catch { /* headless */ }
   };
 
@@ -407,6 +532,7 @@ export function createCameraNavigationController({
   const onControlsRest = () => {
     enforceAdaptiveFrustum();
     triggerFragmentsUpdate(true);
+    recordSettledPose();
   };
 
   try {
@@ -418,15 +544,26 @@ export function createCameraNavigationController({
   if (container && typeof container.addEventListener === "function") {
     container.addEventListener("pointermove", onPointerMove, { passive: true });
     container.addEventListener("wheel", onWheel, { capture: true, passive: true });
+    container.addEventListener("mousedown", onMouseDown, { capture: true, passive: false });
     container.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
   }
 
-  // Enforce immediately on startup
+  // Enforce immediately on startup and seed initial pose for Ctrl+Z camera history
   enforceAdaptiveFrustum();
+  currentPose = capturePose();
 
   return {
     enforceAdaptiveFrustum,
     refreshModelBounds,
+    undoCamera,
+    redoCamera,
+    canUndoCamera: () => undoStack.length > 0,
+    canRedoCamera: () => redoStack.length > 0,
+    clearCameraHistory() {
+      undoStack.length = 0;
+      redoStack.length = 0;
+      currentPose = capturePose();
+    },
     setCursorOrbitPivotEnabled(enabled) {
       cursorPivotEnabled = Boolean(enabled);
     },
@@ -450,6 +587,7 @@ export function createCameraNavigationController({
       if (container && typeof container.removeEventListener === "function") {
         container.removeEventListener("pointermove", onPointerMove);
         container.removeEventListener("wheel", onWheel, { capture: true });
+        container.removeEventListener("mousedown", onMouseDown, { capture: true });
         container.removeEventListener("pointerdown", onPointerDown, { capture: true });
       }
     },

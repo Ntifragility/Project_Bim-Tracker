@@ -52,15 +52,6 @@ export function createDrawingTool({ engine, commandStack, diameterRegistry, onSt
   activeRunGroup.name = 'ActiveRun';
   overlayGroup.add(activeRunGroup);
 
-  // Revit Work Plane Visual Grid
-  const workPlaneGrid = new THREE.GridHelper(50, 50, 0x6366f1, 0x1e293b);
-  workPlaneGrid.name = 'RevitWorkPlaneGrid';
-  workPlaneGrid.position.y = 2.8;
-  workPlaneGrid.material.opacity = 0.35;
-  workPlaneGrid.material.transparent = true;
-  workPlaneGrid.renderOrder = 50;
-  overlayGroup.add(workPlaneGrid);
-
   // XYZ World Origin Axes Helper (Red = X, Green = Y, Blue = Z)
   let worldAxesHelper = engine?.axes?.helper;
   if (!worldAxesHelper) {
@@ -320,7 +311,6 @@ export function createDrawingTool({ engine, commandStack, diameterRegistry, onSt
   function adoptSurfaceElevation(point) {
     if (!point?.onSurface) return;
     activeElevation = Number(point.y.toFixed(3));
-    workPlaneGrid.position.y = activeElevation;
   }
 
   // 3-Axis Orthogonal constraint in Three.js space
@@ -1234,7 +1224,6 @@ export function createDrawingTool({ engine, commandStack, diameterRegistry, onSt
       const hit = await surfacePicker.sample(ndc, { snap: true });
       if (hit?.point) {
         activeElevation = Number(hit.point.y.toFixed(3));
-        workPlaneGrid.position.y = activeElevation;
         isPickElevationActive = false;
         syncViewportMode();
         onStateChange?.({
@@ -1505,15 +1494,14 @@ export function createDrawingTool({ engine, commandStack, diameterRegistry, onSt
     },
     set activeElevation(val) {
       activeElevation = Number(val) || 0;
-      workPlaneGrid.position.y = activeElevation;
       updateActiveRunVisuals();
     },
 
     get workPlaneVisible() {
-      return workPlaneGrid.visible;
+      return false;
     },
-    set workPlaneVisible(val) {
-      workPlaneGrid.visible = Boolean(val);
+    set workPlaneVisible(_val) {
+      // Removed secondary visual workplane grid; viewer uses single OBC.Grids world grid
     },
 
     get activePoints() {

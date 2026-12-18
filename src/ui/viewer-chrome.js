@@ -16,7 +16,7 @@
 import * as OBC from '@thatopen/components';
 import * as THREE from 'three';
 import { createRibbon, createXyzTriad, createReviztoToolbar } from 'ribbon-chrome';
-import { mountChunkedBundlePanel, mountPerfHud } from 'viewer-core';
+import { mountChunkedBundlePanel, mountPerfHud, mountViewpointsPanel } from 'viewer-core';
 import { createTrayRibbonDef } from './tray-adapter.js';
 
 /**
@@ -365,6 +365,24 @@ export function initViewerChrome(ctx, dom, api) {
         ctx.world.renderer.resize();
       }
     });
+
+    // Saved Viewpoints floating panel + Ctrl+Shift+V toggle
+    if (dom.container && ctx.engine?.viewpoints) {
+      const vpPanel = mountViewpointsPanel(dom.container, ctx.engine.viewpoints, {
+        chunkedManager: api.chunkedPanel?.manager,
+        onOpenChange: () => api.refreshRibbon?.(),
+      });
+      api.viewpointsPanel = vpPanel;
+      api.toggleViewpointsPanel = () => vpPanel.toggle();
+      const onViewpointsKeyDown = (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'v') {
+          ev.preventDefault();
+          vpPanel.toggle();
+        }
+      };
+      window.addEventListener('keydown', onViewpointsKeyDown);
+      api.disposeViewpointsShortcut = () => window.removeEventListener('keydown', onViewpointsKeyDown);
+    }
   }
 
   function excludeHiddenModelsFromPicker() {

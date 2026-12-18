@@ -7,7 +7,7 @@
 // Bootstraps universal Revit-style ribbon via ribbon-chrome and conduit-adapter.
 
 import * as THREE from 'three';
-import { createCovillafEngine, mountChunkedBundlePanel, mountPerfHud } from 'viewer-core';
+import { createCovillafEngine, mountChunkedBundlePanel, mountPerfHud, mountViewpointsPanel } from 'viewer-core';
 import { createRibbon, createReviztoToolbar } from 'ribbon-chrome';
 import { createConduitRibbonDef } from './conduit-adapter.js';
 import { createLateralDock } from './lateral-dock.js';
@@ -473,6 +473,22 @@ export function createViewerChrome({ state, els, api }) {
         defaultVisible: false,
         onVisibilityChange: () => ribbonApi?.refresh?.(),
       });
+      if (engine.viewpoints) {
+        const vpPanel = mountViewpointsPanel(els.viewerContainer, engine.viewpoints, {
+          chunkedManager: api.chunkedPanel?.manager,
+          onOpenChange: () => ribbonApi?.refresh?.(),
+        });
+        api.viewpointsPanel = vpPanel;
+        api.toggleViewpointsPanel = () => vpPanel.toggle();
+        const onViewpointsKeyDown = (ev) => {
+          if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'v') {
+            ev.preventDefault();
+            vpPanel.toggle();
+          }
+        };
+        window.addEventListener('keydown', onViewpointsKeyDown);
+        api.disposeViewpointsShortcut = () => window.removeEventListener('keydown', onViewpointsKeyDown);
+      }
     }
 
     // Inspect clicked Native IFC elements (including re-imported exported conduit traces & Pset_ConduitRun)

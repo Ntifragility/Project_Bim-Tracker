@@ -110,4 +110,84 @@ describe("Revizto Camera Navigation & Adaptive Frustum", () => {
     assert.ok(coreBox.min.x <= -220);
     assert.ok(coreBox.max.x >= 10);
   });
+
+  it("enforces middle-mouse ACTION.TRUCK, responsive truckSpeed, and draggingSmoothTime", () => {
+    const camera = new THREE.PerspectiveCamera(60, 1.5, 1, 1000);
+    camera.position.set(10, 10, 10);
+    const target = new THREE.Vector3(0, 0, 0);
+    const MockControls = function () {};
+    MockControls.ACTION = { NONE: 0, ROTATE: 1, TRUCK: 2, DOLLY: 4 };
+    const controls = new MockControls();
+    controls.minDistance = 6;
+    controls.maxDistance = 1000;
+    controls.dollySpeed = 1;
+    controls.truckSpeed = 1;
+    controls.smoothTime = 0.2;
+    controls.draggingSmoothTime = 0.2;
+    controls.mouseButtons = { left: 1, middle: 4, right: 2 };
+    controls.getTarget = (out) => out.copy(target);
+    controls.addEventListener = () => {};
+    controls.removeEventListener = () => {};
+
+    const nav = createCameraNavigationController({
+      world: { camera: { three: camera, controls } },
+    });
+
+    assert.equal(controls.mouseButtons.middle, MockControls.ACTION.TRUCK);
+    assert.equal(controls.truckSpeed, 2.0);
+    assert.equal(controls.draggingSmoothTime, 0.06);
+    nav.dispose();
+  });
+
+  it("records settled camera poses, ignores micro-jitters, and supports undoCamera / redoCamera", async () => {
+    const camera = new THREE.PerspectiveCamera(60, 1.5, 0.1, 2000);
+    camera.position.set(0, 5, 10);
+    const target = new THREE.Vector3(0, 0, 0);
+    const listeners = new Map();
+    const lookAtCalls = [];
+    const controls = {
+      getTarget(out) { out.copy(target); },
+      async setLookAt(px, py, pz, tx, ty, tz, animate) {
+        camera.position.set(px, py, pz);
+        target.set(tx, ty, tz);
+        lookAtCalls.push({ px, py, pz, tx, ty, tz, animate });
+        // Simulate camera-controls firing rest after setLookAt
+        listeners.get("rest")?.();
+      },
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      removeEventListener(type) { listeners.delete(type); },
+    };
+
+    const nav = createCameraNavigationController({
+      world: { camera: { three: camera, controls } },
+    });
+
+    assert.equal(nav.canUndoCamera(), false);
+
+    // Micro-jitter (< 0.35m) should NOT push history
+    camera.position.set(0.05, 5, 10);
+    listeners.get("rest")?.();
+    assert.equal(nav.canUndoCamera(), false);
+
+    // Meaningful move to a random point
+    camera.position.set(40, 15, -30);
+    target.set(10, 2, -5);
+    listeners.get("rest")?.();
+    assert.equal(nav.canUndoCamera(), true);
+
+    // Undo returns to (0, 5, 10) and enables redo
+    assert.equal(nav.undoCamera(), true);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(lookAtCalls.at(-1).px, 0);
+    assert.equal(nav.canUndoCamera(), false);
+    assert.equal(nav.canRedoCamera(), true);
+
+    // Redo returns to (40, 15, -30)
+    assert.equal(nav.redoCamera(), true);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(lookAtCalls.at(-1).px, 40);
+    assert.equal(nav.canUndoCamera(), true);
+
+    nav.dispose();
+  });
 });

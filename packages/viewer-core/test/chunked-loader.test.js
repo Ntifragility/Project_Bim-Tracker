@@ -416,4 +416,92 @@ describe("SVF2-Lite Chunked .frag Bundle Loader", () => {
     assert.equal(overlay.isVisible(), false);
     assert.equal(sceneChildren.length, 0);
   });
+
+  it("keeps overlapping loaded chunks sticky (zero-distance hysteresis) and defaults to 6 active detail chunks", () => {
+    const manifest = {
+      format: "fragbundle",
+      splitMode: "spatial",
+      chunks: [
+        { id: "principal", name: "Principal Structure", bbox: { min: [0, 0, 0], max: [100, 30, 100] } },
+        { id: "zone-a", name: "Zone A", bbox: { min: [0, 0, 0], max: [40, 20, 40] } },
+        { id: "zone-b", name: "Zone B", bbox: { min: [0, 0, 0], max: [40, 20, 40] } },
+        { id: "zone-c", name: "Zone C", bbox: { min: [0, 0, 0], max: [40, 20, 40] } },
+      ],
+    };
+
+    // Camera is inside all 3 overlapping zones (effectiveDist === 0 for all).
+    // Zone B is already loaded -> sticky meter bonus keeps Zone B selected over Zone A.
+    const res = selectChunksForCamera(
+      manifest.chunks,
+      { x: 20, y: 10, z: 20 },
+      { x: 25, y: 10, z: 25 },
+      {
+        manifest,
+        maxActiveDetailChunks: 1,
+        currentlyLoadedIds: new Set(["zone-b"]),
+      },
+    );
+    assert.equal(res.desiredIds.has("zone-b"), true);
+    assert.equal(res.desiredIds.size, 1);
+
+    const mgr = createChunkedModelManager({ engine: {} });
+    assert.equal(mgr.getState().maxActiveDetailChunks, 6);
+    assert.equal(mgr.setAutoStreamFrozen(true), true);
+    assert.equal(mgr.getState().autoStreamFrozen, true);
+  });
+
+  it("loadChunksInRadius loads & pins all chunks within radius and clearPinnedDetailChunks unloads them", async () => {
+    const manifest = {
+      version: 1,
+      format: "fragbundle",
+      sourceName: "Plant.nwd",
+      splitMode: "spatial",
+      chunks: [
+        { id: "principal", name: "Principal Structure", file: "00_P.frag", elements: 100, compressedBytes: 1000, bbox: { min: [0, 0, 0], max: [200, 30, 200] } },
+        { id: "z1", name: "Zone 1", file: "01_Z1.frag", elements: 50, compressedBytes: 500, bbox: { min: [0, 0, 0], max: [20, 20, 20] } },
+        { id: "z2", name: "Zone 2", file: "02_Z2.frag", elements: 50, compressedBytes: 500, bbox: { min: [20, 0, 0], max: [40, 20, 20] } },
+        { id: "z3", name: "Zone 3", file: "03_Z3.frag", elements: 50, compressedBytes: 500, bbox: { min: [150, 0, 150], max: [180, 20, 180] } },
+      ],
+    };
+
+    const transport = createLocalFolderTransport([
+      makeFakeFile("manifest.json", JSON.stringify(manifest)),
+      makeFakeFile("00_P.frag", new Uint8Array([1])),
+      makeFakeFile("01_Z1.frag", new Uint8Array([2])),
+      makeFakeFile("02_Z2.frag", new Uint8Array([3])),
+      makeFakeFile("03_Z3.frag", new Uint8Array([4])),
+    ]);
+
+    const fakeEngine = {
+      world: {
+        scene: { three: { children: [], add() {}, remove() {} } },
+        camera: {
+          three: { position: { x: 15, y: 10, z: 30 } },
+          controls: { getTarget(out) { out.set(18, 5, 10); } },
+        },
+      },
+      fragments: { core: { async disposeModel() {} } },
+      focusOnBox() {},
+      async loadFrag(_bytes, modelId) { return { object: { name: modelId } }; },
+    };
+
+    const mgr = createChunkedModelManager({ engine: fakeEngine });
+    await mgr.openBundle(transport);
+    await mgr.loadChunk("principal", { source: "manual" });
+
+    const res = await mgr.loadChunksInRadius(25);
+    assert.equal(res.matched, 2);
+    assert.equal(res.loaded, 2);
+
+    let st = mgr.getState();
+    assert.equal(st.chunks.find((c) => c.id === "z1").pinned, true);
+    assert.equal(st.chunks.find((c) => c.id === "z2").pinned, true);
+    assert.equal(st.chunks.find((c) => c.id === "z3").loaded, false);
+
+    const unloaded = await mgr.clearPinnedDetailChunks();
+    assert.equal(unloaded, 2);
+    st = mgr.getState();
+    assert.equal(st.chunks.find((c) => c.id === "principal").loaded, true);
+    assert.equal(st.chunks.find((c) => c.id === "z1").loaded, false);
+  });
 });

@@ -14,6 +14,7 @@ import {
   extractConduitTracesFromStep,
   exportTracesToExcelBytes,
 } from '@conduit-core';
+import { createCommandHistory } from 'viewer-core';
 
 export function createProjectIo({ state, els, engine, api }) {
   const backend = state.backend;
@@ -110,6 +111,36 @@ export function createProjectIo({ state, els, engine, api }) {
   }
 
   function wireProjectControls(drawingTool) {
+    const commandHistory = createCommandHistory({
+      cameraNav: engine?.cameraNav || null,
+    });
+    commandHistory.registerProvider({
+      id: 'conduit-drawing-points',
+      priority: 110,
+      canUndo: () => drawingTool.activePoints.length > 0,
+      undo: () => {
+        drawingTool.undoLastPoint();
+        api.updateUndoRedoButtons(drawingTool);
+        api.refreshRibbon?.();
+        return true;
+      },
+    });
+    commandHistory.registerProvider({
+      id: 'conduit-command-stack',
+      priority: 100,
+      canUndo: () => Boolean(state.commandStack?.canUndo?.()),
+      undo: () => {
+        state.commandStack.undo();
+        return true;
+      },
+      canRedo: () => Boolean(state.commandStack?.canRedo?.()),
+      redo: () => {
+        state.commandStack.redo();
+        return true;
+      },
+    });
+    api.commandHistory = commandHistory;
+
     // Keyboard Shortcuts
     window.addEventListener('keydown', (e) => {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) {
@@ -185,18 +216,9 @@ export function createProjectIo({ state, els, engine, api }) {
         if (outcome === 'cancel-run') {
           engine.highlighter?.clear('select')?.catch(() => {});
         }
-      } else if (e.ctrlKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          if (state.commandStack.canRedo()) state.commandStack.redo();
-        } else if (drawingTool.activePoints.length > 0) {
-          drawingTool.undoLastPoint();
-          api.updateUndoRedoButtons(drawingTool);
-          api.refreshRibbon?.();
-        }
-      } else if (e.ctrlKey && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        if (state.commandStack.canRedo()) state.commandStack.redo();
+      } else {
+        commandHistory.setCameraNav(engine?.cameraNav || null);
+        commandHistory.handleKeyDown(e);
       }
     });
 

@@ -222,6 +222,31 @@ export function createConduitRibbonDef(ctx) {
                   },
                 },
               ],
+              [
+                {
+                  id: 'conduit.save-viewpoint',
+                  label: 'Save View',
+                  icon: 'views',
+                  size: 'small',
+                  keytip: 'MVS',
+                  tooltip: 'Save current camera viewpoint (1-click)',
+                  run(c) {
+                    const engine = c.engine || c.api?.engine;
+                    engine?.viewpoints?.captureCurrentViewpoint?.();
+                  },
+                },
+                {
+                  id: 'conduit.viewpoints',
+                  label: 'Saved Viewpoints',
+                  icon: 'views',
+                  size: 'small',
+                  keytip: 'MVP',
+                  tooltip: 'Open Saved Viewpoints panel (Ctrl+Shift+V)',
+                  run(c) {
+                    c.api?.toggleViewpointsPanel?.();
+                  },
+                },
+              ],
             ],
           },
           {
@@ -984,31 +1009,9 @@ export function createConduitRibbonDef(ctx) {
           },
           {
             id: 'grid',
-            label: 'Grid',
+            label: 'Riser',
             items: [
               [
-                {
-                  id: 'btn-toggle-workplane',
-                  label: 'Grid Plane',
-                  icon: 'workplane',
-                  size: 'small',
-                  keytip: 'CRW',
-                  tooltip: 'Toggle Work Plane Grid visibility at current elevation',
-                  run(c) {
-                    const tool = getTool();
-                    if (!tool) return;
-                    tool.workPlaneVisible = !tool.workPlaneVisible;
-                    const btn = c.els?.btnToggleWorkplane || getDoc()?.getElementById('btn-toggle-workplane');
-                    if (btn) btn.classList.toggle('active', tool.workPlaneVisible);
-                    const statusText = c.els?.statusText || getDoc()?.getElementById('status-text');
-                    if (statusText) {
-                      statusText.textContent = tool.workPlaneVisible
-                        ? 'Grid workplane helper visible'
-                        : 'Grid workplane hidden';
-                    }
-                    c.ribbonApi?.refresh();
-                  },
-                },
                 {
                   id: 'btn-toggle-autoriser',
                   label: 'Auto-Riser',

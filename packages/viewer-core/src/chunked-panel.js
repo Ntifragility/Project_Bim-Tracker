@@ -515,20 +515,76 @@ export function showDesktopCompilerModal({
 
   const card = document.createElement("div");
   card.style.cssText =
-    "width:min(420px,92vw);background:#0f172a;border:1px solid #334155;" +
+    "width:min(640px,94vw);max-height:90vh;overflow-y:auto;background:#0f172a;border:1px solid #334155;" +
     "border-radius:8px;padding:16px 18px;box-shadow:0 16px 40px rgba(0,0,0,0.5);";
+
+  const flowSvg =
+    `<svg viewBox="0 0 600 250" width="100%" role="img" aria-label="IFC, .frag, and .fragbundle workflow diagram" style="display:block;height:auto;background:#020617;border:1px solid #1e293b;border-radius:6px;">` +
+      `<defs>` +
+        `<marker id="svf2-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">` +
+          `<path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>` +
+        `</marker>` +
+      `</defs>` +
+      // Source IFC node
+      `<rect x="195" y="10" width="210" height="32" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.2"/>` +
+      `<text x="300" y="24" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="600">Original .ifc File</text>` +
+      `<text x="300" y="36" text-anchor="middle" fill="#94a3b8" font-size="9">Revit / AVEVA / Navisworks</text>` +
+      // Split branches
+      `<path d="M 245 42 L 245 56 L 145 56 L 145 72" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#svf2-arrow)"/>` +
+      `<path d="M 355 42 L 355 56 L 455 56 L 455 72" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#svf2-arrow)"/>` +
+      `<text x="145" y="52" text-anchor="middle" fill="#38bdf8" font-size="9" font-weight="600">&lt; 200 MB (Editable / Daily)</text>` +
+      `<text x="455" y="52" text-anchor="middle" fill="#f59e0b" font-size="9" font-weight="600">&ge; 200 MB (Large / Reference)</text>` +
+      // Left branch: Open Native IFC
+      `<rect x="25" y="74" width="240" height="34" rx="5" fill="#1e293b" stroke="#475569"/>` +
+      `<text x="145" y="89" text-anchor="middle" fill="#f1f5f9" font-size="10.5" font-weight="600">Open Native IFC (in browser)</text>` +
+      `<text x="145" y="101" text-anchor="middle" fill="#94a3b8" font-size="9">Parses 3D + keeps raw .ifc STEP bytes</text>` +
+      `<path d="M 145 108 L 145 124" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#svf2-arrow)"/>` +
+      // Left sub-split: Export IFC & Save .frag
+      `<path d="M 145 118 L 80 118 L 80 132" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#svf2-arrow)"/>` +
+      `<path d="M 145 118 L 210 118 L 210 132" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#svf2-arrow)"/>` +
+      `<rect x="16" y="134" width="128" height="38" rx="5" fill="#0f291e" stroke="#10b981"/>` +
+      `<text x="80" y="150" text-anchor="middle" fill="#6ee7b7" font-size="10" font-weight="600">Tag / Trace / Edit</text>` +
+      `<text x="80" y="163" text-anchor="middle" fill="#a7f3d0" font-size="8.5">Export patched .ifc</text>` +
+      `<rect x="154" y="134" width="120" height="38" rx="5" fill="#1e293b" stroke="#38bdf8"/>` +
+      `<text x="214" y="150" text-anchor="middle" fill="#7dd3fc" font-size="10" font-weight="600">Save Cache (.frag)</text>` +
+      `<text x="214" y="163" text-anchor="middle" fill="#94a3b8" font-size="8.5">Single binary cache</text>` +
+      `<path d="M 214 172 L 214 192" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#svf2-arrow)"/>` +
+      `<rect x="144" y="194" width="140" height="38" rx="5" fill="#1e293b" stroke="#475569"/>` +
+      `<text x="214" y="210" text-anchor="middle" fill="#f1f5f9" font-size="10" font-weight="600">Open Cache (.frag)</text>` +
+      `<text x="214" y="223" text-anchor="middle" fill="#94a3b8" font-size="8.5">Instant reload (~1-2 s)</text>` +
+      // Right branch: ifc2frag.exe -> .fragbundle -> Open Chunked Bundle
+      `<rect x="335" y="74" width="240" height="34" rx="5" fill="#271c0c" stroke="#f59e0b"/>` +
+      `<text x="455" y="89" text-anchor="middle" fill="#fde68a" font-size="10.5" font-weight="600">Run ifc2frag.exe locally</text>` +
+      `<text x="455" y="101" text-anchor="middle" fill="#fcd34d" font-size="9">Desktop 64-bit compiler (no browser RAM limit)</text>` +
+      `<path d="M 455 108 L 455 132" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#svf2-arrow)"/>` +
+      `<rect x="335" y="134" width="240" height="38" rx="5" fill="#1e293b" stroke="#475569"/>` +
+      `<text x="455" y="150" text-anchor="middle" fill="#f1f5f9" font-size="10.5" font-weight="600">.fragbundle Folder</text>` +
+      `<text x="455" y="163" text-anchor="middle" fill="#94a3b8" font-size="9">manifest.json + spatial .frag chunks</text>` +
+      `<path d="M 455 172 L 455 192" fill="none" stroke="#64748b" stroke-width="1.2" marker-end="url(#svf2-arrow)"/>` +
+      `<rect x="335" y="194" width="240" height="38" rx="5" fill="#0c2233" stroke="#0284c7"/>` +
+      `<text x="455" y="210" text-anchor="middle" fill="#7dd3fc" font-size="10.5" font-weight="600">Open Chunked Bundle / Open URL</text>` +
+      `<text x="455" y="223" text-anchor="middle" fill="#bae6fd" font-size="9">Streams visible chunks at 60 FPS</text>` +
+    `</svg>`;
 
   card.innerHTML =
     `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">` +
-      `<div style="font-size:14px;font-weight:600;color:#f8fafc;">IFC Desktop Compiler</div>` +
+      `<div style="font-size:14px;font-weight:600;color:#f8fafc;">IFC Desktop Compiler &amp; Format Workflow</div>` +
       `<button type="button" data-action="close" aria-label="Close" style="background:transparent;border:none;color:#94a3b8;font-size:15px;cursor:pointer;padding:2px 4px;">✕</button>` +
     `</div>` +
-    `<p style="margin:0 0 12px;font-size:12px;color:#94a3b8;">Convert IFC files over 200 MB into <code>.fragbundle</code> folders before loading.</p>` +
-    `<div style="background:#1e293b;border:1px solid #334155;border-radius:6px;padding:10px 12px;margin-bottom:14px;font-size:12px;color:#cbd5e1;display:flex;flex-direction:column;gap:6px;">` +
-      `<div><strong style="color:#f1f5f9;">&lt; 200 MB:</strong> Load directly with <em>Open Native IFC</em>.</div>` +
-      `<div><strong style="color:#f1f5f9;">&ge; 200 MB:</strong> Run <code>ifc2frag.exe</code> on your <code>.ifc</code> file.</div>` +
-      `<div><strong style="color:#f1f5f9;">Open:</strong> Select the output <code>.fragbundle</code> folder via <em>Open Chunked Bundle</em>.</div>` +
-    `</div>` +
+    `<p style="margin:0 0 10px;font-size:12px;color:#94a3b8;">Choose the right format for your model size. Use <code>ifc2frag.exe</code> to compile IFC files over 200 MB into <code>.fragbundle</code> folders before loading.</p>` +
+    `<div style="margin-bottom:12px;">${flowSvg}</div>` +
+    `<table style="width:100%;border-collapse:collapse;margin-bottom:14px;font-size:11.5px;color:#cbd5e1;background:#1e293b;border:1px solid #334155;border-radius:6px;overflow:hidden;">` +
+      `<thead><tr style="background:#0f172a;color:#94a3b8;text-align:left;">` +
+        `<th style="padding:6px 8px;border-bottom:1px solid #334155;">Format</th>` +
+        `<th style="padding:6px 8px;border-bottom:1px solid #334155;">Best For</th>` +
+        `<th style="padding:6px 8px;border-bottom:1px solid #334155;">Export .ifc?</th>` +
+      `</tr></thead>` +
+      `<tbody>` +
+        `<tr><td style="padding:5px 8px;border-bottom:1px solid #334155;"><code>.ifc</code></td><td style="padding:5px 8px;border-bottom:1px solid #334155;">Tagging trays, tracing conduit, editing properties</td><td style="padding:5px 8px;border-bottom:1px solid #334155;color:#6ee7b7;font-weight:600;">Yes</td></tr>` +
+        `<tr><td style="padding:5px 8px;border-bottom:1px solid #334155;"><code>.frag</code></td><td style="padding:5px 8px;border-bottom:1px solid #334155;">Fast 1-2 s reload of medium models (cache only)</td><td style="padding:5px 8px;border-bottom:1px solid #334155;color:#94a3b8;">No</td></tr>` +
+        `<tr><td style="padding:5px 8px;"><code>.fragbundle</code></td><td style="padding:5px 8px;">Huge 200 MB-1 GB+ reference models at 60 FPS</td><td style="padding:5px 8px;color:#94a3b8;">No</td></tr>` +
+      `</tbody>` +
+    `</table>` +
     `<div style="display:flex;gap:8px;justify-content:flex-end;">` +
       `<a href="${resolvedUrl}" ${isDirectDownload ? 'download="ifc2frag.exe"' : 'target="_blank" rel="noopener noreferrer"'} style="text-decoration:none;background:#0284c7;color:#f8fafc;font-weight:600;padding:6px 12px;border-radius:5px;font-size:12px;">Download ifc2frag.exe</a>` +
       (typeof onOpenBundle === "function"

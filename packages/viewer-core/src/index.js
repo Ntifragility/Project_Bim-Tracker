@@ -42,8 +42,12 @@ export {
   chunkBboxToBox3,
   isPrincipalChunk,
   selectChunksForCamera,
+  selectChunksInRadius,
   createChunkedModelManager,
 } from "./chunked-loader.js";
 export { mountChunkedBundlePanel, showDesktopCompilerModal } from "./chunked-panel.js";
 export { computeZoneFloorRects, createZoneGridOverlay } from "./zone-grid-overlay.js";
 export { mountPerfHud, computePerfHudTopOffset } from "./perf-hud.js";
+export { createViewpointsController, normalizeViewpointRecord } from "./viewpoints-controller.js";
+export { mountViewpointsPanel } from "./viewpoints-panel.js";
+export { createCommandHistory, isTypingTarget } from "./command-history.js";
