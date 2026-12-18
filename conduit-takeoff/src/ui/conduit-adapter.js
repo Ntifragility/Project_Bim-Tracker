@@ -1009,31 +1009,9 @@ export function createConduitRibbonDef(ctx) {
           },
           {
             id: 'grid',
-            label: 'Grid',
+            label: 'Riser',
             items: [
               [
-                {
-                  id: 'btn-toggle-workplane',
-                  label: 'Grid Plane',
-                  icon: 'workplane',
-                  size: 'small',
-                  keytip: 'CRW',
-                  tooltip: 'Toggle Work Plane Grid visibility at current elevation',
-                  run(c) {
-                    const tool = getTool();
-                    if (!tool) return;
-                    tool.workPlaneVisible = !tool.workPlaneVisible;
-                    const btn = c.els?.btnToggleWorkplane || getDoc()?.getElementById('btn-toggle-workplane');
-                    if (btn) btn.classList.toggle('active', tool.workPlaneVisible);
-                    const statusText = c.els?.statusText || getDoc()?.getElementById('status-text');
-                    if (statusText) {
-                      statusText.textContent = tool.workPlaneVisible
-                        ? 'Grid workplane helper visible'
-                        : 'Grid workplane hidden';
-                    }
-                    c.ribbonApi?.refresh();
-                  },
-                },
                 {
                   id: 'btn-toggle-autoriser',
                   label: 'Auto-Riser',
