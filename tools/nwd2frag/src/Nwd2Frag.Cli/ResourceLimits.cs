@@ -4,8 +4,13 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Nwd2Frag.Cli;
 
-internal sealed record ResourceLimits(int MaxRamGiB = 6, int ReserveGiB = 15, long? MaxOutputBytes = null)
+internal sealed record ResourceLimits(int MaxRamGiB = 6, int? ReserveGiB = null, long? MaxOutputBytes = null)
 {
+    // Preserve the historical GiB units of explicit CLI overrides.
+    internal const ulong GB = 1_000_000_000;
+    internal ulong ReserveBytes => ReserveGiB is int value ? (ulong)value * GiB : 10 * GB;
+    internal string ReserveLabel => ReserveGiB is int value ? $"{value} GiB" : "10 GB";
+
     internal const long GiB = 1L << 30;
 
     public void Check(string outputDirectory)
@@ -23,6 +28,13 @@ internal sealed record ResourceLimits(int MaxRamGiB = 6, int ReserveGiB = 15, lo
         return memory;
     }
 
+    internal static long Headroom(long cap, long used)
+    {
+        var memory = ReadMemory();
+        return Math.Max(0, Math.Min(cap - used, Math.Min(
+            (long)memory.AvailablePhysical - 2 * GiB, (long)memory.AvailableCommit - 3 * GiB)));
+    }
+
     internal static void CheckMemory(ulong physical, ulong commit)
     {
         if (physical < 2 * GiB || commit < 3 * GiB)
@@ -34,9 +46,9 @@ internal sealed record ResourceLimits(int MaxRamGiB = 6, int ReserveGiB = 15, lo
     private void CheckDisk(string directory)
     {
         if (!GetDiskFreeSpaceEx(directory, out ulong free, out _, out _)) throw new Win32Exception();
-        if (free < (ulong)ReserveGiB * GiB)
-            throw new IOException($"Only {free / (double)GiB:F2} GiB free on the volume containing {directory}. " +
-                $"Free up space before converting. The safety reserve is {ReserveGiB} GiB.");
+        if (free < ReserveBytes)
+            throw new IOException($"Only {free / (double)GB:F2} GB free on the volume containing {directory}. " +
+                $"Free up space before converting. The safety reserve is {ReserveLabel}.");
     }
 
     // The worker waits for its input until the OS has attached and verified the limit.

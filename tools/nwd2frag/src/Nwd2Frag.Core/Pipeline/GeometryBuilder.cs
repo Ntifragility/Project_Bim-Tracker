@@ -11,6 +11,40 @@ public static class GeometryBuilder
     private readonly record struct PointKey(long Qx, long Qy, long Qz);
     private readonly record struct ShellCacheKey(int GeometryIndex, long Qsx, long Qsy, long Qsz, bool Mirrored);
 
+    // The old partition-wide shell cache reused the first scale for each
+    // quantized key. Retain just those scales across new selection batches,
+    // never the geometry arrays or any state from another conversion.
+    internal sealed class ImportedScales
+    {
+        private NwcNode? _partition;
+        private readonly Dictionary<ShellCacheKey, (double X, double Y, double Z)> _scales = new();
+
+        internal DecomposedTransform Resolve(NwcMesh mesh, DecomposedTransform transform)
+        {
+            if (mesh.Node?.Element is not { Class: "LcOaPartition" } partition ||
+                mesh.GeometryIndex < 0 || transform.HasShear)
+                return transform;
+            if (_partition != partition)
+            {
+                _partition = partition;
+                _scales.Clear();
+            }
+
+            var key = CacheKey(mesh, transform);
+            if (!_scales.TryGetValue(key, out var scale))
+            {
+                _scales.Add(key, (transform.ScaleX, transform.ScaleY, transform.ScaleZ));
+                return transform;
+            }
+            return transform with { ScaleX = scale.X, ScaleY = scale.Y, ScaleZ = scale.Z };
+        }
+    }
+
+    private static ShellCacheKey CacheKey(NwcMesh mesh, DecomposedTransform transform) =>
+        new(mesh.GeometryIndex, (long)Math.Round(transform.ScaleX * 1e4),
+            (long)Math.Round(transform.ScaleY * 1e4), (long)Math.Round(transform.ScaleZ * 1e4),
+            transform.IsMirrored);
+
     private sealed class WelderScratch
     {
         public readonly Dictionary<PointKey, uint> PointMap = new(65536);
@@ -31,7 +65,7 @@ public static class GeometryBuilder
         return BuildBatch(doc, options, ref origin, 1);
     }
 
-    internal static NormalizedScene BuildBatch(NwcDocument doc, CompileOptions options, ref Vec3d? origin, uint firstId)
+    internal static NormalizedScene BuildBatch(NwcDocument doc, CompileOptions options, ref Vec3d? origin, uint firstId, ImportedScales? importedScales = null)
     {
         var scene = new NormalizedScene
         {
@@ -87,6 +121,7 @@ public static class GeometryBuilder
                 continue;
             }
 
+            if (mesh.Node is { } leaf) ownerNode = ResolveOwner(leaf);
             object key = (object?)ownerNode ?? mesh;
             if (!elemGroupMap.TryGetValue(key, out int gIdx))
             {
@@ -166,6 +201,8 @@ public static class GeometryBuilder
             {
                 var mesh = doc.Meshes[mIdx];
                 var decomp = CoordinateNormalizer.Decompose(mesh.Transform, scaleToMeters, options.ConvertZUpToYUp);
+                if (importedScales is not null)
+                    decomp = importedScales.Resolve(mesh, decomp);
                 uint shellIdx;
 
                 if (decomp.HasShear)
@@ -181,7 +218,7 @@ public static class GeometryBuilder
                     continue;
                 }
 
-                var matData = ResolveMaterial(mesh, ownerNode);
+                var matData = ResolveMaterial(mesh, mesh.Node?.Element ?? ownerNode);
                 if (!materialCache.TryGetValue(matData, out uint matIdx))
                 {
                     matIdx = (uint)scene.Materials.Count;
@@ -368,12 +405,7 @@ public static class GeometryBuilder
     {
         if (mesh.GeometryIndex >= 0)
         {
-            var cacheKey = new ShellCacheKey(
-                mesh.GeometryIndex,
-                (long)Math.Round(decomp.ScaleX * 1e4),
-                (long)Math.Round(decomp.ScaleY * 1e4),
-                (long)Math.Round(decomp.ScaleZ * 1e4),
-                decomp.IsMirrored);
+            var cacheKey = CacheKey(mesh, decomp);
 
             if (cache.TryGetValue(cacheKey, out shellIdx))
             {
@@ -873,6 +905,20 @@ public static class GeometryBuilder
         if (!string.IsNullOrWhiteSpace(node?.Name)) return node.Name;
         if (!string.IsNullOrWhiteSpace(firstMesh.Name)) return firstMesh.Name;
         return $"Element_{localId}";
+    }
+
+    // A partition may be the only native element for an entire IFC import.
+    // Group by occurrence (node reference), never by display name or shared type.
+    internal static NwcNode ResolveOwner(NwcNode leaf)
+    {
+        var owner = leaf.Element ?? leaf;
+        if (owner.Class != "LcOaPartition") return owner;
+        for (var node = leaf; node is not null && node != owner; node = node.Parent)
+        {
+            if (node.Class == "LcOaPartition") break;
+            if (node.SourceIfcGlobalId is not null) return node;
+        }
+        return owner;
     }
 
     private static string ResolveCategory(NwcNode? node)

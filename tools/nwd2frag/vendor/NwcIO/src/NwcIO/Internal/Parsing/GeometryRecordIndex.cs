@@ -81,12 +81,48 @@ internal sealed class GeometryRecordIndex(IReadOnlyList<LcRawStream> chunks, Can
         return copy;
     }
 
-    private byte[] Chunk(int index)
+    // The active chunk is required even in single-chunk mode. Only retain
+    // additional chunks within the caller's budget, scoped to this one index.
+    private readonly LinkedList<(int Index, byte[] Data)> _recent = new();
+    private readonly Dictionary<int, LinkedListNode<(int Index, byte[] Data)>> _nodes = new();
+    private long _retained;
+    private long _budget;
+    internal long Hits { get; private set; }
+    internal long Loads { get; private set; }
+
+    internal void SetBudget(long bytes)
+    {
+        _budget = Math.Max(0, bytes);
+        while (_retained > _budget || _nodes.Count > 256)
+        {
+            var oldest = _recent.Last!.Value;
+            _nodes.Remove(oldest.Index);
+            _recent.RemoveLast();
+            _retained -= oldest.Data.Length;
+        }
+    }
+
+    internal byte[] Chunk(int index)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (index == _cachedChunk) return _cache;
         if ((uint)index >= (uint)chunks.Count) throw new InvalidDataException("Missing geometry chunk.");
-        _cache = chunks[index].Data;
+        byte[]? next = null;
+        if (_nodes.Remove(index, out var found))
+        {
+            _recent.Remove(found);
+            next = found.Value.Data;
+            _retained -= next.Length;
+            Hits++;
+        }
+        if (_cachedChunk >= 0 && _budget > 0 && _cache.Length <= _budget)
+        {
+            _nodes.Add(_cachedChunk, _recent.AddFirst((_cachedChunk, _cache)));
+            _retained += _cache.Length;
+            SetBudget(_budget);
+        }
+        if (next is null) Loads++;
+        _cache = next ?? chunks[index].Data;
         _cachedChunk = index;
         return _cache;
     }

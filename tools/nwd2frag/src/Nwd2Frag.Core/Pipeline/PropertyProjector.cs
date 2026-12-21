@@ -72,6 +72,11 @@ public static class PropertyProjector
             if (includeProperties && node is not null)
             {
                 var tabs = CollectTabs(node);
+                if (node.Element is { Class: "LcOaPartition" } partition && partition != node)
+                {
+                    foreach (var (name, records) in CollectTabs(partition))
+                        tabs.Add(($"Partition / {name}", records));
+                }
                 foreach (var (tabName, records) in tabs)
                 {
                     var propIds = new List<uint>();

@@ -214,8 +214,21 @@ internal static class ModelGraphReader
             if (sink is not null) await ReadTree().ConfigureAwait(false);
             var leaves = compact ? null : preorder;
             CheckLinks(fragments, records, leaves, compact, recordIndex);
-            int[]? order = sink is null ? null : GroupByOwner(fragments, leaves);
+            var ownersByLeaf = leaves;
+            if (sink is not null && leaves is not null && options.StreamingOwner is { } selectOwner)
+            {
+                var keys = new NwcNode[leaves.Count];
+                foreach (var fragment in fragments)
+                    keys[fragment.Seq] ??= selectOwner(leaves[fragment.Seq]);
+                ownersByLeaf = keys;
+            }
+            int[]? order = sink is null ? null : GroupByOwner(fragments, ownersByLeaf, options.StreamingOwner is not null);
             var batchRecords = new Dictionary<int, GeometryRecord>();
+            if (recordIndex is not null)
+            {
+                recordIndex.SetBudget(options.StreamingCacheBudget?.Invoke() ?? 0);
+                options.StreamingProgress?.Invoke(0, fragments.Length, 0, 0);
+            }
             int owners = 0;
             long triangles = 0;
             object? elementKey = null;
@@ -228,11 +241,13 @@ internal static class ModelGraphReader
                 GeometryRecord record;
                 if (sink is not null && recordIndex is not null)
                 {
-                    if (i == 0 || !SameOwner(fragments, leaves, order![i - 1], k))
+                    if (i == 0 || !SameOwner(fragments, ownersByLeaf, order![i - 1], k, options.StreamingOwner is not null))
                     {
                         if (owners >= sink.TargetOwners || triangles >= 200000 || meshes.Count >= 8192)
                         {
                             sink.Emit(meshes);
+                            options.StreamingProgress?.Invoke(i, fragments.Length, recordIndex.Hits, recordIndex.Loads);
+                            recordIndex.SetBudget(options.StreamingCacheBudget?.Invoke() ?? 0);
                             batchRecords.Clear();
                             owners = 0;
                             triangles = 0;
@@ -308,9 +323,11 @@ internal static class ModelGraphReader
                     }
                 }
             }
+            sink?.Emit(meshes);
+            if (recordIndex is not null)
+                options.StreamingProgress?.Invoke(fragments.Length, fragments.Length, recordIndex.Hits, recordIndex.Loads);
         }
 
-        sink?.Emit(meshes);
         return new ModelGraph(preorder?[0], meshes, transforms, guids, materials);
     }
 
@@ -578,16 +595,16 @@ internal static class ModelGraphReader
     private static long EndOf(LcRawStream stream) => stream.FileOffset + stream.CompressedLength;
 
     // Preserve first-use order, including non-adjacent leaves of the same owner.
-    private static NwcNode Owner(Fragment fragment, IReadOnlyList<NwcNode> leaves)
+    private static NwcNode Owner(Fragment fragment, IReadOnlyList<NwcNode> leaves, bool resolved)
     {
         var leaf = leaves[fragment.Seq];
-        return leaf.Element ?? leaf;
+        return resolved ? leaf : leaf.Element ?? leaf;
     }
 
-    private static bool SameOwner(Fragment[] fragments, IReadOnlyList<NwcNode>? leaves, int previous, int current) =>
-        leaves is not null && ReferenceEquals(Owner(fragments[previous], leaves), Owner(fragments[current], leaves));
+    private static bool SameOwner(Fragment[] fragments, IReadOnlyList<NwcNode>? leaves, int previous, int current, bool resolved) =>
+        leaves is not null && ReferenceEquals(Owner(fragments[previous], leaves, resolved), Owner(fragments[current], leaves, resolved));
 
-    private static int[] GroupByOwner(Fragment[] fragments, IReadOnlyList<NwcNode>? leaves)
+    private static int[] GroupByOwner(Fragment[] fragments, IReadOnlyList<NwcNode>? leaves, bool resolved)
     {
         var order = new int[fragments.Length];
         if (leaves is null)
@@ -599,14 +616,14 @@ internal static class ModelGraphReader
         var next = new int[fragments.Length];
         for (int i = fragments.Length - 1; i >= 0; i--)
         {
-            var owner = Owner(fragments[i], leaves);
+            var owner = Owner(fragments[i], leaves, resolved);
             next[i] = first.GetValueOrDefault(owner, -1);
             first[owner] = i;
         }
         int written = 0;
         for (int i = 0; i < fragments.Length; i++)
         {
-            if (first[Owner(fragments[i], leaves)] != i) continue;
+            if (first[Owner(fragments[i], leaves, resolved)] != i) continue;
             for (int j = i; j >= 0; j = next[j]) order[written++] = j;
         }
         if (written != order.Length) throw new InvalidDataException("Incomplete fragment grouping.");

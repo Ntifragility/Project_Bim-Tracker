@@ -18,7 +18,7 @@ internal static class GuardedCompiler
     {
         public int? BasisPoints => info.BasisPoints;
     }
-    private sealed record Request(CompileOptions Options, string Staging, bool GeometryOnly);
+    private sealed record Request(CompileOptions Options, string Staging, bool GeometryOnly, long WorkerCap);
 
     private sealed record Update(int Stage, int Total, string Message, CompileResult? Result = null);
 
@@ -51,7 +51,7 @@ internal static class GuardedCompiler
         options.CancellationToken.ThrowIfCancellationRequested();
         using var output = new StagedOutput(options, limits);
         using var job = limits.CreateJob(out long cap);
-        options.OnProgress?.Invoke(0, 5, $"Worker memory cap {cap / (double)ResourceLimits.GiB:F2} GiB, disk reserve {limits.ReserveGiB} GiB.");
+        options.OnProgress?.Invoke(0, 5, $"Worker memory cap {cap / (double)ResourceLimits.GiB:F2} GiB, disk reserve {limits.ReserveLabel}.");
         string executable = typeof(Program).Assembly == System.Reflection.Assembly.GetEntryAssembly()
             ? Environment.ProcessPath!
             : Path.Combine(AppContext.BaseDirectory, "nwd2frag.exe");
@@ -72,7 +72,7 @@ internal static class GuardedCompiler
             ResourceLimits.Attach(job, worker.SafeHandle);
             var stderr = worker.StandardError.ReadToEndAsync();
             var reader = ReadUpdates(worker.StandardOutput, options);
-            worker.StandardInput.WriteLine(JsonSerializer.Serialize(new Request(options, output.DirectoryPath, geometryOnly), Json));
+            worker.StandardInput.WriteLine(JsonSerializer.Serialize(new Request(options, output.DirectoryPath, geometryOnly, cap), Json));
             worker.StandardInput.Close();
             while (!worker.WaitForExit(200))
             {
@@ -164,6 +164,12 @@ internal static class GuardedCompiler
         {
             var request = JsonSerializer.Deserialize<Request>(Console.ReadLine()!, Json)!;
             var options = request.Options;
+            using var process = Process.GetCurrentProcess();
+            options.AvailableHeadroom = () =>
+            {
+                process.Refresh();
+                return ResourceLimits.Headroom(request.WorkerCap, process.PrivateMemorySize64);
+            };
             options.GeometryOnly = request.GeometryOnly;
             options.IncludeProperties = !request.GeometryOnly;
             if (options.SplitMode == SplitMode.None)

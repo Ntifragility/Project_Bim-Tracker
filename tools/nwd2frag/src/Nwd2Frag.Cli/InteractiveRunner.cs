@@ -38,9 +38,9 @@ internal static class InteractiveRunner
         }
 
         var streaming = MessageBox.Show(
-            "Use experimental geometry streaming? This writes a separate .streaming.fragbundle " +
-            "in element batches and requires temporary disk space. Choose No for classic mode.",
-            "nwd2frag - Streaming branch", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
+            "Use adaptive streaming with memory-aware caching? This writes a separate .streaming.fragbundle " +
+            "with fast lossless compression. Allow space for temporary files and output above the disk reserve. Choose No for classic mode.",
+            "nwd2frag - Adaptive compiler", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
             MessageBoxDefaultButton.Button2);
         if (streaming == DialogResult.Cancel) return 0;
 
@@ -68,7 +68,7 @@ internal static class InteractiveRunner
             ? SplitMode.AutoBundle
             : SplitMode.ByPartition;
 
-        int zlibLevel = hasLargeFile ? 9 : 6;
+        int zlibLevel = splitMode == SplitMode.Streaming ? 1 : hasLargeFile ? 9 : 6;
 
         using var cts = new CancellationTokenSource();
         using var form = new ProgressForm(cts);
@@ -107,7 +107,7 @@ internal static class InteractiveRunner
                             {
                                 int stagePct = Math.Clamp((stage * 100) / Math.Max(1, total), 0, 100);
                                 int overallPct = ((i * 100) + stagePct) / inputPaths.Length;
-                                form.UpdateProgress(fileLabel, $"[{stage}/{total}] {msg}", overallPct);
+                                form.UpdateProgress(fileLabel, total == 100 ? $"{stage}%  {msg}" : $"[{stage}/{total}] {msg}", overallPct);
                             },
                         };
 

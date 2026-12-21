@@ -350,7 +350,7 @@ internal static class Program
 
             Options:
               --max-ram-gb <N>         Windows worker commit limit in GiB (default: 6)
-              --min-free-gb <N>        Reserve on system and output volumes in GiB (default: 15)
+              --min-free-gb <N>        Reserve on system and output volumes in GiB (default reserve: 10 GB)
               --max-output-mb <N>      Maximum published output per model in MiB (optional)
               --streaming              Experimental owner-batched DbCache bundle
               --bundle                 Output SVF2-Lite .fragbundle/ (auto: 1 chunk <50 MB, spatial >=50 MB) [default]
@@ -370,7 +370,7 @@ internal static class Program
               --no-adaptive-round      Keep native cylinder/disk tessellation (default)
               --adaptive-round         Opt into reduced 6/8/16 segment tessellation
               --fast                   Use zlib level 1 (faster, slightly larger)
-              --zlib-level <1-9>       Set zlib compression level (default: 6)
+              --zlib-level <1-9>       Set lossless compression (streaming: 1, classic: 6)
               --threads <N>            Max parallel chunk packers (default: 3)
               --max-stream-mb <MB>     Cap for single decompressed Navisworks stream (default: 1024)
               --max-total-mb <MB>      Cap for total decompressed Navisworks streams (default: 4096)

@@ -272,6 +272,109 @@ public sealed class NwdCompilerParityTests : IDisposable
             }
         }
         Assert.Equal(count, verified);
+
+        static byte[] Unpack(string file)
+        {
+            using var input = new ZLibStream(File.OpenRead(file), CompressionMode.Decompress);
+            using var bytes = new MemoryStream();
+            input.CopyTo(bytes);
+            return bytes.ToArray();
+        }
+
+        foreach (long available in new[] { 0L, 2L << 30 })
+        {
+            string output = Path.Combine(_tempDir, $"budget-{available}");
+            var progress = new List<int>();
+            var result = NwdCompiler.Compile(new CompileOptions
+            {
+                InputPath = path,
+                OutDir = output,
+                SplitMode = SplitMode.Streaming,
+                AvailableHeadroom = () => available,
+                ZlibLevel = available == 0 ? 6 : 1,
+                OnProgress = (done, total, _) => progress.Add(done * 100 / total),
+            });
+            Assert.Equal(2, result.Chunks.Count);
+            Assert.Equal(100, progress.Last());
+            Assert.True(progress.SequenceEqual(progress.Order()));
+            Assert.Contains(progress, p => p > 0 && p < 100);
+            foreach (var chunk in result.Chunks)
+            {
+                string expected = Path.Combine(folder, chunk.File);
+                string actual = Path.Combine(output, chunk.File);
+                Assert.Equal(Unpack(expected), Unpack(actual));
+                if (available > 0) Assert.Equal(File.ReadAllBytes(expected), File.ReadAllBytes(actual));
+            }
+        }
+    }
+
+    [Fact]
+    public void Streaming_BatchesBySelectedOccurrenceWithoutMutatingSourceNodes()
+    {
+        var groups = Enumerable.Range(0, 3).Select(i =>
+            new TreeNode($"Object {i}", "Product", Children:
+                [new TreeNode("A", "Mesh"), new TreeNode("B", "Mesh")]));
+        var (tree, _) = SyntheticTree.Write(1, new TreeNode("Import", "Group", Children: groups.ToArray()));
+        var fragments = new[] { 3, 4, 6, 7, 9, 10 }.Select((seq, i) =>
+            new Frag(seq, new Vector3d(i, 0, 0), 1, 2, 4, Rec: 1, SharesGeometryOf: i == 0 ? -1 : 0)).ToArray();
+        string path = CreateModel(tree, SyntheticFragments.Build(fragments), "groups.nwd");
+        int batches = 0;
+        var reader = new NwcReaderOptions { StreamingOwner = leaf => leaf.Parent! };
+        NwcDocument.StreamMeshBatches(path, reader, _tempDir, 1, doc =>
+        {
+            Assert.Equal(2, doc.Meshes.Count);
+            Assert.Equal($"Object {batches++}", doc.Meshes[0].Node!.Parent!.Name);
+            Assert.Equal("A", doc.Meshes[0].Node!.Name);
+            Assert.Equal("B", doc.Meshes[1].Node!.Name);
+            Assert.Null(doc.Meshes[0].Node!.Element);
+        });
+        Assert.Equal(3, batches);
+    }
+
+    [Fact]
+    public void ImportedIfc_PicksOccurrencesWithoutSplittingPartsOrLosingPartitionProperties()
+    {
+        string path = CreateSyntheticNwc("import.nwc", boxCount: 4);
+        var doc = NwcDocument.Open(path);
+        var partition = new NwcNode { Id = 1, Name = "model.ifc", Class = "LcOaPartition" };
+        partition.Element = partition;
+        NwcNode Product(int id, string guid) => new()
+        {
+            Id = id, Name = "Pipe", Class = "lcatfconsumer_Typed_Instance",
+            SourceIfcGlobalId = guid, Parent = partition, Element = partition,
+        };
+        var a = Product(2, "0000000000000000000001");
+        var b = Product(3, "0000000000000000000002");
+        foreach (var node in new[] { partition, a, b })
+            node.Properties.Add(new NwcPropertyRecord
+            {
+                FirstInt = 1, Tag = 52, Class = "Data", Name = "Tag", ValueType = 4, Value = $"value-{node.Id}",
+            });
+        for (int i = 0; i < doc.Meshes.Count; i++)
+        {
+            doc.Meshes[i].Node = new NwcNode
+            {
+                Id = 10 + i, Class = "lcatfconsumer_Mesh", Name = "Mesh", Element = partition,
+                Parent = i == 1 ? b : i == 3 ? partition : a,
+            };
+        }
+        var opts = new CompileOptions { InputPath = path, IncludeDimensions = false };
+        var scene = Nwd2Frag.Core.Pipeline.GeometryBuilder.Build(doc, opts);
+        Assert.Equal(3, scene.Elements.Count);
+        Assert.Equal(doc.Meshes.Count, scene.Samples.Count);
+        Assert.Equal(3, scene.Elements.Select(e => e.LocalId).Distinct().Count());
+        Assert.Equal(a.SourceIfcGlobalId, scene.Elements[0].Guid);
+        Assert.Equal(b.SourceIfcGlobalId, scene.Elements[1].Guid);
+        Assert.Equal(2, scene.Samples.Count(s => s.ItemIndex == 0));
+        for (int i = 0; i < 3; i++)
+        {
+            var props = scene.Relations[scene.Elements[i].LocalId]["IsDefinedBy"]
+                .SelectMany(id => scene.Relations[id]["HasProperties"])
+                .SelectMany(id => scene.PropertyItems[id].AttributeEntries).ToArray();
+            Assert.Contains(props, x => x.Contains("value-1"));
+            Assert.Equal(i == 0, props.Any(x => x.Contains("value-2")));
+            Assert.Equal(i == 1, props.Any(x => x.Contains("value-3")));
+        }
     }
 
     [Fact]
@@ -371,6 +474,21 @@ public sealed class NwdCompilerParityTests : IDisposable
             Cli.GuardedCompiler.Compile(options, new Cli.ResourceLimits(ReserveGiB: 1)));
         Assert.Equal("keep", File.ReadAllText(output));
         Assert.Empty(Directory.GetDirectories(_tempDir));
+    }
+
+    [Fact]
+    public void AdaptiveDefaults_PreserveGuardAndCompressionOverrides()
+    {
+        var limits = new Cli.ResourceLimits();
+        Assert.Equal(10_000_000_000UL, limits.ReserveBytes);
+        Assert.Equal(6, limits.MaxRamGiB);
+        Assert.Equal(1UL << 30, (limits with { ReserveGiB = 1 }).ReserveBytes);
+        var options = new CompileOptions { InputPath = "model.nwd" };
+        Assert.Equal(6, options.ZlibLevel);
+        options.SplitMode = SplitMode.Streaming;
+        Assert.Equal(1, options.ZlibLevel);
+        options.ZlibLevel = 9;
+        Assert.Equal(9, options.ZlibLevel);
     }
 
     [Fact]

@@ -5,7 +5,7 @@ Build with `dotnet build nwd2frag.slnx -c Release` and test with
 Double-click `src/Nwd2Frag.Cli/bin/Release/net8.0-windows/nwd2frag.exe`
 or run it from a terminal. Both entry points use the same protections.
 
-## Experimental streaming branch
+## Experimental adaptive streaming
 
 Choose **Yes** in the streaming dialog or run
 `nwd2frag.exe model.nwd --streaming`. The default CLI mode remains classic.
@@ -21,13 +21,36 @@ the original owner node and checks bounds and primitive counts before
 writing each batch. It writes a common coordinate shift based on the first
 eligible batch. Local element and property IDs advance across batches.
 
+When an imported IFC subtree has only a partition as its native element
+owner, the compiler groups geometry by the nearest descendant occurrence
+with a verified IFC element GlobalId along the mesh's ancestor path.
+The occurrence supplies the name, ID and properties. Original partition
+properties remain available in separate "Partition / ..." tabs. Without
+a verified identity the original grouping remains in effect. This can
+change batch numbers and local IDs, so regenerate the whole bundle into a
+fresh folder and recheck saved selections that use old local IDs.
+
 Batches target 512 owners, 200,000 triangles or 8,192 meshes. One owner is
 never split. Chunks follow owner order, with no spatial grid or principal
 chunk. Consumers must support this bundle layout. Shared geometry and
 computed property sets may repeat across files. Shell totals count these
 copies. Output IDs and the shift may differ from a classic run.
 
-The hierarchy, fragment table, record index and one batch still need RAM.
+The guarded worker samples process, physical memory and commit headroom at
+batch boundaries. It can retain up to 256 MiB of additional decoded chunks
+and overlap packing one detached scene with reading the next batch. With
+little headroom it uses the active chunk alone and packs synchronously.
+Owner boundaries, ordering and record digest checks stay the same.
+The dialog and CLI use fast lossless compression (level 1) for streaming.
+This can increase output size. Use `--streaming --zlib-level 6` for the
+previous compression setting or level 9 for maximum compression.
+
+After indexing, progress measures processed source fragments. Estimated
+time remaining uses average fragment throughput. Fragment costs vary and
+the final pack and manifest can still take time. Progress is capped at 99%
+until the worker finishes writing its staged output.
+
+The hierarchy, fragment table, record index and at least one batch still need RAM.
 Allow free space above the reserve for temporary property values and staged
 output together. The optional output limit counts
 published files. Disk reserve checks cover scratch space too. Existing
@@ -43,7 +66,7 @@ lowers it if necessary to leave 3 GiB of available system commit at startup.
 It refuses to start if that leaves less than 1 GiB for the worker.
 
 The launcher checks available RAM (2 GiB minimum), available commit (3 GiB
-minimum), and free space on both the Windows and destination volumes (15 GiB
+minimum), and free space on both the Windows and destination volumes (10 GB
 minimum each). Checks run before conversion, approximately every 200 ms during
 conversion, and before publication. Other applications and fast writes can
 consume resources between checks. Each concurrent launch has its own budget.
@@ -53,7 +76,7 @@ Windows launcher and its protections.
 | CLI option | Meaning |
 | --- | --- |
 | `--max-ram-gb 6` | Upper bound on worker committed memory in GiB |
-| `--min-free-gb 15` | Disk space reserve per volume in GiB |
+| `--min-free-gb N` | Optional override in GiB for compatibility. Without the flag the reserve is exactly 10,000,000,000 bytes |
 | `--max-output-mb 2048` | Optional maximum published size per model in MiB, including the manifest |
 
 Use positive integers. Lowering the disk reserve reduces protection. If a

@@ -28,13 +28,20 @@ public sealed class CompileOptions
     public bool AdaptiveRoundSegments { get; set; } = true;
     public double MinElementSizeMm { get; set; } = 0.0; // >0 skips tiny bolts/fasteners below this bbox diagonal
     public NwcLengthUnit? UnitOverride { get; set; }
-    public int ZlibLevel { get; set; } = 6;
+    private int? _zlibLevel;
+    public int ZlibLevel
+    {
+        get => _zlibLevel ?? (SplitMode == SplitMode.Streaming ? 1 : 6);
+        set => _zlibLevel = value;
+    }
     public int MaxParallelChunks { get; set; } = 3;
     public long MaxDecompressedStreamBytes { get; set; } = 1024L * 1024 * 1024; // 1 GiB
     public long MaxTotalDecompressedBytes { get; set; } = 4L * 1024 * 1024 * 1024; // 4 GiB
     public int MaxMeshVertices { get; set; } = 1_000_000;
     public HashSet<string> ExcludeCategories { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> OnlyCategories { get; } = new(StringComparer.OrdinalIgnoreCase);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Func<long>? AvailableHeadroom { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public Action<int, int, string>? OnProgress { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]

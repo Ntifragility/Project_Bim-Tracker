@@ -5,6 +5,16 @@ public sealed class NwcReaderOptions
 {
     private int _maxExpandedPropertyReferences = Internal.Parsing.HierarchyParser.DefaultMaxExpandedPropertyReferences;
 
+    /// <summary>Optional stable grouping key for StreamMeshBatches. Return a node from the
+    /// same tree. This changes batching only and never changes native element links.</summary>
+    public Func<Model.NwcNode, Model.NwcNode>? StreamingOwner { get; set; }
+
+    /// <summary>Optional extra decoded chunk budget in bytes, sampled at mesh batch boundaries.</summary>
+    public Func<long>? StreamingCacheBudget { get; set; }
+
+    /// <summary>Reports processed and total source fragments, cache reuses and chunk loads.</summary>
+    public Action<int, int, long, long>? StreamingProgress { get; set; }
+
     internal MeshBatchSink? BatchSink { get; private set; }
 
     internal NwcReaderOptions ForBatches(MeshBatchSink sink)
