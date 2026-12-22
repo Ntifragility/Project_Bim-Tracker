@@ -1,0 +1,124 @@
+using System.Text.Json;
+using NwcIO;
+using NwcIO.Model;
+using Nwd2Frag.Core;
+using Nwd2Frag.Core.Model;
+using Nwd2Frag.Core.Pipeline;
+using Xunit;
+
+namespace Nwd2Frag.Tests;
+
+public class DimensionTests
+{
+    [Theory]
+    [InlineData("Longitud", "Length")]
+    [InlineData("Width", "Width")]
+    [InlineData("Altura", "Height")]
+    public void OriginalMeasurementSuppressesOnlyItsOwnAxis(string original, string axis)
+    {
+        var node = new NwcNode { Id = 1, Class = "Part", Name = "Part" };
+        node.Properties.Add(new NwcPropertyRecord
+        {
+            FirstInt = 1, Tag = 52, Class = "Data", Name = original, ValueType = 4, Value = "17.000 mm",
+        });
+        var scene = new NormalizedScene { SourceFileName = "test.nwd", MaxLocalId = 2 };
+        var item = new ElementItem
+        {
+            LocalId = 1, Name = "Part", PartitionName = "", Category = "Part",
+            PhysicalLengthM = 1.0000123f, PhysicalWidthM = 0.0004f, PhysicalHeightM = 0.00000012f,
+        };
+        PropertyProjector.Project(scene, [(item, node)], true, true, default);
+        var sets = scene.Relations[1]["IsDefinedBy"];
+        Assert.Equal(3, sets.Count);
+        var sources = scene.Relations[sets[2]]["HasProperties"].Select(id =>
+            scene.PropertyItems[id].AttributeEntries.Select(s => JsonSerializer.Deserialize<string[]>(s)!).ToArray());
+        Assert.All(sources, pair => Assert.Equal(pair[0][1] == axis + " Source" ? "Original" : "Calculated", pair[1][1]));
+        var source = Assert.Single(scene.Relations[sets[0]]["HasProperties"]);
+        Assert.Contains("[\"NominalValue\",\"17.000 mm\",\"IFCTEXT\"]", scene.PropertyItems[source].AttributeEntries);
+        var computed = scene.Relations[sets[1]]["HasProperties"].Select(id =>
+            scene.PropertyItems[id].AttributeEntries.Select(s => JsonSerializer.Deserialize<string[]>(s)!).ToArray())
+            .ToDictionary(entries => entries[0][1], entries => float.Parse(entries[1][1], System.Globalization.CultureInfo.InvariantCulture));
+        var expected = new Dictionary<string, float>
+        {
+            ["Length"] = item.PhysicalLengthM, ["Width"] = item.PhysicalWidthM, ["Height"] = item.PhysicalHeightM,
+        };
+        expected.Remove(axis);
+        Assert.Equal(expected, computed);
+    }
+
+    [Fact]
+    public void RejectsUnknownUnitAndInvalidScalesButPreservesMirroring()
+    {
+        var options = new CompileOptions { InputPath = "test.nwd", UnitOverride = NwcLengthUnit.Unknown };
+        Assert.Throws<UnknownLengthUnitException>(() => CoordinateNormalizer.ResolveScaleToMeters(null!, options, []));
+        Assert.Throws<InvalidDataException>(() => CoordinateNormalizer.Decompose(null, double.NaN, true));
+        Assert.Throws<InvalidDataException>(() => CoordinateNormalizer.Decompose(new NwcTransform { Id = 1, Scale = 0 }, 1, true));
+        var scaled = CoordinateNormalizer.Decompose(new NwcTransform { Id = 2, Scale = -2 }, 0.001, true);
+        Assert.True(scaled.IsMirrored);
+        Assert.Equal(-0.002, scaled.ScaleX);
+    }
+
+    [Theory]
+    [InlineData(0, 1, 0.25)]
+    [InlineData(37, 1, 0.25)]
+    [InlineData(45, 2, 0.25)]
+    [InlineData(73, 2, 0.0004)]
+    [InlineData(30, 2, 0)]
+    [InlineData(23, 2, 0.25)]
+    public void RotatedPartsRetainTheirSizeWithoutChangingGeometry(double degrees, int parts, double thickness)
+    {
+        var builder = new NwcDocumentBuilder().SetFileInfo("synthetic.nwc");
+        var owner = new NwcNode { Id = 1, Name = "Panel", Class = "Panel" };
+        double angle = degrees * Math.PI / 180;
+        Vector3d Vertex(double x, double y, double z)
+        {
+            double a = x * Math.Cos(angle) - y * Math.Sin(angle);
+            double b = y * Math.Cos(angle) + x * Math.Sin(angle);
+            double tilt = degrees == 23 ? Math.PI / 5 : 0;
+            return new(a, b * Math.Cos(tilt) - z * Math.Sin(tilt), b * Math.Sin(tilt) + z * Math.Cos(tilt));
+        }
+
+        for (int i = 0; i < parts; i++)
+        {
+            double x = i * 8.0 / parts, end = (i + 1) * 8.0 / parts;
+            builder.AddMesh(new NwcMesh
+            {
+                Id = i + 1, Name = "Part",
+                Vertices = new[]
+                {
+                    Vertex(x, 0, 0), Vertex(end, 0, 0), Vertex(end, 2, 0), Vertex(x, 2, 0),
+                    Vertex(x, 0, thickness), Vertex(end, 0, thickness),
+                    Vertex(end, 2, thickness), Vertex(x, 2, thickness),
+                },
+                Indices = new[] { 0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6,
+                    0, 4, 5, 0, 5, 1, 2, 6, 7, 2, 7, 3, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2 },
+            });
+        }
+        var doc = builder.Build();
+        foreach (var mesh in doc.Meshes) mesh.Node = owner;
+        var options = new CompileOptions { InputPath = "synthetic.nwc", UnitOverride = NwcLengthUnit.Meters };
+        var scene = GeometryBuilder.Build(doc, options);
+        var element = Assert.Single(scene.Elements);
+        Assert.Equal(8, element.PhysicalLengthM, 4);
+        Assert.Equal(2, element.PhysicalWidthM, 4);
+        Assert.Equal(thickness, element.PhysicalHeightM, 6);
+        var sets = scene.Relations[element.LocalId]["IsDefinedBy"];
+        var flags = scene.Relations[sets.Last()]["HasProperties"];
+        Assert.Equal(3, flags.Count);
+        var origin = scene.PropertyItems[flags[2]].AttributeEntries[1];
+        Assert.Equal(thickness == 0 ? "Unavailable" : "Calculated", JsonSerializer.Deserialize<string[]>(origin)![1]);
+        Assert.Equal(thickness == 0 ? 2 : 3, scene.Relations[sets.First()]["HasProperties"].Count);
+
+        options.IncludeDimensions = false;
+        var reference = GeometryBuilder.Build(doc, options);
+        Assert.Empty(reference.PropertyItems);
+        Assert.Equal(reference.Samples, scene.Samples);
+        Assert.Equal(reference.LocalTransforms, scene.LocalTransforms);
+        Assert.Equal(reference.Shells.Count, scene.Shells.Count);
+        for (int i = 0; i < scene.Shells.Count; i++)
+        {
+            Assert.Equal(reference.Shells[i].Points, scene.Shells[i].Points);
+            Assert.Equal(reference.Shells[i].Indices, scene.Shells[i].Indices);
+        }
+    }
+}

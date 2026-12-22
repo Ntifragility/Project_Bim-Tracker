@@ -1,0 +1,1351 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using NwcIO.Internal;
+using NwcIO.Model;
+
+namespace NwcIO.Internal.Parsing;
+
+/// <summary>
+/// Strict reader of the <c>LcOpNwdLogicalHierarchy</c> object graph (docs/format-notes.md §2.2). The stored nodes form a DAG; it is
+/// expanded into one <see cref="NwcNode"/> per occurrence in depth-first preorder, the order fragments index (docs/format-notes.md §2.2).
+/// </summary>
+internal static class HierarchyParser
+{
+    // shortcut: fixed cap on expanded node occurrences against crafted DAGs (real files stay near 1M); raise it if a real model needs more
+    public const int MaxExpandedNodes = 1 << 23;
+
+    // Every occurrence copies its node's property and tab references, about 1 GiB at the default cap.
+    public const int DefaultMaxExpandedPropertyReferences = 1 << 27;
+
+    private const string Segment = "LcOpNwdLogicalHierarchy";
+    private const string PropsSegment = "LcOaPartitionProps";
+
+    // Attribute bodies other than classes 86 and 31 are parsed and dropped.
+    private static readonly object Dropped = new();
+
+    // Slot families as observed (docs/format-notes.md §2.2).
+    private static ReadOnlySpan<int> TopLevelClasses => [53, 32];
+
+    private static ReadOnlySpan<int> TopLevelClassesWithoutPropertyStreams => [22, 53, 32];
+
+    private static ReadOnlySpan<int> ChildClasses => [22, 53, 32];
+
+    private static ReadOnlySpan<int> UsernameClasses => [52];
+
+    private static ReadOnlySpan<int> AttributeClasses => [86, 31, 40, 41, 39, 79, 200, 66, 97];
+
+    private static ReadOnlySpan<int> ExtraClasses => [185];
+    private static ReadOnlySpan<int> NodeAssetClasses => [182, 185];
+    private static ReadOnlySpan<int> PartitionLightClasses => [27];
+
+    private static ReadOnlySpan<int> PartitionRootClasses => [86, 79, 66, 70, 76, 98];
+
+    private static ReadOnlySpan<int> KnownClasses => [53, 22, 32, 52, 86, 31, 40, 41, 39, 79, 200, 185];
+
+    public static NwcLengthUnit ReadStandalonePartitionUnit(byte[] data)
+    {
+        int? unit = null;
+        // Publish attributes and light assets have release-specific bodies. Check the
+        // surrounding node and trailer framing without interpreting those bodies.
+        const string segment = "LcOpNwdPartition";
+        const int maxMetadataBytes = 64 * 1024;
+        var root = new LcObjectReader(data, segment);
+        int attributeCount = 0;
+        root.ReadPointer([32], _ =>
+        {
+            root.ReadString();
+            root.ReadString();
+            root.ReadPointer(UsernameClasses, _ =>
+            {
+                root.ReadString();
+                if (root.ReadString() != "LcOaPartition")
+                {
+                    throw root.Fail("standalone partition username is not LcOaPartition");
+                }
+                return Dropped;
+            }, allowNull: false, allowBackReference: false);
+            root.ReadInt32(); // node flags
+            if (root.ReadInt32() < 0)
+            {
+                throw root.Fail("negative standalone partition element index");
+            }
+            attributeCount = root.ReadCount(sizeof(int));
+            return Dropped;
+        }, allowNull: false, allowBackReference: false);
+
+        for (int position = Math.Max(root.Position, (data.Length - maxMetadataBytes + 3) & ~3);
+            position <= data.Length - 12; position += 4)
+        {
+            var candidate = data.AsSpan(position);
+            int length = BinaryPrimitives.ReadInt32LittleEndian(candidate);
+            if (length is < 6 or > 64 || length > candidate.Length - 4 || !IsStandaloneLoader(candidate.Slice(4, length)))
+            {
+                continue;
+            }
+
+            var reader = new LcObjectReader(data, segment, position);
+            int code;
+            try
+            {
+                code = ReadStandalonePartitionSourceMetadata(reader);
+                reader.ReadEnd();
+            }
+            catch (InvalidDataException)
+            {
+                continue;
+            }
+
+            if (!HasStandaloneTrailerPrefix(data, root.Position, attributeCount, root.Next, position))
+            {
+                continue;
+            }
+
+            if (unit is not null)
+            {
+                return NwcLengthUnit.Unknown;
+            }
+
+            unit = code;
+        }
+
+        return unit switch
+        {
+            0 => NwcLengthUnit.Meters,
+            1 => NwcLengthUnit.Centimeters,
+            2 => NwcLengthUnit.Millimeters,
+            3 => NwcLengthUnit.Feet,
+            4 => NwcLengthUnit.Inches,
+            5 => NwcLengthUnit.Yards,
+            6 => NwcLengthUnit.Kilometers,
+            7 => NwcLengthUnit.Miles,
+            8 => NwcLengthUnit.Micrometers,
+            9 => NwcLengthUnit.Mils,
+            10 => NwcLengthUnit.Microinches,
+            _ => NwcLengthUnit.Unknown,
+        };
+    }
+
+    private static bool HasStandaloneTrailerPrefix(
+        byte[] data, int nodeEnd, int attributeCount, int nextObject, int metadataStart)
+    {
+        int tail = metadataStart - (3 * sizeof(double) + sizeof(int));
+        if (tail < nodeEnd || (tail & 7) != 0)
+        {
+            return false;
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            if (!double.IsFinite(BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(tail + i * sizeof(double)))))
+            {
+                return false;
+            }
+        }
+
+        int first = nodeEnd + attributeCount * sizeof(int);
+        int last = attributeCount == 0 ? Math.Min(nodeEnd, tail - 8) : tail - 8;
+        for (int start = first; start <= last; start += 4)
+        {
+            var prefix = data.AsSpan(start, tail - start);
+            int lightCount = BinaryPrimitives.ReadInt32LittleEndian(prefix[4..]);
+            if (BinaryPrimitives.ReadInt32LittleEndian(prefix) != 2 || lightCount < 0)
+            {
+                continue;
+            }
+            if (lightCount == 0)
+            {
+                if (prefix.Length == 8 || (prefix.Length == 12 && BinaryPrimitives.ReadInt32LittleEndian(prefix[8..]) == 0))
+                {
+                    return true;
+                }
+                continue;
+            }
+
+            if (prefix.Length < 20 || lightCount > (prefix.Length - 8) / 8
+                || BinaryPrimitives.ReadInt32LittleEndian(prefix[12..]) != 27)
+            {
+                continue;
+            }
+
+            int lightId = BinaryPrimitives.ReadInt32LittleEndian(prefix[8..]);
+            if (lightId >= nextObject && lightId - nextObject <= (start - nodeEnd) / 8
+                && HasCompleteStandaloneLights(data, start + 8, tail, lightId, lightCount))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasCompleteStandaloneLights(byte[] data, int start, int end, int firstId, int count)
+    {
+        // Earlier opaque attributes can advance object IDs but cannot supply a light back-reference.
+        var reader = new LcObjectReader(data, "LcOpNwdPartition", start, firstId);
+        object ReadAsset(int cls) => cls switch
+        {
+            182 => LegacyAppearanceAssetParser.ReadAsset(reader, ReadAsset),
+            183 => LegacyAppearanceAssetParser.ReadSchema(reader, ReadAsset),
+            _ => ReadMaterialJson(reader),
+        };
+        int light = 0;
+        object ReadLight(int _)
+        {
+            if (reader.ReadInt32() != 1)
+            {
+                throw reader.Fail("class-27 light marker is not 1");
+            }
+
+            bool hasAsset = reader.PeekInt32() is not (0 or 1);
+            if (hasAsset)
+            {
+                reader.ReadPointer([182, 185], ReadAsset, allowNull: false);
+            }
+            else
+            {
+                reader.ReadInt32();
+            }
+
+            for (int i = 0; i < 12; i++) reader.ReadDouble();
+            // Asset lights can omit the final value at the end of the standalone light list.
+            if (hasAsset && light + 1 == count && reader.Position == end)
+            {
+                return Dropped;
+            }
+
+            int next = reader.Next;
+            if (!hasAsset || light + 1 == count
+                || (!reader.NextWordsAre([next, 27, 1, next + 1, 182])
+                    && !reader.NextWordsAre([next, 27, 1, next + 1, 185])))
+            {
+                reader.ReadDouble();
+            }
+
+            return Dropped;
+        }
+
+        try
+        {
+            Func<int, object> readLight = ReadLight;
+            for (; light < count; light++)
+            {
+                reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false);
+            }
+
+            return reader.Position == end || (reader.Position == end - 4 && reader.ReadInt32() == 0);
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsStandaloneLoader(ReadOnlySpan<byte> name)
+    {
+        if (name.SequenceEqual("LcNwcLoaderPlugin:lclddwg"u8) || name.SequenceEqual("LcNwcLoaderPlugin:lcldrvm"u8)
+            || name.SequenceEqual("LcNwcLoaderPlugin:lcldvue"u8))
+        {
+            return true;
+        }
+
+        if (!name.StartsWith("lcodp"u8))
+        {
+            return false;
+        }
+        foreach (byte value in name[5..])
+        {
+            if (!char.IsAsciiLetterOrDigit((char)value) && value != (byte)'_')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int ReadStandalonePartitionSourceMetadata(LcObjectReader reader)
+    {
+        reader.ReadString();
+        int version = reader.ReadInt32();
+        int linearUnit = reader.ReadInt32();
+        int angularUnit = reader.ReadInt32();
+        if (version <= 0 || angularUnit is not (0 or 1))
+        {
+            throw reader.Fail("invalid source version or angular unit");
+        }
+
+        for (int i = 0; i < 6; i++) reader.ReadDouble();
+        reader.ReadInt32();
+        reader.ReadString();
+        reader.ReadInt32();
+        reader.ReadString();
+        for (int i = 0; i < 7; i++) reader.ReadDouble();
+        reader.ReadInt32();
+        reader.ReadInt32();
+        return linearUnit;
+    }
+
+    /// <param name="includeProperties">False leaves every node's properties empty; the class-86 bodies are still read and checked.</param>
+    /// <param name="guids">The <c>LcOpGuidStore</c> table that element indices point into; null is an empty table.</param>
+    /// <param name="partitionProps">
+    /// Gives the <c>LcOaPartitionProps</c> root streams, its table of contents excluded. Called at most once to
+    /// distinguish a legacy header or validate the roots. Null means there is no segment; an empty list means no streams.
+    /// </param>
+    /// <param name="maxExpandedPropertyReferences">Caps the sum of property records and tabs across all node occurrences.</param>
+    /// <returns>The nodes in preorder; [0] is the synthetic root (Id 0, Name <paramref name="rootName"/>, Class "Model", Tag 0).</returns>
+    public static IReadOnlyList<NwcNode> Read(
+        byte[] data,
+        string rootName,
+        bool includeProperties = true,
+        IReadOnlyList<Guid>? guids = null,
+        Func<IReadOnlyList<byte[]>?>? partitionProps = null,
+        int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences,
+        SharedNodeTable? sharedNodes = null, PropertySpool? properties = null)
+    {
+        guids ??= [];
+        bool withoutPropertyCounts = false;
+        if (data.Length >= 4 * sizeof(int)
+            && BinaryPrimitives.ReadInt32LittleEndian(data) == 100
+            && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) > 0
+            && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(8)) == 101
+            && BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12)) == 32)
+        {
+            // Legacy partition hierarchies can start directly at [root][count][partition pointer].
+            // An absent or empty property segment permits that form; a modern table still takes precedence.
+            var roots = partitionProps?.Invoke();
+            withoutPropertyCounts = roots is not { Count: > 0 };
+            partitionProps = () => roots;
+        }
+
+        var (top, total) = new Parser(new LcObjectReader(data, Segment), guids.Count, partitionProps ?? (() => null),
+            maxExpandedPropertyReferences, sharedNodes, properties).ReadStream(withoutPropertyCounts);
+        return Expand(top, rootName, total, includeProperties, guids, properties is not null);
+    }
+
+    /// <summary>Reads a class-185 body (material JSON with embedded files, docs/format-notes.md §2.2), which the fragments stream holds too.</summary>
+    internal static object ReadMaterialJson(LcObjectReader reader, bool readTexture = false)
+    {
+        string? json = reader.ReadString();
+        reader.ReadString();
+        int count = reader.ReadCount(12);
+        for (int i = 0; i < count; i++)
+        {
+            reader.ReadString();
+            int embedded = reader.ReadInt32();
+            if (embedded is not (0 or 1))
+            {
+                throw reader.Fail($"class-185 item flag {embedded} is neither 0 nor 1");
+            }
+
+            reader.ReadString();
+            if (embedded == 1)
+            {
+                reader.ReadString();
+                reader.SkipPadded(reader.ReadInt64());
+            }
+        }
+
+        return readTexture && MaterialTextureParser.ReadDiffusePath(json) is { } path ? path : Dropped;
+    }
+
+    // IFC_GUID (-1019000) of the element's own tab, when it has the IFC form: 22 characters of the IFC alphabet, the first 0-3 (128 bits).
+    private static string? IfcParameter(List<NwcPropertyTab> tabs)
+    {
+        foreach (var tab in tabs)
+        {
+            if (tab.InternalName != "LcRevitData_Element") continue;
+            foreach (var record in tab.Properties)
+            {
+                if (record.TabInternalName == "LcRevitData_Element" && record.InternalName == "lcldrevit_parameter_-1019000" && record.ValueType == 4)
+                {
+                    return IsIfcGlobalId(record.Value) ? record.Value : null;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsIfcGlobalId(string? text) =>
+        text is { Length: 22 } && text[0] is >= '0' and <= '3' && text.All(c => c is (>= '0' and <= '9') or (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or '_' or '$');
+
+    private static string? FindSourceIfcGlobalId(List<NwcPropertyTab> tabs)
+    {
+        string? id = null;
+        foreach (var tab in tabs)
+        {
+            // Type and property-set tabs also use the GlobalId key for their own IFC objects.
+            if (tab.InternalName != "lcatfconsumer_Element_tab")
+            {
+                continue;
+            }
+
+            foreach (var record in tab.Properties)
+            {
+                if (record.InternalName is not ("lcatfconsumer_parameter_GlobalId" or "lcatfconsumer_parameter_IfcGUID") ||
+                    record.ValueType is not (4 or 9) || !IsIfcGlobalId(record.Value))
+                {
+                    continue;
+                }
+
+                if (id is not null && id != record.Value)
+                {
+                    return null;
+                }
+
+                id = record.Value;
+            }
+        }
+
+        return id;
+    }
+
+    internal static string FormatUnixSeconds(long unixSeconds)
+    {
+        try
+        {
+            return DateTimeOffset.FromUnixTimeSeconds(unixSeconds).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return unixSeconds.ToString(CultureInfo.InvariantCulture);
+        }
+    }
+
+    // Preorder with an explicit stack: children in stored order, a back-referenced subtree walked again in full.
+    private static List<NwcNode> Expand(Node[] top, string rootName, long total, bool includeProperties, IReadOnlyList<Guid> guids, bool deferred)
+    {
+        var root = new NwcNode { Id = 0, Name = rootName, Class = "Model", Tag = 0 };
+        var nodes = new List<NwcNode>((int)total) { root };
+        var firstByX = new Dictionary<int, NwcNode>();
+        var pending = new Stack<(Node Node, NwcNode Parent)>();
+        for (int i = top.Length - 1; i >= 0; i--)
+        {
+            pending.Push((top[i], root));
+        }
+
+        while (pending.TryPop(out var item))
+        {
+            var (node, parent) = item;
+            var occurrence = new NwcNode
+            {
+                Id = nodes.Count,
+                Name = node.Name,
+                Class = node.Class,
+                Tag = node.Tag,
+                IsHidden = node.IsHidden,
+                Parent = parent,
+                MaterialName = node.MaterialName ?? parent.MaterialName,
+                Transform = node.Transform,
+                SourceIfcGlobalId = node.SourceIfcGlobalId,
+            };
+            if (includeProperties)
+            {
+                occurrence.PropertyTabs.AddRange(node.Tabs);
+                if (deferred)
+                {
+                    occurrence.DeferProperties();
+                }
+                else
+                {
+                    occurrence.Properties.EnsureCapacity((int)node.OwnProperties - node.Tabs.Count);
+                    foreach (var tab in node.Tabs) occurrence.Properties.AddRange(tab.Properties);
+                }
+
+                if (node.Hyperlinks.Count > 0)
+                {
+                    occurrence.Hyperlinks.AddRange(node.Hyperlinks);
+                }
+            }
+
+            // X > 0 marks an element node (docs/format-notes.md §2.2). The exporter writes some elements as two sibling nodes with one X;
+            // the first is the element and the second points to it. One X under different parents is a placed (linked) model.
+            if (node.X == 0)
+            {
+                occurrence.Element = parent.Element;
+            }
+            else if (!firstByX.TryGetValue(node.X, out var first))
+            {
+                occurrence.IsElement = true;
+                occurrence.Element = occurrence;
+                occurrence.ElementGuid = guids[node.X - 1];
+                occurrence.IfcGlobalId = IfcParameter(node.Tabs) ?? IfcGuid.ToIfcGuid(occurrence.ElementGuid.Value);
+                firstByX.Add(node.X, occurrence);
+            }
+            else if (ReferenceEquals(first.Parent, parent))
+            {
+                occurrence.Element = first;
+            }
+            else
+            {
+                // A second placement of the same element under another parent is a linked Revit model.
+                // Keep it in the tree; the adapter can put each placement in its own scene model.
+                occurrence.Element = first;
+                occurrence.IsLinkPlacement = true;
+                // Mark one model root for the whole placed subtree: the element itself when it is a
+                // direct child, otherwise the highest group below the linking element or the root.
+                NwcNode linkRoot = parent;
+                while (linkRoot.Parent is not null && linkRoot.Parent.Id != 0 && !linkRoot.Parent.IsElement)
+                {
+                    linkRoot = linkRoot.Parent;
+                }
+
+                if (ReferenceEquals(linkRoot, parent) && (parent.Id == 0 || parent.IsElement))
+                {
+                    occurrence.IsLinkRoot = true;
+                }
+                else
+                {
+                    linkRoot.IsLinkRoot = true;
+                }
+            }
+
+            parent.Children.Add(occurrence);
+            nodes.Add(occurrence);
+            for (int i = node.Children.Length - 1; i >= 0; i--)
+            {
+                pending.Push((node.Children[i], occurrence));
+            }
+        }
+
+        return nodes;
+    }
+
+    // A stored node object; a back-referenced one is shared, so it can expand to several NwcNodes. Tabs holds one reference per
+    // property tab slot, a back-referenced tab being the same object, so tabs and records are copied only by Expand, after the caps passed.
+    // OwnProperties counts the records plus one per tab slot, the references each occurrence copies. MaterialName is the name of the
+    // node's first class-31 slot ("" for a null name), null without one.
+    private sealed record Node(
+        int Tag,
+        string Name,
+        string Class,
+        int X,
+        bool IsHidden,
+        string? MaterialName,
+        NwcTransform? Transform,
+        string? SourceIfcGlobalId,
+        List<NwcPropertyTab> Tabs,
+        List<NwcHyperlink> Hyperlinks,
+        long OwnProperties,
+        Node[] Children,
+        long Size,
+        long PropertyReferences,
+        int Height);
+
+    // A class-52 object: display name and internal name.
+    private sealed record Username(int Id, string? Display, string? Internal);
+
+    // A class-31 object: its material name.
+    private sealed record Material(string? Name);
+
+    private sealed class Parser
+    {
+        private readonly LcObjectReader _reader;
+        private readonly int _guidCount;
+        private readonly int _maxExpandedPropertyReferences;
+        private readonly SharedNodeTable? _sharedNodes;
+        private readonly PropertySpool? _properties;
+
+        // Null in a parser of one LcOaPartitionProps stream, which holds roots and no nodes.
+        private readonly Func<IReadOnlyList<byte[]>?>? _partitionProps;
+        private readonly Func<int, object> _readBody;
+
+        // The roots the null attribute slots take; ReadStream sets it from the header.
+        private PartitionRoots? _roots;
+
+        public Parser(LcObjectReader reader, int guidCount, Func<IReadOnlyList<byte[]>?>? partitionProps,
+            int maxExpandedPropertyReferences = DefaultMaxExpandedPropertyReferences, SharedNodeTable? sharedNodes = null, PropertySpool? properties = null)
+        {
+            _reader = reader;
+            _guidCount = guidCount;
+            _maxExpandedPropertyReferences = maxExpandedPropertyReferences;
+            _sharedNodes = sharedNodes;
+            _properties = properties;
+            _partitionProps = partitionProps;
+            _readBody = ReadBody;
+        }
+
+        // [k][k root counts][100][n][n ptr][1], then the zero pad to 8. Older partition trees omit [k][root counts].
+        public (Node[] Top, long Total) ReadStream(bool withoutPropertyCounts)
+        {
+            int k = withoutPropertyCounts ? 0 : _reader.ReadCount(4);
+            var rootCounts = new int[k];
+            for (int i = 0; i < k; i++)
+            {
+                rootCounts[i] = _reader.ReadCount(0);
+            }
+
+            _roots = new PartitionRoots(_reader, rootCounts, _partitionProps!, _properties);
+            _reader.ReadImplicitRoot();
+            var top = ReadNodes(k == 0 ? TopLevelClassesWithoutPropertyStreams : TopLevelClasses);
+            var (total, _, _) = Measure(top, 0);
+            if (_reader.ReadInt32() != 1)
+            {
+                throw _reader.Fail("hierarchy tail is not 1");
+            }
+
+            _roots.End();
+            _reader.ReadEnd();
+            return (top, total);
+        }
+
+        // A LcOaPartitionProps root is always a new object (docs/format-notes.md §2.2.1).
+        public object ReadPartitionRoot() => _reader.ReadPointer(PartitionRootClasses, _readBody, allowNull: false, allowBackReference: false)!;
+
+        public void ReadEnd() => _reader.ReadEnd();
+
+        private object ReadBody(int classId) => classId switch
+        {
+            53 or 22 or 32 => ReadNode(classId),
+            52 => ReadUsernameBody(),
+            86 => ReadPropertyTab(),
+            31 => ReadMaterial(),
+            40 => ReadTransform(doubles: 3),
+            41 => ReadTransform(doubles: 7),
+            39 => ReadMatrix(),
+            79 => ReadHyperlinks(),
+            200 => ReadExtra(),
+            182 => LegacyAppearanceAssetParser.ReadAsset(_reader, _readBody),
+            183 => LegacyAppearanceAssetParser.ReadSchema(_reader, _readBody),
+            185 => ReadMaterialJson(_reader),
+            66 => ReadElementId(),
+            70 => ReadStringProperty(),
+            76 => ReadTextProperty(),
+            97 => ReadLegacyAppearance(),
+            98 => ReadPlaneProperty(),
+            _ => throw new InvalidOperationException($"class {classId} has no body reader"),
+        };
+
+        private Node[] ReadNodes(ReadOnlySpan<int> allowedClasses)
+        {
+            // A node pointer is never null, so it takes at least [1][id].
+            int count = _reader.ReadCount(8);
+
+            // Grown as items are read: an array sized from the count could take the rest of the stream at every nesting level.
+            var nodes = new List<Node>();
+            for (int i = 0; i < count; i++)
+            {
+                nodes.Add((Node)_reader.ReadPointer(allowedClasses, _readBody, allowNull: false)!);
+            }
+
+            return [.. nodes];
+        }
+
+        // NODE53 / NODE22 (docs/format-notes.md §2.2): name, username, flags, X, Y attributes, and for 53 the children.
+        // NODE32, a .nwd partition (docs/format-notes.md §2.2): one more string before the NODE53 body, then a trailer after its children.
+        private Node ReadNode(int classId)
+        {
+            int nodeId = _reader.Next - 1;
+            if (classId == 32)
+            {
+                // Empty in every file seen; the name that follows is the partition's source file name.
+                _reader.ReadString();
+            }
+
+            string? name = _reader.ReadString();
+            var username = ReadUsername();
+            bool hidden = (_reader.ReadInt32() & 1) != 0;
+            int x = _reader.ReadInt32();
+            if (x < 0 || x > _guidCount)
+            {
+                throw _reader.Fail($"element index {x} is outside the GUID table of {_guidCount}");
+            }
+
+            int attributeCount = _reader.ReadCount(4);
+            var tabs = new List<NwcPropertyTab>();
+            var hyperlinks = new List<NwcHyperlink>();
+            long ownProperties = 0;
+            string? materialName = null;
+            NwcTransform? transform = null;
+            for (int i = 0; i < attributeCount; i++)
+            {
+                // A null slot takes the next LcOaPartitionProps root (docs/format-notes.md §2.2.1); a stored node is read once, so a shared one takes its roots once.
+                switch (_reader.ReadPointer(AttributeClasses, _readBody) ?? _roots!.Take())
+                {
+                    case NwcPropertyTab tab:
+                        tabs.Add(tab);
+
+                        // An empty tab still costs a PropertyTabs entry in every occurrence.
+                        ownProperties = checked(ownProperties + tab.Properties.Count + 1);
+                        break;
+                    case Material material:
+                        materialName ??= material.Name ?? "";
+                        break;
+                    case NwcTransform xform:
+                        transform ??= xform;
+                        break;
+                    case List<NwcHyperlink> links:
+                        hyperlinks.AddRange(links);
+                        break;
+                }
+            }
+
+            Node[] children = classId is 53 or 32 ? ReadNodes(ChildClasses) : [];
+            if (classId == 32)
+            {
+                ReadPartitionTrailer(nodeId);
+            }
+
+            var (size, propertyReferences, height) = Measure(children, ownProperties);
+            var sourceIfcGlobalId = FindSourceIfcGlobalId(tabs);
+            return new Node(classId, name ?? username.Display ?? "", username.Internal ?? "", x, hidden, materialName, transform, sourceIfcGlobalId, tabs, hyperlinks, ownProperties, children, size, propertyReferences, height);
+        }
+
+        // The NODE32 trailer starts with its light objects, then holds the source file metadata (docs/format-notes.md §2.2).
+        private void ReadPartitionTrailer(int partitionId)
+        {
+            if (_reader.ReadInt32() != 2)
+            {
+                throw _reader.Fail("partition trailer does not start with 2");
+            }
+
+            // A shared light takes only the two words of its back-reference.
+            int lightCount = _reader.ReadCount(8);
+            int light = 0;
+            object ReadLight(int _) => ReadPartitionLight(hasFollowingLight: light + 1 < lightCount);
+            Func<int, object> readLight = ReadLight;
+            for (; light < lightCount; light++)
+            {
+                _reader.ReadPointer(PartitionLightClasses, readLight, allowNull: false);
+            }
+
+            SkipDoubles(3);
+            _reader.ReadInt32();
+            _reader.ReadString();
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            SkipDoubles(6);
+            _reader.ReadInt32();
+            _reader.ReadString();
+            _reader.ReadInt32();
+            _reader.ReadString();
+            SkipDoubles(7);
+            // Short DWG trailers have one final word (zero) before the next partition, sibling node, parent trailer (2), or hierarchy tail.
+            int flags = _reader.ReadInt32();
+            // A reference to this partition becomes valid when its body returns.
+            if (flags == 0 && (_reader.NextIsPointer(32) || _reader.NextIsPointer(53) || _reader.NextIsPointer(22)
+                || _reader.NextWordsAre([1, partitionId]) || _reader.NextInt32IsEnd(1) || _reader.PeekInt32() == 2))
+            {
+                return;
+            }
+            _reader.ReadInt32();
+        }
+
+        private object ReadPartitionLight(bool hasFollowingLight)
+        {
+            if (_reader.ReadInt32() != 1)
+            {
+                throw _reader.Fail("class-27 light marker is not 1");
+            }
+
+            // A built-in light has a selector. A light with an asset has a class-185 object in its place.
+            bool hasAsset = _reader.PeekInt32() is not (0 or 1);
+            if (!hasAsset)
+            {
+                _reader.ReadInt32();
+            }
+            else if (_sharedNodes?.TryReadMaterial(_reader, out _) != true)
+            {
+                _reader.ReadPointer(ExtraClasses, _readBody, allowNull: false, allowBackReference: false);
+            }
+
+            SkipDoubles(12);
+            // The last asset light may also omit the thirteenth double. Only accept
+            // that boundary when the partition metadata starts at the exact offset.
+            if (hasAsset && !hasFollowingLight && HasLoaderAfterShortLight(_reader.RemainingData))
+            {
+                return Dropped;
+            }
+
+            int next = _reader.Next;
+            if (!hasAsset || !hasFollowingLight || !_reader.NextWordsAre([next, 27, 1, next + 1, 185]))
+            {
+                _reader.ReadDouble();
+            }
+
+            return Dropped;
+        }
+
+        private static bool HasLoaderAfterShortLight(ReadOnlySpan<byte> tail)
+        {
+            // Three doubles, a word, then the length-prefixed loader name.
+            const int lengthOffset = 3 * sizeof(double) + sizeof(int);
+            const int nameOffset = lengthOffset + sizeof(int);
+            ReadOnlySpan<byte> prefix = "LcNwcLoaderPlugin:"u8;
+            if (tail.Length < nameOffset + prefix.Length)
+            {
+                return false;
+            }
+
+            int length = BinaryPrimitives.ReadInt32LittleEndian(tail[lengthOffset..]);
+            return length > prefix.Length && length <= tail.Length - nameOffset
+                && tail[nameOffset..].StartsWith(prefix);
+        }
+
+        private void SkipDoubles(int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                _reader.ReadDouble();
+            }
+        }
+
+        // Expanded size, property references and height of a node with these children; children finish before their parent, so theirs are known.
+        private (long Size, long PropertyReferences, int Height) Measure(Node[] children, long ownProperties)
+        {
+            long size = 1;
+            long propertyReferences = ownProperties;
+            int height = 0;
+            foreach (var child in children)
+            {
+                size = checked(size + child.Size);
+                propertyReferences = checked(propertyReferences + child.PropertyReferences);
+                height = Math.Max(height, child.Height);
+            }
+
+            height++;
+            if (size > MaxExpandedNodes)
+            {
+                throw _reader.Fail($"expanded tree exceeds {MaxExpandedNodes} nodes");
+            }
+
+            // Each occurrence copies its node's tab references and records, so a small DAG over a property-heavy leaf multiplies them.
+            if (propertyReferences > _maxExpandedPropertyReferences)
+            {
+                throw _reader.Fail($"expanded tree exceeds {_maxExpandedPropertyReferences} property references");
+            }
+
+            if (height > LcObjectReader.MaxNestingDepth)
+            {
+                throw _reader.Fail($"expanded tree exceeds {LcObjectReader.MaxNestingDepth} levels");
+            }
+
+            return (size, propertyReferences, height);
+        }
+
+        private Username ReadUsername() => (Username)_reader.ReadPointer(UsernameClasses, _readBody, allowNull: false)!;
+
+        private Username ReadUsernameBody()
+        {
+            int id = _reader.Next - 1;
+            string? display = _reader.ReadString();
+            return new Username(id, display, _reader.ReadString());
+        }
+
+        // Class 86 (docs/format-notes.md §2.2): [str name][ptr username][i32 flags][i32 n] n x ([ptr key][i32 type][value]); one record per item.
+        private NwcPropertyTab ReadPropertyTab()
+        {
+            string? name = _reader.ReadString();
+            var username = ReadUsername();
+            _reader.ReadInt32();
+            string tab = name ?? username.Display ?? "";
+
+            // An item is at least a back-referenced key and the type; the list grows as items are read, not from the count.
+            int count = _reader.ReadCount(12);
+            var records = new List<NwcPropertyRecord>();
+            for (int i = 0; i < count; i++)
+            {
+                var key = ReadUsername();
+                int type = _reader.ReadInt32();
+                long? wideInteger = type == 15 ? _reader.ReadInt64() : null;
+                string? value = type switch
+                {
+                    0 => null,
+                    1 or 6 or 7 or 10 or 11 => _reader.ReadDouble().ToString(CultureInfo.InvariantCulture),
+                    2 or 3 => _reader.ReadInt32().ToString(CultureInfo.InvariantCulture),
+                    4 or 9 => _reader.ReadString(),
+                    5 => FormatUnixSeconds(_reader.ReadInt64()),
+                    8 => ReadUsername().Display,
+                    12 => string.Create(CultureInfo.InvariantCulture, $"({_reader.ReadDouble()}, {_reader.ReadDouble()}, {_reader.ReadDouble()})"),
+                    13 => string.Create(CultureInfo.InvariantCulture, $"({_reader.ReadDouble()}, {_reader.ReadDouble()})"),
+                    15 => wideInteger?.ToString(CultureInfo.InvariantCulture),
+                    _ => throw _reader.Fail($"property value type {type} is unknown"),
+                };
+                records.Add(new NwcPropertyRecord
+                {
+                    FirstInt = key.Id,
+                    Tag = 52,
+                    Name = key.Display ?? "",
+                    Class = tab,
+                    ValueType = type,
+                    Value = value,
+                    IntValue = wideInteger,
+                    TabInternalName = username.Internal,
+                    InternalName = key.Internal,
+                });
+            }
+
+            return new NwcPropertyTab
+            {
+                Name = tab, InternalName = username.Internal,
+                Properties = _properties?.Save(tab, username.Internal, records) ?? records,
+            };
+        }
+
+        // Class 66 (docs/format-notes.md §2.2.1): [str name = null][ptr 52 key][i32 flags] PAD8 [i64 value in 1..2^31-1],
+        // a one-property tab named by its key.
+        private NwcPropertyTab ReadElementId()
+        {
+            if (_reader.ReadString() is not null)
+            {
+                throw _reader.Fail("class-66 name is not null");
+            }
+
+            var key = ReadUsername();
+            int flags = _reader.ReadInt32();
+            bool dwgHandle = key.Internal == "LcOpDwgEntityAttrib";
+            bool legacyFlags = flags is 0x01000000 or 0x00020000;
+            if (!legacyFlags && !(dwgHandle && flags is (0 or 0x02000000 or 0x03000000)))
+            {
+                throw _reader.Fail($"class-66 flags {flags:X8} are not 01000000 or 00020000");
+            }
+
+            long value = _reader.ReadInt64();
+            bool fitsLegacyRange = value is >= 1 and <= int.MaxValue;
+            if (!dwgHandle && !fitsLegacyRange)
+            {
+                throw _reader.Fail($"class-66 value {value} is outside 1..{int.MaxValue}");
+            }
+
+            bool wideHandle = dwgHandle && !(legacyFlags && fitsLegacyRange);
+            return SingleProperty(key, wideHandle ? 15 : 2, value.ToString(CultureInfo.InvariantCulture), wideHandle ? value : null);
+        }
+
+        // Class 70 stores a string value in the name field, followed by its key and flags.
+        private NwcPropertyTab ReadStringProperty()
+        {
+            string? value = _reader.ReadString();
+            var key = ReadUsername();
+            _reader.ReadInt32();
+            return SingleProperty(key, 4, value);
+        }
+
+        // Class 76 keeps its optional label and its text value in separate strings.
+        private NwcPropertyTab ReadTextProperty()
+        {
+            string? label = _reader.ReadString();
+            var key = ReadUsername();
+            _reader.ReadInt32();
+            return SingleProperty(key, 4, _reader.ReadString(), label: label);
+        }
+
+        // Legacy class 98: an unnamed attribute with one named group of vectors (8) and points (9).
+        private NwcPropertyTab ReadPlaneProperty()
+        {
+            int id = _reader.Next - 1;
+            if (_reader.ReadString() is not null || !_reader.NextWordsAre([0, 0, 1]))
+            {
+                throw _reader.Fail("unsupported class-98 plane header");
+            }
+
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            string tab = _reader.ReadString() ?? throw _reader.Fail("class-98 group name is null");
+            int count = _reader.ReadCount(32);
+            var records = new List<NwcPropertyRecord>();
+            for (int i = 0; i < count; i++)
+            {
+                string name = _reader.ReadString() ?? throw _reader.Fail("class-98 field name is null");
+                if (_reader.ReadInt32() is not (8 or 9))
+                {
+                    throw _reader.Fail("class-98 field is not a vector or point");
+                }
+
+                double x = _reader.ReadDouble(), y = _reader.ReadDouble(), z = _reader.ReadDouble();
+                if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+                {
+                    throw _reader.Fail("class-98 coordinates are not finite");
+                }
+
+                records.Add(new NwcPropertyRecord
+                {
+                    FirstInt = id,
+                    Tag = 98,
+                    Name = name,
+                    Class = tab,
+                    ValueType = 12,
+                    Value = string.Create(CultureInfo.InvariantCulture, $"({x}, {y}, {z})"),
+                });
+            }
+
+            return new NwcPropertyTab { Name = tab, Properties = records };
+        }
+
+        private static NwcPropertyTab SingleProperty(Username key, int valueType, string? value, long? intValue = null, string? label = null)
+        {
+            string name = label ?? key.Display ?? "";
+            var record = new NwcPropertyRecord
+            {
+                FirstInt = key.Id,
+                Tag = 52,
+                Name = name,
+                Class = name,
+                ValueType = valueType,
+                Value = value,
+                IntValue = intValue,
+                TabInternalName = key.Internal,
+                InternalName = key.Internal,
+            };
+            return new NwcPropertyTab { Name = name, InternalName = key.Internal, Properties = [record] };
+        }
+
+        // The DWG form inserts a username and a zero word before its fourteen doubles.
+        private Material ReadMaterial()
+        {
+            var material = new Material(_reader.ReadString());
+            if (_reader.NextIsPointer(52))
+            {
+                ReadUsername();
+                if (_reader.ReadInt32() != 0)
+                {
+                    throw _reader.Fail("class-31 material marker is not 0");
+                }
+
+                SkipDoubles(14);
+            }
+            else
+            {
+                SkipDoubles(15);
+            }
+
+            return material;
+        }
+
+        // Classes 40 and 41: [str name][i32 X or DWG username pointer][i32 flags], then the pose.
+        private NwcTransform ReadTransform(int doubles)
+        {
+            string? name = _reader.ReadString();
+            if (name is null && _reader.NextIsPointer(52))
+            {
+                ReadUsername();
+            }
+            else
+            {
+                _reader.ReadInt32();
+            }
+
+            _reader.ReadInt32();
+            double tx = _reader.ReadDouble();
+            double ty = _reader.ReadDouble();
+            double tz = _reader.ReadDouble();
+
+            Quaterniond rotation = Quaterniond.Identity;
+            if (doubles == 7)
+            {
+                double qx = _reader.ReadDouble();
+                double qy = _reader.ReadDouble();
+                double qz = _reader.ReadDouble();
+                double qw = _reader.ReadDouble();
+                rotation = new Quaterniond(qx, qy, qz, qw).Normalized();
+            }
+
+            return new NwcTransform
+            {
+                Id = 0,
+                Translation = new Vector3d(tx, ty, tz),
+                Rotation = rotation,
+                Scale = 1.0,
+            };
+        }
+
+        // Class 39: [str name][i32 X or DWG username pointer][i32 flags][9 + 3 doubles][i32 reverses].
+        private NwcTransform ReadMatrix()
+        {
+            string? name = _reader.ReadString();
+            if (name is null && _reader.NextIsPointer(52))
+            {
+                ReadUsername();
+            }
+            else
+            {
+                _reader.ReadInt32();
+            }
+
+            _reader.ReadInt32();
+
+            double m00 = _reader.ReadDouble();
+            double m01 = _reader.ReadDouble();
+            double m02 = _reader.ReadDouble();
+            double m10 = _reader.ReadDouble();
+            double m11 = _reader.ReadDouble();
+            double m12 = _reader.ReadDouble();
+            double m20 = _reader.ReadDouble();
+            double m21 = _reader.ReadDouble();
+            double m22 = _reader.ReadDouble();
+
+            double tx = _reader.ReadDouble();
+            double ty = _reader.ReadDouble();
+            double tz = _reader.ReadDouble();
+
+            int reverses = _reader.ReadInt32();
+
+            double det = m00 * (m11 * m22 - m12 * m21)
+                       - m01 * (m10 * m22 - m12 * m20)
+                       + m02 * (m10 * m21 - m11 * m20);
+
+            double len0 = Math.Sqrt(m00 * m00 + m01 * m01 + m02 * m02);
+            double len1 = Math.Sqrt(m10 * m10 + m11 * m11 + m12 * m12);
+            double len2 = Math.Sqrt(m20 * m20 + m21 * m21 + m22 * m22);
+            double maxLen = Math.Max(len0, Math.Max(len1, len2));
+
+            if (maxLen == 0.0)
+            {
+                return new NwcTransform
+                {
+                    Id = 0,
+                    Translation = new Vector3d(tx, ty, tz),
+                    Rotation = Quaterniond.Identity,
+                    Scale = 0.0,
+                    Matrix =
+                    [
+                        0.0, 0.0, 0.0, 0.0,
+                        0.0, 0.0, 0.0, 0.0,
+                        0.0, 0.0, 0.0, 0.0,
+                        tx,  ty,  tz,  1.0,
+                    ],
+                };
+            }
+
+            double minLen = Math.Min(len0, Math.Min(len1, len2));
+            bool uniformLengths = (maxLen - minLen) <= 1e-6 * maxLen;
+
+            double dot01 = m00 * m10 + m01 * m11 + m02 * m12;
+            double dot02 = m00 * m20 + m01 * m21 + m02 * m22;
+            double dot12 = m10 * m20 + m11 * m21 + m12 * m22;
+            double maxDot = Math.Max(Math.Abs(dot01), Math.Max(Math.Abs(dot02), Math.Abs(dot12)));
+            bool orthogonal = maxDot <= 1e-5 * maxLen * maxLen;
+
+            bool nonZeroDet = Math.Abs(det) > 0.0;
+
+            if (uniformLengths && orthogonal && nonZeroDet)
+            {
+                double mag = (len0 + len1 + len2) / 3.0;
+                double scale = (reverses != 0 || det < 0) ? -mag : mag;
+                double invScale = 1.0 / scale;
+
+                var rotation = Quaterniond.FromRotationMatrix(
+                    m00 * invScale, m01 * invScale, m02 * invScale,
+                    m10 * invScale, m11 * invScale, m12 * invScale,
+                    m20 * invScale, m21 * invScale, m22 * invScale);
+
+                return new NwcTransform
+                {
+                    Id = 0,
+                    Translation = new Vector3d(tx, ty, tz),
+                    Rotation = rotation,
+                    Scale = scale,
+                };
+            }
+
+            // General affine matrix (non-uniform scale, shear, or singular) that cannot be represented
+            // by a uniform Scale + unit Quaternion. Store the exact 4x4 matrix.
+            double[] fullMatrix =
+            [
+                m00, m01, m02, 0.0,
+                m10, m11, m12, 0.0,
+                m20, m21, m22, 0.0,
+                tx,  ty,  tz,  1.0,
+            ];
+
+            return new NwcTransform
+            {
+                Id = 0,
+                Translation = new Vector3d(tx, ty, tz),
+                Rotation = Quaterniond.Identity,
+                Scale = (reverses != 0 || det < 0) ? -1.0 : 1.0,
+                Matrix = fullMatrix,
+            };
+        }
+
+        // Class 79: [str][i32][i32][i32 n] n x ([str][str][ptr][i32 pts][3 pts f64]), no trailing int per item.
+        private List<NwcHyperlink> ReadHyperlinks()
+        {
+            _reader.ReadString();
+            _reader.ReadInt32();
+            _reader.ReadInt32();
+            int count = _reader.ReadCount(16);
+            var list = new List<NwcHyperlink>(count);
+            for (int i = 0; i < count; i++)
+            {
+                string name = _reader.ReadString() ?? string.Empty;
+                string url = _reader.ReadString() ?? string.Empty;
+
+                // In a LcOaPartitionProps root the item is class 52, so no node can start there (docs/format-notes.md §2.2.1). In the
+                // hierarchy the item pointer's class family was not measured, so any class this parser knows, or null, is accepted.
+                object? catObj = _reader.ReadPointer(_partitionProps is null ? UsernameClasses : KnownClasses, _readBody);
+                string? category = catObj switch
+                {
+                    Username u => !string.IsNullOrEmpty(u.Display) ? u.Display : u.Internal,
+                    _ => null,
+                };
+                int points = _reader.ReadCount(24);
+                var link = new NwcHyperlink
+                {
+                    Name = name,
+                    Url = url,
+                    Category = category,
+                };
+                for (int p = 0; p < points; p++)
+                {
+                    double x = _reader.ReadDouble();
+                    double y = _reader.ReadDouble();
+                    double z = _reader.ReadDouble();
+                    link.AttachmentPoints.Add(new Vector3d(x, y, z));
+                }
+
+                list.Add(link);
+            }
+
+            return list;
+        }
+
+        // Class 97 is a legacy appearance attribute with five counted lists of named groups.
+        private object ReadLegacyAppearance()
+        {
+            _reader.ReadString();
+            if (_reader.ReadInt32() != 0 || _reader.ReadInt32() != 0)
+            {
+                throw _reader.Fail("unsupported class-97 appearance header");
+            }
+
+            for (int list = 0; list < 5; list++)
+            {
+                int groups = _reader.ReadCount(8);
+                for (int group = 0; group < groups; group++)
+                {
+                    _reader.ReadString();
+                    int fields = _reader.ReadCount(12);
+                    for (int field = 0; field < fields; field++)
+                    {
+                        _reader.ReadString();
+                        int type = _reader.ReadInt32();
+                        switch (type)
+                        {
+                            case 3: SkipDoubles(1); break;
+                            case 7: SkipDoubles(3); break;
+                            case 10: _reader.ReadString(); break;
+                            default: throw _reader.Fail($"unsupported class-97 field type {type}");
+                        }
+                    }
+                }
+            }
+
+            return Dropped;
+        }
+
+        // Class 200: [str name][i32 X][i32 Y] followed by an inline or shared asset, or a selector.
+        private object ReadExtra()
+        {
+            _reader.ReadString();
+            int x = _reader.ReadInt32();
+            int y = _reader.ReadInt32();
+            // The selector 1 is followed by a zero in the observed layout. Asset back-references use a nonzero id.
+            if (x == 0 && y == 0 && (_reader.PeekInt32() == 0 || _reader.NextWordsAre([1, 0])))
+            {
+                _reader.ReadInt32();
+            }
+            else if (_reader.NextIsPointer(182) || _sharedNodes?.TryReadMaterial(_reader, out _) != true)
+            {
+                _reader.ReadPointer(NodeAssetClasses, _readBody, allowNull: false);
+            }
+
+            return Dropped;
+        }
+    }
+
+    // The LcOaPartitionProps roots (docs/format-notes.md §2.2.1), read on demand from the first null attribute slot:
+    // the n-th null attribute slot of the hierarchy takes the n-th root of stream 0, then stream 1, and so on.
+    private sealed class PartitionRoots
+    {
+        private readonly LcObjectReader _hierarchy;
+        private readonly PropertySpool? _properties;
+        private readonly int[] _counts;
+        private readonly Func<IReadOnlyList<byte[]>?> _source;
+        private IReadOnlyList<byte[]> _streams = [];
+        private long _unread;
+        private bool _checked;
+        private int _slots;
+
+        // The current stream, the roots read from it and its parser; the streams before it are read and ended.
+        private int _stream;
+        private int _taken;
+        private Parser? _current;
+
+        public PartitionRoots(LcObjectReader hierarchy, int[] counts, Func<IReadOnlyList<byte[]>?> source, PropertySpool? properties)
+        {
+            _properties = properties;
+            _hierarchy = hierarchy;
+            _counts = counts;
+            _source = source;
+            _unread = counts.Sum(c => (long)c);
+        }
+
+        /// <summary>The root of the next null attribute slot.</summary>
+        public object Take()
+        {
+            Check();
+            _slots++;
+            if (_stream == _streams.Count)
+            {
+                throw _hierarchy.Fail($"null attribute slot {_slots} has no {PropsSegment} root");
+            }
+
+            object root = Current().ReadPartitionRoot();
+            _taken++;
+            _unread--;
+            EndReadStreams();
+            return root;
+        }
+
+        /// <summary>After the hierarchy tail: every root filled a slot. Each stream was ended after its last root, or when passed.</summary>
+        public void End()
+        {
+            Check();
+            if (_unread > 0)
+            {
+                throw _hierarchy.Fail($"{_unread} {PropsSegment} roots fill no null attribute slot");
+            }
+        }
+
+        private void Check()
+        {
+            if (_checked)
+            {
+                return;
+            }
+
+            _checked = true;
+            var streams = _source();
+            if (streams is null)
+            {
+                if (_unread > 0)
+                {
+                    throw _hierarchy.Fail($"the header names {_unread} {PropsSegment} roots, but the file has no {PropsSegment} segment");
+                }
+
+                return;
+            }
+
+            if (streams.Count != _counts.Length)
+            {
+                throw new InvalidDataException($"{PropsSegment}: {streams.Count} root streams, but the hierarchy header names {_counts.Length}");
+            }
+
+            _streams = streams;
+            EndReadStreams();
+        }
+
+        // Ends the current stream while all its roots are read, so a stream with no roots is ended when passed.
+        private void EndReadStreams()
+        {
+            while (_stream < _streams.Count && _taken == _counts[_stream])
+            {
+                Current().ReadEnd();
+                _stream++;
+                _taken = 0;
+                _current = null;
+            }
+        }
+
+        private Parser Current() => _current ??= new Parser(new LcObjectReader(_streams[_stream], $"{PropsSegment} stream {_stream}"), 0, null, properties: _properties);
+    }
+}

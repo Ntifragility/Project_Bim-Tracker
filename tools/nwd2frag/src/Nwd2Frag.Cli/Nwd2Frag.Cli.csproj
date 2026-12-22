@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <RootNamespace>Nwd2Frag.Cli</RootNamespace>
+    <AssemblyName>nwd2frag</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Nwd2Frag.Tests" />
+    <ProjectReference Include="..\Nwd2Frag.Core\Nwd2Frag.Core.csproj" />
+  </ItemGroup>
+
+</Project>

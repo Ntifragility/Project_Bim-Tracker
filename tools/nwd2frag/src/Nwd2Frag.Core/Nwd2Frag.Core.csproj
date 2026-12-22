@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Nwd2Frag.Core</RootNamespace>
+    <AssemblyName>Nwd2Frag.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Google.FlatBuffers" Version="24.3.25" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\vendor\NwcIO\src\NwcIO\NwcIO.csproj" />
+  </ItemGroup>
+
+</Project>

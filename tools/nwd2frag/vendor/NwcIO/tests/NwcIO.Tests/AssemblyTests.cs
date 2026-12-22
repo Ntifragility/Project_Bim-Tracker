@@ -1,0 +1,658 @@
+using NwcIO.Model;
+using Xunit;
+
+namespace NwcIO.Tests;
+
+public class AssemblyTests
+{
+    [Fact]
+    public void ToNwfManifest_StreamOpenedModelsFallBackToSourcePaths()
+    {
+        using var firstStream = new MemoryStream();
+        using var secondStream = new MemoryStream();
+        CreateComponentModel("Original-A.rvt", 1, 0).Save(firstStream);
+        CreateComponentModel("Original-B.ifc", 2, 10).Save(secondStream);
+        firstStream.Position = 0;
+        secondStream.Position = 0;
+        var first = NwcDocument.Open(firstStream);
+        var second = NwcDocument.Open(secondStream);
+        var assembly = NwcAssembly.Create("Federation", first, second);
+
+        var manifest = assembly.ToNwfManifest();
+
+        Assert.Collection(manifest.ModelPaths,
+            path => Assert.Equal("Original-A.rvt", path),
+            path => Assert.Equal("Original-B.ifc", path));
+        Assert.Equal(assembly.Models.Count, manifest.ModelPaths.Count);
+    }
+
+    [Fact]
+    public void SaveNwf_UsesLoadedCachePathsRelativeToManifest()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "nwcio-manifest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var first = Path.Combine(directory, "A.nwc");
+            var second = Path.Combine(directory, "B.nwd");
+            CreateComponentModel("Original-A.rvt", 1, 0).Save(first);
+            CreateComponentModel("Original-B.ifc", 2, 10).Save(second);
+            var assembly = NwcAssembly.Create("Federation", NwcDocument.Open(first), NwcDocument.Open(second));
+
+            Assert.Equal(new[] { first, second }, assembly.ToNwfManifest().ModelPaths);
+            var path = Path.Combine(directory, "manifests", "project.nwf.xml");
+            assembly.SaveNwf(path);
+            var manifest = Model.Clash.NwcNwfManifest.Open(path);
+            Assert.Equal(new[] { Path.Combine("..", "A.nwc"), Path.Combine("..", "B.nwd") }, manifest.ModelPaths);
+            foreach (var modelPath in manifest.ModelPaths)
+            {
+                var reopened = NwcDocument.Open(Path.Combine(Path.GetDirectoryName(path)!, modelPath));
+                Assert.Single(reopened.Meshes);
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ToNwfManifest_CopiesAssemblySetsAndModelAppearanceRules()
+    {
+        var first = CreateComponentModel("A.rvt", 1, 0);
+        var second = CreateComponentModel("B.rvt", 2, 10);
+        first.AppearanceProfiler = new Model.Appearance.NwcAppearanceProfiler();
+        second.AppearanceProfiler = new Model.Appearance.NwcAppearanceProfiler();
+        var ruleA = new Model.Appearance.NwcAppearanceRule { Name = "A" };
+        var ruleB = new Model.Appearance.NwcAppearanceRule { Name = "B" };
+        first.AppearanceProfiler.Rules.Add(ruleA);
+        second.AppearanceProfiler.Rules.Add(ruleB);
+        var assembly = NwcAssembly.Create("Federation", first, second);
+        var selection = new Model.Sets.NwcSelectionSet("Selected", [1]);
+        assembly.SelectionSets.Add(selection);
+
+        var manifest = assembly.ToNwfManifest();
+
+        Assert.Same(selection, Assert.Single(manifest.Sets));
+        Assert.Equal(new[] { ruleA, ruleB }, manifest.AppearanceProfiler.Rules);
+        Assert.Equal(assembly.SavedViewpoints, manifest.SavedViewpoints);
+        Assert.Equal(new[] { first.FileInfo.SourcePath, second.FileInfo.SourcePath }, manifest.ModelPaths);
+    }
+
+    [Fact]
+    public void Create_CombinesMultipleDocumentsIntoFederatedAssembly()
+    {
+        var meshA = new NwcMesh
+        {
+            Id = 1,
+            Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+            Indices = [0, 1, 2],
+            BoundingBox = new BoundingBox3d(new(0, 0, 0), new(1, 1, 0)),
+        };
+
+        var meshB = new NwcMesh
+        {
+            Id = 2,
+            Vertices = [new(10, 0, 0), new(11, 0, 0), new(10, 1, 0)],
+            Indices = [0, 1, 2],
+            BoundingBox = new BoundingBox3d(new(10, 0, 0), new(11, 1, 0)),
+        };
+
+        var docA = CreateMockDocument("Model_A.rvt", [meshA]);
+        var docB = CreateMockDocument("Model_B.rvt", [meshB]);
+
+        var assembly = NwcAssembly.Create("FederatedCampus", docA, docB);
+
+        Assert.Equal("FederatedCampus", assembly.Name);
+        Assert.Equal(2, assembly.Models.Count);
+        Assert.Equal(2, assembly.AllMeshes.Count);
+        Assert.Equal(2, assembly.RootNode.Children.Count);
+
+        // Overall bounds should encompass both meshes from X=0 to X=11
+        Assert.Equal(0.0, assembly.BoundingBox.Min.X);
+        Assert.Equal(11.0, assembly.BoundingBox.Max.X);
+
+        // BVH Spatial index on assembly
+        var hits = assembly.SpatialIndex.QueryBox(new BoundingBox3d(new(9, -1, -1), new(12, 2, 1)));
+        Assert.Single(hits);
+        Assert.Equal(2, hits[0].Id);
+    }
+
+    [Fact]
+    public void FindClashes_DetectsInterferingMeshes()
+    {
+        // Two meshes in different documents occupying the same volume [0, 1]^3
+        var meshA = new NwcMesh
+        {
+            Id = 10,
+            Vertices = [new(0, 0, 0), new(2, 0, 0), new(0, 2, 0)],
+            Indices = [0, 1, 2],
+            BoundingBox = new BoundingBox3d(new(0, 0, 0), new(2, 2, 0)),
+        };
+
+        var meshB = new NwcMesh
+        {
+            Id = 20,
+            Vertices = [new(1, 1, 0), new(3, 1, 0), new(1, 3, 0)],
+            Indices = [0, 1, 2],
+            BoundingBox = new BoundingBox3d(new(1, 1, 0), new(3, 3, 0)),
+        };
+
+        var docA = CreateMockDocument("Architecture.rvt", [meshA]);
+        var docB = CreateMockDocument("Structure.rvt", [meshB]);
+
+        var assembly = NwcAssembly.Create("Coordination", docA, docB);
+
+        var clashes = assembly.FindClashes();
+
+        Assert.Single(clashes);
+        var clash = clashes[0];
+        Assert.Equal(10, clash.MeshA.Id);
+        Assert.Equal(20, clash.MeshB.Id);
+        // Overlap box should be [1, 2] in X and Y
+        Assert.Equal(1.0, clash.IntersectionBox.Min.X);
+        Assert.Equal(2.0, clash.IntersectionBox.Max.X);
+    }
+
+    [Theory]
+    [InlineData(0.0005, 0.001, 1)]
+    [InlineData(0.0005, 0.0, 0)]
+    public void FindClashes_ToleranceReportsNearMissAtTheGap(double gap, double tolerance, int expected)
+    {
+        var meshA = new NwcMesh
+        {
+            Id = 10,
+            Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 1)],
+            Indices = [0, 1, 2],
+            BoundingBox = new BoundingBox3d(new(0, 0, 0), new(1, 1, 1)),
+        };
+        var meshB = new NwcMesh
+        {
+            Id = 20,
+            Vertices = [new(0, 0, 1 + gap), new(1, 0, 1 + gap), new(0, 1, 2)],
+            Indices = [0, 1, 2],
+            BoundingBox = new BoundingBox3d(new(0, 0, 1 + gap), new(1, 1, 2)),
+        };
+
+        var assembly = NwcAssembly.Create("Coordination", CreateMockDocument("A.rvt", [meshA]), CreateMockDocument("B.rvt", [meshB]));
+
+        var clashes = assembly.FindClashes(tolerance);
+
+        Assert.Equal(expected, clashes.Count);
+        if (expected == 1)
+        {
+            Assert.Equal(1 + gap / 2, clashes[0].IntersectionBox.Center.Z, 9); // middle of the gap, not of the element centres
+        }
+    }
+
+    private static NwcDocument CreateMockDocument(string sourceName, IReadOnlyList<NwcMesh> meshes)
+    {
+        // Synthetic minimal container with PartitionHeader
+        using var ms = new MemoryStream();
+        ms.Write("#LcUStream-V1.1 binary double release C lichunk-008\n"u8);
+
+        // Zlib stream containing PartitionHeader
+        using var zlibMs = new MemoryStream();
+        using (var deflater = new System.IO.Compression.ZLibStream(zlibMs, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            using var w = new BinaryWriter(deflater);
+            w.Write((long)7);
+            byte[] nameBytes = System.Text.Encoding.UTF8.GetBytes(sourceName);
+            w.Write(nameBytes.Length);
+            w.Write(nameBytes);
+            w.Write(-1);
+            w.Write((long)1692371995); // timestamp
+            w.Write((long)1024);       // length
+            byte[] pluginBytes = System.Text.Encoding.UTF8.GetBytes("LcNwcLoaderPlugin:mock");
+            w.Write(pluginBytes.Length);
+            w.Write(pluginBytes);
+        }
+
+        ms.Write(zlibMs.ToArray());
+        byte[] containerBytes = ms.ToArray();
+
+        string tempPath = Path.Combine(Path.GetTempPath(), $"mock_{Guid.NewGuid():N}.nwc");
+        try
+        {
+            File.WriteAllBytes(tempPath, containerBytes);
+            var doc = NwcDocument.Open(tempPath, new NwcReaderOptions { ReadMeshes = false });
+
+            // Assign the meshes to the mock document via reflection or custom assembly creation
+            var prop = typeof(NwcDocument).GetProperty(nameof(NwcDocument.Meshes));
+            var backingField = typeof(NwcDocument).GetFields(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .FirstOrDefault(f => f.Name.Contains("Meshes", StringComparison.OrdinalIgnoreCase));
+            if (backingField is not null)
+            {
+                backingField.SetValue(doc, meshes);
+            }
+
+            return doc;
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public void Create_OverlappingMeshIds_MapsMeshesToSourceModels()
+    {
+        var first = CreateComponentModel("A.nwc", 0, 0);
+        var second = CreateComponentModel("B.nwc", 0, 20);
+
+        var assembly = NwcAssembly.Create("Fed", first, second);
+
+        var meshA = Assert.Single(first.Meshes);
+        var meshB = Assert.Single(second.Meshes);
+        Assert.Equal(0, assembly.GetModelIndex(meshA));
+        Assert.Equal(1, assembly.GetModelIndex(meshB));
+        Assert.Same(first, assembly.GetModelOf(meshA));
+        Assert.Same(second, assembly.GetModelOf(meshB));
+        Assert.Equal(-1, assembly.GetModelIndex(new NwcMesh { Id = 99, Vertices = [], Indices = [] }));
+        Assert.Null(assembly.GetModelOf(new NwcMesh { Id = 99, Vertices = [], Indices = [] }));
+
+        // The synthetic assembly root and fallback model nodes use negative ids,
+        // so they cannot collide with document roots (id 0).
+        Assert.Equal(-1, assembly.RootNode.Id);
+        Assert.All(assembly.RootNode.Children, node =>
+            Assert.True(node.Id < 0, $"Synthetic node id {node.Id} must not collide with a document root."));
+    }
+
+    [Fact]
+    public void SaveObj_PrefixesObjectNamesWithSourceModelWhenMeshIdsRepeat()
+    {
+        var assembly = NwcAssembly.Create("Fed",
+            CreateComponentModel("A.nwc", 0, 0),
+            CreateComponentModel("B.nwc", 0, 20));
+        string path = Path.Combine(Path.GetTempPath(), "nwcio-asm-" + Guid.NewGuid().ToString("N") + ".obj");
+        try
+        {
+            assembly.SaveObj(path);
+
+            string obj = File.ReadAllText(path);
+            Assert.Contains("o M1_A/Mesh_0", obj);
+            Assert.Contains("o M2_B/Mesh_0", obj);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    private static NwcDocument CreateTreeModel(string sourcePath, double x, string layerName, bool withSet = false)
+    {
+        var root = new NwcNode { Id = 0, Name = Path.GetFileNameWithoutExtension(sourcePath), Class = "Model" };
+        root.Children.Add(new NwcNode { Id = 1, Name = layerName, Class = "LcRevitLayer" });
+        var builder = new NwcDocumentBuilder()
+            .SetFileInfo(sourcePath, "LcIfcLoader")
+            .AddMesh(new NwcMesh
+            {
+                Id = 0,
+                Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+                Indices = [0, 1, 2],
+                BoundingBox = new BoundingBox3d(new(0, 0, 0), new(1, 1, 0)),
+                Transform = new NwcTransform { Id = 100, Translation = new(x, 0, 0) },
+            })
+            .AddGuid(Guid.NewGuid())
+            .SetRootNode(root);
+        if (withSet)
+        {
+            builder.AddSelectionSet(new Model.Sets.NwcSelectionSet("Own", [1]));
+        }
+        return builder.Build();
+    }
+
+    [Fact]
+    public void SaveNwc_KeepsModelTreesTransformsAndAssemblySetsUnderNeutralOrigin()
+    {
+        var assembly = NwcAssembly.Create("Fed", CreateTreeModel("A.ifc", 0, "Level A"), CreateTreeModel("B.ifc", 20, "Level B"));
+        assembly.SelectionSets.Add(new Model.Sets.NwcSelectionSet("Everything") { NodePaths = { "Fed/A" } });
+        assembly.TimeLiner = new Model.TimeLiner.NwcTimeLinerSchedule();
+        assembly.TimeLiner.Tasks.Add(new Model.TimeLiner.NwcTimeLinerTask("t1", "Pour", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1)));
+        string path = Path.Combine(Path.GetTempPath(), "nwcio-asm-" + Guid.NewGuid().ToString("N") + ".nwc");
+        try
+        {
+            assembly.SaveNwc(path);
+
+            var reopened = NwcDocument.Open(path);
+            Assert.Equal("LcOpNwcIOAssembly", reopened.FileInfo.LoaderPlugin);
+            Assert.Equal("Fed.nwc", reopened.FileInfo.SourcePath);
+            Assert.Equal(2, reopened.Meshes.Count);
+            Assert.Equal("0,20", string.Join(",", reopened.Meshes.Select(m => m.Transform!.Translation.X)));
+            Assert.Equal(2, reopened.Guids.Count);
+            Assert.Equal("Fed", reopened.RootNode!.Name);
+            Assert.Equal("A,B", string.Join(",", reopened.RootNode.Children.Select(c => c.Name)));
+            Assert.Equal("Level A,Level B", string.Join(",", reopened.RootNode.Children.Select(c => Assert.Single(c.Children).Name)));
+            var set = Assert.IsType<Model.Sets.NwcSelectionSet>(Assert.Single(reopened.SelectionSets));
+            Assert.Equal("Everything", set.Name);
+            Assert.Equal("A", Assert.Single(set.ResolveNodes(reopened)).Name);
+            Assert.Equal("Pour", Assert.Single(reopened.TimeLiner!.Tasks).Name);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ToDocument_NumbersTreeUniquelyLeavesAssemblyUntouchedAndSkipsModelSets()
+    {
+        var first = CreateTreeModel("A.ifc", 0, "Level A", withSet: true);
+        var second = CreateTreeModel("B.ifc", 20, "Level B");
+        var assembly = NwcAssembly.Create("Fed", first, second);
+
+        var document = assembly.ToDocument();
+
+        var ids = new List<int>();
+        void Collect(NwcNode node) { ids.Add(node.Id); node.Children.ForEach(Collect); }
+        Collect(document.RootNode!);
+        Assert.Equal(Enumerable.Range(0, 5), ids);
+        Assert.Equal(-1, assembly.RootNode.Id);
+        Assert.Equal(0, second.RootNode!.Id);
+        Assert.Empty(document.SelectionSets);
+        Assert.Null(document.TimeLiner);
+    }
+
+    [Theory]
+    [InlineData(NwcLengthUnit.Feet)]
+    [InlineData(NwcLengthUnit.Unknown)]
+    public void ToDocument_DoesNotAssignOneScaleToDifferentOrUnknownUnits(NwcLengthUnit secondUnit)
+    {
+        var metric = NwcDocument.Create(fileInfo: new() { LengthUnit = NwcLengthUnit.Meters });
+        var other = NwcDocument.Create(fileInfo: new() { LengthUnit = secondUnit });
+        Assert.Equal(NwcLengthUnit.Unknown, NwcAssembly.Create("Mixed", metric, other).ToDocument().LengthUnit);
+    }
+
+    [Fact]
+    public void ToDocument_RemapsUnownedGeometryAndLeavesUnindexedMeshesIndependent()
+    {
+        static NwcMesh Mesh(int index) => new() { Id = 9, GeometryIndex = index, Vertices = [new(0, 0, 0)], IsPointSet = true, Indices = [] };
+        var first = NwcDocument.Create(meshes: [Mesh(42), Mesh(42)]);
+        var second = NwcDocument.Create(meshes: [Mesh(42), Mesh(-1)]);
+
+        var meshes = NwcAssembly.Create("Combined", first, second).ToDocument().Meshes;
+
+        Assert.Equal(meshes[0].GeometryIndex, meshes[1].GeometryIndex);
+        Assert.NotEqual(meshes[0].GeometryIndex, meshes[2].GeometryIndex);
+        Assert.Equal(-1, meshes[3].GeometryIndex);
+        Assert.All(meshes, mesh => Assert.Null(mesh.Node));
+        Assert.Equal(42, first.Meshes[0].GeometryIndex);
+        Assert.Equal(42, second.Meshes[0].GeometryIndex);
+    }
+
+    [Fact]
+    public void ToDocument_PreservesExplicitNodeVisibility()
+    {
+        var source = CreateTreeModel("Model.ifc", 0, "Grid");
+        var sourceRoot = source.RootNode!;
+        sourceRoot.IsHidden = true;
+        var sourceChild = Assert.Single(sourceRoot.Children);
+        var assembly = NwcAssembly.Create("Fed", source);
+
+        var model = Assert.Single(assembly.ToDocument().RootNode!.Children);
+        var child = Assert.Single(model.Children);
+
+        Assert.True(model.IsHidden);
+        Assert.False(child.IsHidden);
+        Assert.NotSame(sourceRoot, model);
+        Assert.NotSame(sourceChild, child);
+        Assert.Same(model, child.Parent);
+    }
+
+    private static NwcDocument CreateComponentModel(string sourcePath, int meshId, double offsetX)
+    {
+        return new NwcDocumentBuilder().SetFileInfo(sourcePath)
+            .AddMesh(new NwcMesh
+            {
+                Id = meshId,
+                Vertices = [new(offsetX, 0, 0), new(offsetX + 1, 0, 0), new(offsetX, 1, 0)],
+                Indices = [0, 1, 2],
+                BoundingBox = new BoundingBox3d(new(offsetX, 0, 0), new(offsetX + 1, 1, 0)),
+            })
+            .Build();
+    }
+
+    [Fact]
+    public void OpenNwf_MissingXref_AddsDiagnostic()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "nwcio-diag-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string nwf = Path.Combine(dir, "fed.nwf");
+            WriteNwfWithXRefs(nwf, Path.Combine(dir, "missing.nwc"));
+
+            var assembly = NwcAssembly.OpenNwf(nwf);
+
+            var diagnostic = Assert.Single(assembly.Diagnostics, d => d.Code == "NwfUnresolvedXref");
+            Assert.Equal(NwcDiagnosticSeverity.Warning, diagnostic.Severity);
+            Assert.Contains("missing.nwc", diagnostic.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private static void WriteNwfWithXRefs(string nwfPath, params string[] effectivePaths)
+    {
+        string table = string.Join(",", effectivePaths.Select(p =>
+            "{\"OriginalPath\":\"" + p.Replace('\\', '/') + "\",\"RemappedPath\":\"\"}"));
+        string json = "{\"Type\":\"XRefTable\",\"Version\":1,\"SavedFilename\":\"fed.nwf\",\"Table\":[" + table + "]}";
+        byte[] xrefStream = System.Text.Encoding.UTF8.GetBytes(json);
+        using var fs = File.Create(nwfPath);
+        NwcIO.Internal.Container.NwcContainerWriter.Write(fs, [xrefStream]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpenNwf_ResolvesSubfoldersDeduplicatesAndReportsMissing(bool asynchronous)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "nwcio-nwf-" + Guid.NewGuid().ToString("N"));
+        string archDir = Path.Combine(tempDir, "Arch");
+        Directory.CreateDirectory(archDir);
+        try
+        {
+            CreateComponentModel("A.rvt", 1, offsetX: 0).Save(Path.Combine(archDir, "A.nwc"));
+            CreateComponentModel("B.rvt", 2, offsetX: 100).Save(Path.Combine(archDir, "B.nwc"));
+            CreateComponentModel("C.rvt", 3, offsetX: 200).Save(Path.Combine(tempDir, "C.nwc"));
+            Directory.CreateDirectory(Path.Combine(tempDir, "Textures"));
+            File.WriteAllText(Path.Combine(tempDir, "Textures", "tex.png"), "not really a png");
+
+            string nowhere = Path.Combine(tempDir, "nowhere").Replace(@"\", "/");
+            string nwfPath = Path.Combine(tempDir, "fed.nwf");
+            WriteNwfWithXRefs(
+                nwfPath,
+                nowhere + "/Arch/A.nwc",            // dead absolute root; subfolder must be kept
+                "Arch/B.nwc",                       // relative: resolves against the nwf dir, not CWD
+                nowhere + "/Arch/B.nwc",            // same file via a different stored path: dedup
+                nowhere + "/flat/C.nwc",            // subfolder missing: bare file-name fallback
+                nowhere + "/Mech/D.nwc",            // nowhere to be found: unresolved
+                "Textures/tex.png");                // resolves but unsupported: skipped
+
+            var assembly = asynchronous ? await NwcAssembly.OpenNwfAsync(nwfPath) : NwcAssembly.OpenNwf(nwfPath);
+
+            // nwf doc + A, B, C — B must appear once despite two references.
+            Assert.Equal(4, assembly.Models.Count);
+            Assert.Equal(3, assembly.AllMeshes.Count);
+            Assert.Equal(1, assembly.AllMeshes.Count(m => Math.Abs(m.BoundingBox!.Value.Min.X - 0.0) < 1e-6));
+            Assert.Equal(1, assembly.AllMeshes.Count(m => Math.Abs(m.BoundingBox!.Value.Min.X - 100.0) < 1e-6));
+            Assert.Equal(1, assembly.AllMeshes.Count(m => Math.Abs(m.BoundingBox!.Value.Min.X - 200.0) < 1e-6));
+
+            var unresolved = Assert.Single(assembly.UnresolvedXRefs);
+            Assert.EndsWith("Mech/D.nwc", unresolved.EffectivePath);
+            var skipped = Assert.Single(assembly.SkippedXRefs);
+            Assert.EndsWith("tex.png", skipped.EffectivePath);
+
+            var skippedDiagnostic = Assert.Single(assembly.Diagnostics, d => d.Code == "NwfSkippedXref");
+            Assert.Equal(NwcDiagnosticSeverity.Warning, skippedDiagnostic.Severity);
+            Assert.Contains("tex.png", skippedDiagnostic.Message, StringComparison.Ordinal);
+            Assert.Single(assembly.Diagnostics, d => d.Code == "NwfUnresolvedXref");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void XRefTryResolve_PrefersLongestSuffixUnderBaseDirectory()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "nwcio-xref-" + Guid.NewGuid().ToString("N"));
+        string archDir = Path.Combine(tempDir, "Arch");
+        Directory.CreateDirectory(archDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(archDir, "A.nwc"), "x");
+            File.WriteAllText(Path.Combine(tempDir, "D.nwc"), "x");
+
+            var subfolder = new NwcXRef("Z:/dead/root/Arch/A.nwc", "");
+            Assert.True(subfolder.TryResolve(tempDir, out string resolvedSub));
+            Assert.Equal(Path.Combine(archDir, "A.nwc"), resolvedSub);
+
+            // The 'flat' subfolder does not exist under the base directory, so the
+            // bare file name is the fallback that finds D.nwc at the root.
+            var bareName = new NwcXRef("Z:/dead/root/flat/D.nwc", "");
+            Assert.True(bareName.TryResolve(tempDir, out string resolvedBare));
+            Assert.Equal(Path.Combine(tempDir, "D.nwc"), resolvedBare);
+
+            var relative = new NwcXRef("Arch/A.nwc", "");
+            Assert.True(relative.Exists(tempDir));
+
+            var missing = new NwcXRef("Z:/dead/root/Mech/Missing.nwc", "");
+            Assert.False(missing.TryResolve(tempDir, out _));
+            Assert.False(missing.Exists(tempDir));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void OpenNwf_RelativeReferencePrefersNwfDirectoryOverCwd()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "nwcio-cwd-" + Guid.NewGuid().ToString("N"));
+        string nwfDir = Path.Combine(tempDir, "federation");
+        string relativeDir = "nwcio-decoy-" + Guid.NewGuid().ToString("N");
+        string nwfArch = Path.Combine(nwfDir, relativeDir);
+        string cwdArch = Path.Combine(Directory.GetCurrentDirectory(), relativeDir);
+        Directory.CreateDirectory(nwfArch);
+        Directory.CreateDirectory(cwdArch);
+        try
+        {
+            // The real component next to the .nwf (offset 0) and a DIFFERENT decoy
+            // with the same relative name reachable from the process CWD (offset 500).
+            CreateComponentModel("Real.rvt", 1, offsetX: 0).Save(Path.Combine(nwfArch, "B.nwc"));
+            CreateComponentModel("Decoy.rvt", 2, offsetX: 500).Save(Path.Combine(cwdArch, "B.nwc"));
+            CreateComponentModel("Missing.rvt", 3, offsetX: 1000).Save(Path.Combine(cwdArch, "Missing.nwc"));
+
+            string nwfPath = Path.Combine(nwfDir, "fed.nwf");
+            string missingPath = Path.Combine(relativeDir, "Missing.nwc");
+            WriteNwfWithXRefs(nwfPath, Path.Combine(relativeDir, "B.nwc"), missingPath);
+
+            var assembly = NwcAssembly.OpenNwf(nwfPath);
+
+            Assert.Equal(2, assembly.Models.Count);
+            var mesh = Assert.Single(assembly.AllMeshes);
+            Assert.Equal(0.0, mesh.BoundingBox!.Value.Min.X);
+            Assert.Equal(missingPath.Replace('\\', '/'), Assert.Single(assembly.UnresolvedXRefs).EffectivePath);
+
+            var missing = new NwcXRef(missingPath, "");
+            Assert.False(missing.TryResolve(nwfDir, out _));
+            Assert.False(missing.Exists(nwfDir));
+            Assert.True(missing.TryResolve(null, out _));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+            Directory.Delete(cwdArch, true);
+        }
+    }
+
+    [Fact]
+    public void OpenManifest_ResolvesRelativePathsDeduplicatesAndReports()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "nwcio-manifest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "Arch"));
+        try
+        {
+            CreateComponentModel("A.rvt", 1, 0).Save(Path.Combine(dir, "Arch", "A.nwc"));
+            CreateComponentModel("B.rvt", 2, 100).Save(Path.Combine(dir, "B.nwc"));
+            File.WriteAllText(Path.Combine(dir, "tex.png"), "x");
+
+            var manifest = new NwcIO.Model.Clash.NwcNwfManifest("Fed");
+            manifest.ModelPaths.Add(@"Arch\A.nwc");   // Windows separators
+            manifest.ModelPaths.Add("B.nwc");
+            manifest.ModelPaths.Add("./B.nwc");       // duplicate of B
+            manifest.ModelPaths.Add("gone.nwc");
+            manifest.ModelPaths.Add("tex.png");
+            string path = Path.Combine(dir, "fed.nwf.xml");
+            manifest.Save(path);
+
+            var assembly = NwcAssembly.OpenManifest(path);
+
+            Assert.Equal("fed", assembly.Name);
+            Assert.Equal(2, assembly.Models.Count);
+            Assert.Equal(2, assembly.AllMeshes.Count);
+            Assert.Equal("gone.nwc", Assert.Single(assembly.UnresolvedXRefs).EffectivePath);
+            Assert.EndsWith("tex.png", Assert.Single(assembly.SkippedXRefs).EffectivePath);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void OpenManifest_NothingResolvable_ThrowsFileNotFound()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "nwcio-manifest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var manifest = new NwcIO.Model.Clash.NwcNwfManifest("Fed");
+            manifest.ModelPaths.Add("gone.nwc");
+            string path = Path.Combine(dir, "fed.nwf.xml");
+            manifest.Save(path);
+
+            Assert.Throws<FileNotFoundException>(() => NwcAssembly.OpenManifest(path));
+            Assert.Throws<FileNotFoundException>(() => NwcAssembly.OpenManifest(Path.Combine(dir, "none.nwf.xml")));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void LoadFromDirectory_PatternsRecursionAndOrder()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "nwcio-dir-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "sub"));
+        try
+        {
+            CreateComponentModel("B.rvt", 2, 100).Save(Path.Combine(dir, "b.nwc"));
+            CreateComponentModel("A.rvt", 1, 0).Save(Path.Combine(dir, "a.nwc"));
+            CreateComponentModel("C.rvt", 3, 200).Save(Path.Combine(dir, "sub", "c.nwc"));
+            CreateComponentModel("D.rvt", 4, 300).Save(Path.Combine(dir, "d.nwd"));
+
+            var top = NwcAssembly.LoadFromDirectory(dir, ["*.nwc", "*.nwc"]);
+            Assert.Equal(2, top.Models.Count);
+
+            var all = NwcAssembly.LoadFromDirectory(dir, ["*.nwc", "*.nwd"], recursive: true);
+            Assert.Equal(4, all.Models.Count);
+            Assert.Equal([0.0, 100.0, 200.0, 300.0], all.AllMeshes.Select(m => m.BoundingBox!.Value.Min.X).OrderBy(x => x));
+            // Path order: a.nwc, b.nwc, d.nwd, sub/c.nwc ("sub" sorts after "d.nwd").
+            Assert.Equal([0.0, 100.0, 300.0, 200.0], all.AllMeshes.Select(m => m.BoundingBox!.Value.Min.X));
+
+            Assert.Throws<ArgumentException>(() => NwcAssembly.LoadFromDirectory(dir, []));
+            Assert.Throws<FileNotFoundException>(() => NwcAssembly.LoadFromDirectory(dir, ["*.xyz"], recursive: true));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+}

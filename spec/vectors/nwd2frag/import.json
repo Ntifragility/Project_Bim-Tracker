@@ -1,0 +1,19 @@
+[
+  {
+    "input": "rotated multipart box 8 x 2 x 0.25 m at 45 degrees",
+    "expected": [
+      8,
+      2,
+      0.25
+    ]
+  },
+  {
+    "input": "flat panel",
+    "heightSource": "Unavailable"
+  },
+  {
+    "input": "source Longitud 17.000 mm",
+    "lengthSource": "Original",
+    "preserved": "17.000 mm"
+  }
+]
