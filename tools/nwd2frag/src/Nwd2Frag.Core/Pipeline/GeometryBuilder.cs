@@ -307,9 +307,9 @@ public static class GeometryBuilder
             float wMaxY = float.IsFinite(eMaxY) ? eMaxY : 0f;
             float wMaxZ = float.IsFinite(eMaxZ) ? eMaxZ : 0f;
 
-            ComputePhysicalDimensions(meshEntries, scene.Shells,
-                wMaxX - wMinX, wMaxY - wMinY, wMaxZ - wMinZ,
-                out float physLen, out float physWid, out float physHgt);
+            var (physLen, physWid, physHgt) = options.IncludeDimensions
+                ? ComputePhysicalDimensions(meshEntries, scene, options.CancellationToken)
+                : (0f, 0f, 0f);
 
             var elem = new ElementItem
             {
@@ -347,50 +347,26 @@ public static class GeometryBuilder
         return scene;
     }
 
-    private static void ComputePhysicalDimensions(
+    private static (float Length, float Width, float Height) ComputePhysicalDimensions(
         List<(NwcMesh Mesh, DecomposedTransform Decomp, uint ShellIdx, uint MatIdx)> meshEntries,
-        List<ShellData> shells,
-        float worldDx,
-        float worldDy,
-        float worldDz,
-        out float lengthM,
-        out float widthM,
-        out float heightM)
+        NormalizedScene scene, CancellationToken cancellation)
     {
-        if (meshEntries.Count == 1)
+        var (mesh, decomp, _, _) = meshEntries[0];
+        double scale = Math.Abs(decomp.ScaleX);
+        if (meshEntries.Count == 1 && mesh.RoundGeometry is { IsDisk: false, Radius: > 0 } round
+            && Math.Abs(Math.Abs(decomp.ScaleY) - scale) <= scale * 1e-9
+            && Math.Abs(Math.Abs(decomp.ScaleZ) - scale) <= scale * 1e-9
+            && !CoordinateNormalizer.Decompose(mesh.Transform, 1, false).HasShear)
         {
-            var (mesh, decomp, shellIdx, _) = meshEntries[0];
-            if (mesh.RoundGeometry is { IsDisk: false, Radius: > 0 } round)
-            {
-                double dx = (round.End.X - round.Start.X) * decomp.ScaleX;
-                double dy = (round.End.Y - round.Start.Y) * decomp.ScaleY;
-                double dz = (round.End.Z - round.Start.Z) * decomp.ScaleZ;
-                double cylLen = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                double avgScale = (Math.Abs(decomp.ScaleX) + Math.Abs(decomp.ScaleY) + Math.Abs(decomp.ScaleZ)) / 3.0;
-                double diam = 2.0 * round.Radius * avgScale;
-                lengthM = (float)Math.Max(cylLen, diam);
-                widthM = (float)diam;
-                heightM = (float)diam;
-                return;
-            }
-
-            var sh = shells[(int)shellIdx];
-            SortDims(sh.MaxX - sh.MinX, sh.MaxY - sh.MinY, sh.MaxZ - sh.MinZ, out lengthM, out widthM, out heightM);
-            return;
+            double dx = round.End.X - round.Start.X;
+            double dy = round.End.Y - round.Start.Y;
+            double dz = round.End.Z - round.Start.Z;
+            float diameter = (float)(2 * round.Radius * scale);
+            return ((float)(Math.Sqrt(dx * dx + dy * dy + dz * dz) * scale), diameter, diameter);
         }
 
-        SortDims(worldDx, worldDy, worldDz, out lengthM, out widthM, out heightM);
-    }
-
-    private static void SortDims(float a, float b, float c, out float longest, out float middle, out float shortest)
-    {
-        float x = Math.Abs(a), y = Math.Abs(b), z = Math.Abs(c);
-        if (x < y) (x, y) = (y, x);
-        if (x < z) (x, z) = (z, x);
-        if (y < z) (y, z) = (z, y);
-        longest = x;
-        middle = y;
-        shortest = z;
+        return OrientedDimensions.Measure(scene, scene.Samples.Count - meshEntries.Count,
+            meshEntries.Count, cancellation);
     }
 
     private static bool TryGetOrCreateShell(

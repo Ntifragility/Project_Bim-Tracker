@@ -22,11 +22,24 @@ Computed values retain floating-point round-trip precision, including values bel
 one millimetre. Original numeric doubles also use round-trip formatting. A viewer
 may still round measurements for display.
 
-These computed dimensions are geometric estimates. They use the existing sorted
-extents or round-part calculation. Flat geometry may have zero extent and very
-small values may reflect numerical noise. For quantity takeoff, verify the source
-units and use the original design properties where available. Recompile into a
-new folder to compare with earlier results. Local IDs can change across builds.
+With dimensions enabled, the **Dimension Sources** property set labels Length,
+Width and Height individually.
+
+- **Original** means a recognized nonempty source property was preserved, even
+  when its value is zero. The label does not validate the value or its unit.
+- **Calculated** means a positive geometric estimate in metres.
+- **Unavailable** means neither a source value nor a usable extent was found.
+  For example, a flat face has no measured thickness. No zero is inserted.
+
+For rotated parts the compiler compares bounding boxes aligned with the element,
+the first part of a multipart element and the edges of the largest triangle.
+It selects the smallest surface area among these candidates and reports the
+longest, middle and shortest extents as Length, Width and Height. A single
+uniformly scaled cylinder uses axial length and two diameters instead.
+These estimates can differ from design dimensions, especially on irregular
+shapes. Check source units and original properties before quantity takeoff.
+Use `--no-dims` to omit both generated sets. Recompile into a new
+folder to compare results. Local IDs can change across builds.
 
 ## Experimental adaptive streaming
 

@@ -21,7 +21,9 @@ public static class PropertyProjector
         var dimSingleValueCache = new Dictionary<(string Name, string Val), uint>();
         var dimPsetCache = new Dictionary<(string? L, string? W, string? H), uint>();
 
-        uint GetOrCreateDimSingleValue(string propName, string valStr)
+        var provenance = new Dictionary<(string L, string W, string H), uint>();
+
+        uint GetOrCreateDimSingleValue(string propName, string valStr, string type = "IFCLENGTHMEASURE")
         {
             var key = (propName, valStr);
             if (dimSingleValueCache.TryGetValue(key, out uint id)) return id;
@@ -30,7 +32,7 @@ public static class PropertyProjector
             scene.PropertyItems[id] = ("IFCPROPERTYSINGLEVALUE",
             [
                 $"[\"Name\",\"{propName}\",\"IFCLABEL\"]",
-                $"[\"NominalValue\",\"{valStr}\",\"IFCLENGTHMEASURE\"]",
+                $"[\"NominalValue\",\"{valStr}\",\"{type}\"]",
             ]);
             dimSingleValueCache.Add(key, id);
             return id;
@@ -38,7 +40,7 @@ public static class PropertyProjector
 
         static string? Measure(float metres, bool supplied)
         {
-            if (supplied) return null;
+            if (supplied || metres == 0) return null;
             if (!float.IsFinite(metres) || metres < 0)
                 throw new InvalidDataException("Invalid computed dimension in metres.");
             return metres.ToString("R", CultureInfo.InvariantCulture);
@@ -64,6 +66,26 @@ public static class PropertyProjector
             dimPsetCache.Add(key, psetId);
             return psetId;
         }
+
+        uint DimensionSources(string l, string w, string h)
+        {
+            if (provenance.TryGetValue((l, w, h), out var id)) return id;
+            var values = new List<uint>
+            {
+                GetOrCreateDimSingleValue("Length Source", l, "IFCLABEL"),
+                GetOrCreateDimSingleValue("Width Source", w, "IFCLABEL"),
+                GetOrCreateDimSingleValue("Height Source", h, "IFCLABEL"),
+            };
+            id = checked(nextId++);
+            psetCount++;
+            scene.PropertyItems[id] = ("IFCPROPERTYSET", ["[\"Name\",\"Dimension Sources\",\"IFCLABEL\"]"]);
+            scene.Relations[id] = new Dictionary<string, List<uint>> { ["HasProperties"] = values };
+            provenance.Add((l, w, h), id);
+            return id;
+        }
+
+        static string Source(bool supplied, string? value) =>
+            supplied ? "Original" : value != null ? "Calculated" : "Unavailable";
 
         foreach (var (elem, node) in elementNodes)
         {
@@ -134,10 +156,14 @@ public static class PropertyProjector
                 }
             }
 
-            if (includeDimensions && !(hasLength && hasWidth && hasHeight) && elem.PhysicalLengthM > 0f)
+            if (includeDimensions)
             {
-                psetIds.Add(GetOrCreateDimPset(Measure(elem.PhysicalLengthM, hasLength),
-                    Measure(elem.PhysicalWidthM, hasWidth), Measure(elem.PhysicalHeightM, hasHeight)));
+                var l = Measure(elem.PhysicalLengthM, hasLength);
+                var w = Measure(elem.PhysicalWidthM, hasWidth);
+                var h = Measure(elem.PhysicalHeightM, hasHeight);
+                if (l != null || w != null || h != null)
+                    psetIds.Add(GetOrCreateDimPset(l, w, h));
+                psetIds.Add(DimensionSources(Source(hasLength, l), Source(hasWidth, w), Source(hasHeight, h)));
             }
 
             if (psetIds.Count > 0)
