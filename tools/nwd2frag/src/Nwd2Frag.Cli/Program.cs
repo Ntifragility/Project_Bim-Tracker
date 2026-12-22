@@ -15,6 +15,13 @@ internal static class Program
 
         var summary = $"  Dimensions: {Total(a => a.Original):N0} original, " +
             $"{Total(a => a.Calculated):N0} calculated, {Total(a => a.Unavailable):N0} unavailable";
+        if (quality.Height.Planar > 0)
+        {
+            summary += Environment.NewLine +
+                $"  Planar elements without measurable height: {quality.Height.Planar:N0}.";
+            if (quality.Height.ThicknessHint > 0)
+                summary += $" Original thickness fields to review: {quality.Height.ThicknessHint:N0}.";
+        }
         long zeros = Total(a => a.OriginalZero);
         if (zeros > 0)
             summary += Environment.NewLine +

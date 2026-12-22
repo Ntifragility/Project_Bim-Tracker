@@ -1,0 +1,7 @@
+[
+  {"extent":[8,2,0],"height":"Unavailable","planar":1},
+  {"extent":[8,2,0],"Espesor":"3 mm","height":"Unavailable","thicknessHint":1},
+  {"extent":[8,2,0],"Height":"0","height":"Original","planar":0},
+  {"extent":[8,0,0],"insufficientExtent":2},
+  {"extent":[8,2,0.0004],"height":"Calculated","planar":0}
+]

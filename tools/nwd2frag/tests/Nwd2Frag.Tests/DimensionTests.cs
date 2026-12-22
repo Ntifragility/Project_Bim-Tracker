@@ -87,6 +87,47 @@ public class DimensionTests
         }
     }
 
+    [Theory]
+    [InlineData("Thickness", "3 mm", true)]
+    [InlineData("espesor", "2,5 mm", true)]
+    [InlineData(" Grosor ", "0", true)]
+    [InlineData("Thickness", "  ", false)]
+    [InlineData("Diameter", "2 mm", false)]
+    public void FlatPanelKeepsThicknessSeparateFromHeight(string name, string value, bool hint)
+    {
+        var node = new NwcNode { Id = 1, Name = "Panel", Class = "Part" };
+        node.Properties.Add(new NwcPropertyRecord
+        {
+            FirstInt = 1, Tag = 52, Class = "Data", Name = name, ValueType = 4, Value = value,
+        });
+        var scene = new NormalizedScene { SourceFileName = "test.nwd", MaxLocalId = 4 };
+        ElementItem Panel(uint id, float width) => new()
+        {
+            LocalId = id, Name = "Panel", PartitionName = "", Category = "Part",
+            PhysicalLengthM = 8, PhysicalWidthM = width,
+        };
+        PropertyProjector.Project(scene, [(Panel(1, 2), node), (Panel(2, 2), null), (Panel(3, 0), null)], true, true, default);
+        var q = scene.DimensionQuality!;
+        Assert.Equal(3u, q.Height.Unavailable);
+        Assert.Equal(2u, q.Height.Planar);
+        Assert.Equal(1u, q.Height.InsufficientExtent);
+        Assert.Equal(1u, q.Width.InsufficientExtent);
+        Assert.Equal(hint ? 1u : 0u, q.Height.ThicknessHint);
+        string Reason(uint id)
+        {
+            var set = scene.Relations[id]["IsDefinedBy"].Last();
+            var props = scene.Relations[set]["HasProperties"].Select(pid => scene.PropertyItems[pid].AttributeEntries);
+            var reason = Assert.Single(props, p => p[0].Contains("Height Reason"));
+            return JsonSerializer.Deserialize<string[]>(reason[1])![1];
+        }
+        Assert.Equal(hint, Reason(1).Contains("thickness property"));
+        Assert.DoesNotContain("thickness property", Reason(2));
+        Assert.Contains("Insufficient", Reason(3));
+        var source = scene.Relations[1]["IsDefinedBy"].First();
+        var property = Assert.Single(scene.Relations[source]["HasProperties"]);
+        Assert.Equal(value, JsonSerializer.Deserialize<string[]>(scene.PropertyItems[property].AttributeEntries[1])![1]);
+    }
+
     [Fact]
     public void RejectsUnknownUnitAndInvalidScalesButPreservesMirroring()
     {
@@ -145,7 +186,8 @@ public class DimensionTests
         Assert.Equal(thickness, element.PhysicalHeightM, 6);
         var sets = scene.Relations[element.LocalId]["IsDefinedBy"];
         var flags = scene.Relations[sets.Last()]["HasProperties"];
-        Assert.Equal(3, flags.Count);
+        Assert.Equal(thickness == 0 ? 4 : 3, flags.Count);
+        Assert.Equal(thickness == 0 ? 1u : 0u, scene.DimensionQuality!.Height.Planar);
         var origin = scene.PropertyItems[flags[2]].AttributeEntries[1];
         Assert.Equal(thickness == 0 ? "Unavailable" : "Calculated", JsonSerializer.Deserialize<string[]>(origin)![1]);
         Assert.Equal(thickness == 0 ? 2 : 3, scene.Relations[sets.First()]["HasProperties"].Count);

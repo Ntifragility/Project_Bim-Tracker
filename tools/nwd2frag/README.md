@@ -64,6 +64,24 @@ subset of those zeros with an additional estimate. Counts refer to element
 occurrences even when they share a mesh. Standalone fragments retain the
 per-element properties without a manifest.
 
+### Why a dimension is unavailable
+
+In **Dimension Sources**, check Length Reason, Width Reason or Height Reason.
+Two positive measured extents and a missing third extent indicate a planar
+mesh at measurement precision. This can represent a surface of a real solid.
+It does not establish a physical thickness of zero. Other missing axes are
+marked as having insufficient measurable extent.
+
+For a planar element with an explicit nonempty Thickness, Espesor or Grosor
+property, the height reason points to the original data for review. Check its
+unit and context. It could describe a layer. A depth field, a neighbouring
+surface or an inherited partition value cannot establish element height.
+
+Each axis in `dimensionQuality` reports `planar` and `insufficientExtent`.
+Their sum is `unavailable`. The `thicknessHint` count is a subset of planar
+cases, including explicit zero or text values. The completion summary
+reports planar occurrences and how many have a property to inspect.
+
 ## Experimental adaptive streaming
 
 Choose **Yes** in the streaming dialog or run
