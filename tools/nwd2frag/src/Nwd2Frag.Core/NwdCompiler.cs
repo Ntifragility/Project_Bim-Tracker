@@ -23,6 +23,7 @@ public static class NwdCompiler
             UniqueShells = (uint)scene.Shells.Count,
             SamplesCount = (uint)scene.Samples.Count,
             PropertySetsCount = scene.PropertySetsCount,
+            DimensionQuality = scene.DimensionQuality,
             SkippedNonTriangleMeshes = scene.SkippedNonTriangleMeshes,
             SkippedHiddenMeshes = scene.SkippedHiddenMeshes,
             SkippedFasteners = scene.SkippedFasteners,

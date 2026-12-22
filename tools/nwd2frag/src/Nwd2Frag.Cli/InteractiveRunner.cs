@@ -123,6 +123,8 @@ internal static class InteractiveRunner
                         summary.AppendLine(bundleFolder);
                         summary.AppendLine($"  Chunks:      {res.Chunks.Count} chunk(s) + manifest.json");
                         summary.AppendLine($"  Elements:    {res.ElementsProcessed} (Shells: {res.UniqueShells}, Samples: {res.SamplesCount})");
+                        if (Program.DimensionSummary(res.DimensionQuality) is { } dimensions)
+                            summary.AppendLine(dimensions);
                         summary.AppendLine(res.GeometryOnly
                             ? "  GEOMETRY ONLY - Original properties and hierarchy unavailable."
                             : $"  Properties:  {res.PropertySetsCount} tab(s)");

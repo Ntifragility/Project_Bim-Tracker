@@ -25,6 +25,7 @@ public sealed class CompileResult
     public uint ElementsProcessed { get; set; }
     public uint UniqueShells { get; set; }
     public uint SamplesCount { get; set; }
+    public DimensionQuality? DimensionQuality { get; set; }
     public uint PropertySetsCount { get; set; }
     public uint RelationsCount { get; set; }
     public uint SkippedNonTriangleMeshes { get; set; }

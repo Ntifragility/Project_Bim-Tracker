@@ -7,6 +7,41 @@ namespace Nwd2Frag.Core.Pipeline;
 
 public static class PropertyProjector
 {
+    // Only unambiguous zero literals qualify. Avoid rounding, numeric underflow
+    // and guessing at arbitrary source formats or units.
+    private static bool IsZero(ReadOnlySpan<char> text)
+    {
+        text = text.Trim();
+        if (text.IsEmpty) return false;
+        int i = text[0] is '+' or '-' ? 1 : 0;
+        bool digit = false, separator = false;
+        for (; i < text.Length; i++)
+        {
+            if (text[i] == '0') digit = true;
+            else if (!separator && text[i] is '.' or ',') separator = true;
+            else break;
+        }
+        if (!digit) return false;
+        var unit = text[i..].TrimStart();
+        return unit.IsEmpty || unit.Equals("mm", StringComparison.OrdinalIgnoreCase)
+            || unit.Equals("cm", StringComparison.OrdinalIgnoreCase)
+            || unit.Equals("m", StringComparison.OrdinalIgnoreCase)
+            || unit.Equals("ft", StringComparison.OrdinalIgnoreCase)
+            || unit.Equals("in", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private struct OriginalAxis
+    {
+        public bool Present;
+        public bool AllZero;
+
+        public void Observe(string value)
+        {
+            AllZero = (!Present || AllZero) && IsZero(value);
+            Present = true;
+        }
+    }
+
     public static void Project(
         NormalizedScene scene,
         List<(ElementItem Element, NwcNode? Node)> elementNodes,
@@ -19,7 +54,7 @@ public static class PropertyProjector
 
         // Interning caches so identical Dimensions (e.g. standard pipe/tray sizes) share Psets & SingleValues
         var dimSingleValueCache = new Dictionary<(string Name, string Val), uint>();
-        var dimPsetCache = new Dictionary<(string? L, string? W, string? H), uint>();
+        var dimPsetCache = new Dictionary<(string? L, string? W, string? H, bool Review), uint>();
 
         var provenance = new Dictionary<(string L, string W, string H), uint>();
 
@@ -38,27 +73,28 @@ public static class PropertyProjector
             return id;
         }
 
-        static string? Measure(float metres, bool supplied)
+        static string? Measure(float metres)
         {
-            if (supplied || metres == 0) return null;
+            if (metres == 0) return null;
             if (!float.IsFinite(metres) || metres < 0)
                 throw new InvalidDataException("Invalid computed dimension in metres.");
             return metres.ToString("R", CultureInfo.InvariantCulture);
         }
 
-        uint GetOrCreateDimPset(string? length, string? width, string? height)
+        uint GetOrCreateDimPset(string? length, string? width, string? height, bool review = false)
         {
-            var key = (length, width, height);
+            var key = (length, width, height, review);
             if (dimPsetCache.TryGetValue(key, out uint psetId)) return psetId;
 
             var values = new List<uint>(3);
-            if (length != null) values.Add(GetOrCreateDimSingleValue("Length", length));
-            if (width != null) values.Add(GetOrCreateDimSingleValue("Width", width));
-            if (height != null) values.Add(GetOrCreateDimSingleValue("Height", height));
+            if (length != null) values.Add(GetOrCreateDimSingleValue(review ? "Estimated Length" : "Length", length));
+            if (width != null) values.Add(GetOrCreateDimSingleValue(review ? "Estimated Width" : "Width", width));
+            if (height != null) values.Add(GetOrCreateDimSingleValue(review ? "Estimated Height" : "Height", height));
 
             psetId = checked(nextId++);
             psetCount++;
-            scene.PropertyItems[psetId] = ("IFCPROPERTYSET", ["[\"Name\",\"Dimensions\",\"IFCLABEL\"]"]);
+            string name = review ? "Geometry Estimates for Original Zeros" : "Dimensions";
+            scene.PropertyItems[psetId] = ("IFCPROPERTYSET", [$"[\"Name\",\"{name}\",\"IFCLABEL\"]"]);
             scene.Relations[psetId] = new Dictionary<string, List<uint>>
             {
                 ["HasProperties"] = values,
@@ -84,8 +120,28 @@ public static class PropertyProjector
             return id;
         }
 
-        static string Source(bool supplied, string? value) =>
-            supplied ? "Original" : value != null ? "Calculated" : "Unavailable";
+        static (string Source, string? Value, string? Review) Resolve(OriginalAxis original, float extent, AxisQuality counts)
+        {
+            if (original.Present)
+            {
+                counts.Original++;
+                if (!original.AllZero) return ("Original", null, null);
+                counts.OriginalZero++;
+                var estimate = Measure(extent);
+                if (estimate != null) counts.ReviewEstimate++;
+                return ("Original", null, estimate);
+            }
+            var value = Measure(extent);
+            if (value == null)
+            {
+                counts.Unavailable++;
+                return ("Unavailable", null, null);
+            }
+            counts.Calculated++;
+            return ("Calculated", value, null);
+        }
+
+        var quality = scene.DimensionQuality = includeDimensions ? new DimensionQuality() : null;
 
         foreach (var (elem, node) in elementNodes)
         {
@@ -94,7 +150,7 @@ public static class PropertyProjector
             elem.AttributeEntries.Add($"[\"Name\",\"{JsonEscape(elem.Name)}\",\"STRING\"]");
 
             var psetIds = new List<uint>();
-            bool hasLength = false, hasWidth = false, hasHeight = false;
+            OriginalAxis length = default, width = default, height = default;
 
             if (includeProperties && node is not null)
             {
@@ -118,13 +174,13 @@ public static class PropertyProjector
                         }
 
                         // An inherited partition measurement does not describe this occurrence.
-                        if (tab < elementTabCount && !string.IsNullOrWhiteSpace(valStr))
+                        if (includeDimensions && tab < elementTabCount && !string.IsNullOrWhiteSpace(valStr))
                         {
                             switch (rec.Name?.Trim().ToUpperInvariant())
                             {
-                                case "LENGTH": case "LONGITUD": hasLength = true; break;
-                                case "WIDTH": case "ANCHO": case "ANCHURA": hasWidth = true; break;
-                                case "HEIGHT": case "ALTO": case "ALTURA": hasHeight = true; break;
+                                case "LENGTH": case "LONGITUD": length.Observe(valStr); break;
+                                case "WIDTH": case "ANCHO": case "ANCHURA": width.Observe(valStr); break;
+                                case "HEIGHT": case "ALTO": case "ALTURA": height.Observe(valStr); break;
                             }
                         }
 
@@ -156,14 +212,16 @@ public static class PropertyProjector
                 }
             }
 
-            if (includeDimensions)
+            if (quality != null)
             {
-                var l = Measure(elem.PhysicalLengthM, hasLength);
-                var w = Measure(elem.PhysicalWidthM, hasWidth);
-                var h = Measure(elem.PhysicalHeightM, hasHeight);
-                if (l != null || w != null || h != null)
-                    psetIds.Add(GetOrCreateDimPset(l, w, h));
-                psetIds.Add(DimensionSources(Source(hasLength, l), Source(hasWidth, w), Source(hasHeight, h)));
+                var l = Resolve(length, elem.PhysicalLengthM, quality.Length);
+                var w = Resolve(width, elem.PhysicalWidthM, quality.Width);
+                var h = Resolve(height, elem.PhysicalHeightM, quality.Height);
+                if (l.Value != null || w.Value != null || h.Value != null)
+                    psetIds.Add(GetOrCreateDimPset(l.Value, w.Value, h.Value));
+                psetIds.Add(DimensionSources(l.Source, w.Source, h.Source));
+                if (l.Review != null || w.Review != null || h.Review != null)
+                    psetIds.Add(GetOrCreateDimPset(l.Review, w.Review, h.Review, review: true));
             }
 
             if (psetIds.Count > 0)

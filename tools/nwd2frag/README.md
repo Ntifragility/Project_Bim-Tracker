@@ -41,6 +41,29 @@ shapes. Check source units and original properties before quantity takeoff.
 Use `--no-dims` to omit both generated sets. Recompile into a new
 folder to compare results. Local IDs can change across builds.
 
+### Reviewing original zeros
+
+If all recognized, nonempty original values on an axis are explicit zeros
+and the geometric extent is positive, **Geometry Estimates for Original Zeros**
+shows an Estimated Length, Estimated Width or Estimated Height in metres.
+The original value and its Original label remain intact. Estimates use the
+same geometry rules as calculated dimensions. They can differ from the design
+axis and should be reviewed before use. A zero may be intentional.
+
+The check accepts signed zero literals with a decimal point or comma and
+an optional mm, cm, m, ft or in suffix. Mixed, conflicting or unrecognized
+values suppress the extra estimate. A flat face receives no invented thickness.
+
+The desktop and CLI completion summaries count all three axes together.
+Separate estimates for original zeros do not increase those totals.
+With dimensions enabled, classic and streaming bundle manifests include
+`dimensionQuality`. For each of `length`, `width` and `height`, the counts
+`original`, `calculated` and `unavailable` sum to `totalElements`.
+`originalZero` counts a subset of `original`, and `reviewEstimate` counts the
+subset of those zeros with an additional estimate. Counts refer to element
+occurrences even when they share a mesh. Standalone fragments retain the
+per-element properties without a manifest.
+
 ## Experimental adaptive streaming
 
 Choose **Yes** in the streaming dialog or run

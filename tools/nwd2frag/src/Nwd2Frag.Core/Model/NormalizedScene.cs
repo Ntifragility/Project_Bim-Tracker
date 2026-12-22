@@ -72,6 +72,7 @@ public sealed class NormalizedScene
     public Dictionary<uint, Dictionary<string, List<uint>>> Relations { get; } = [];
 
     public uint MaxLocalId { get; set; }
+    public DimensionQuality? DimensionQuality { get; set; }
     public uint PropertySetsCount { get; set; }
     public uint SkippedNonTriangleMeshes { get; set; }
     public uint SkippedHiddenMeshes { get; set; }

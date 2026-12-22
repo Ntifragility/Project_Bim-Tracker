@@ -32,6 +32,17 @@ public sealed class NwdCompilerParityTests : IDisposable
         }
     }
 
+    private static void CheckQuality(JsonElement root)
+    {
+        int total = root.GetProperty("totalElements").GetInt32();
+        foreach (string name in new[] { "length", "width", "height" })
+        {
+            var axis = root.GetProperty("dimensionQuality").GetProperty(name);
+            Assert.Equal(total, axis.GetProperty("original").GetInt32() + axis.GetProperty("calculated").GetInt32()
+                + axis.GetProperty("unavailable").GetInt32());
+        }
+    }
+
     [Fact]
     public void Compile_SingleFrag_PassesFlatBuffersAndIfc2FragInspect()
     {
@@ -77,6 +88,7 @@ public sealed class NwdCompilerParityTests : IDisposable
         var root = manifestDoc.RootElement;
         Assert.Equal(1, root.GetProperty("version").GetInt32());
         Assert.Equal("fragbundle", root.GetProperty("format").GetString());
+        CheckQuality(root);
         Assert.Equal("spatial", root.GetProperty("splitMode").GetString());
         Assert.Equal("sample_spatial.nwc", root.GetProperty("sourceName").GetString());
 
@@ -143,6 +155,23 @@ public sealed class NwdCompilerParityTests : IDisposable
 
 #if WINDOWS
     [Fact]
+    public void DimensionSummary_SeparatesZeroReviewFromTotals()
+    {
+        Assert.Null(Cli.Program.DimensionSummary(null));
+        var quality = new DimensionQuality
+        {
+            Length = new() { Original = 2, OriginalZero = 2, ReviewEstimate = 1 },
+            Width = new() { Original = 1, Calculated = 1 },
+            Height = new() { Calculated = 1, Unavailable = 1 },
+        };
+        var summary = Cli.Program.DimensionSummary(quality);
+        Assert.Contains("3 original, 2 calculated, 1 unavailable", summary);
+        Assert.Contains("1 of 2 original zeros", summary);
+        quality.Length.OriginalZero = quality.Length.ReviewEstimate = 0;
+        Assert.DoesNotContain("original zeros", Cli.Program.DimensionSummary(quality));
+    }
+
+    [Fact]
     public void RecoveryPrompt_ShowsKnownStreamPositionAndDefaultsToNo()
     {
         int? position = Cli.GuardedCompiler.StreamPosition(10000, 487);
@@ -207,6 +236,63 @@ public sealed class NwdCompilerParityTests : IDisposable
             new Cli.ResourceLimits(ReserveGiB: 1), (_, _) => throw new InvalidOperationException("Unexpected prompt")));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StreamingQuality_CountsOccurrencesAcrossSharedMeshesAndBatches(bool enabled)
+    {
+        const int count = 513;
+        var leaves = Enumerable.Range(0, count).Select(i => new TreeNode($"Item {i}", "Leaf", Slots:
+            [new HTab(new Tab("Data", "Data", "data", new Prop("Length", "length", 4, i % 2 == 0 ? "0 mm" : "12 mm")))]));
+        var (tree, _) = SyntheticTree.Write(1, new TreeNode("Group", "Group", Children: leaves.ToArray()));
+        var fragments = Enumerable.Range(0, count).Select(i =>
+            new Frag(2 + i, new Vector3d(i, 0, 0), 1, 2, 4, Rec: 1, SharesGeometryOf: i == 0 ? -1 : 0)).ToArray();
+        var result = NwdCompiler.Compile(new CompileOptions
+        {
+            InputPath = CreateModel(tree, SyntheticFragments.Build(fragments), "quality.nwd"),
+            SplitMode = SplitMode.Streaming, UnitOverride = NwcLengthUnit.Feet, IncludeDimensions = enabled,
+        });
+        using var manifest = JsonDocument.Parse(File.ReadAllText(result.ManifestPath));
+        var root = manifest.RootElement;
+        Assert.Equal(2, result.Chunks.Count);
+        Assert.Equal(enabled, root.TryGetProperty("dimensionQuality", out var report));
+        if (enabled)
+        {
+            CheckQuality(root);
+            var axis = report.GetProperty("length");
+            Assert.Equal(count, axis.GetProperty("original").GetInt32());
+            Assert.Equal(257, axis.GetProperty("originalZero").GetInt32());
+            Assert.Equal(257, axis.GetProperty("reviewEstimate").GetInt32());
+        }
+        int seen = 0;
+        foreach (var chunk in result.Chunks)
+        {
+            using var stream = new ZLibStream(File.OpenRead(Path.Combine(result.OutputPath, chunk.File)), CompressionMode.Decompress);
+            using var raw = new MemoryStream();
+            stream.CopyTo(raw);
+            var model = Model.GetRootAsModel(new ByteBuffer(raw.ToArray()));
+            var items = Enumerable.Range(0, model.LocalIdsLength).ToDictionary(i => model.LocalIds(i));
+            var links = Enumerable.Range(0, model.RelationsItemsLength).ToDictionary(i => (uint)model.RelationsItems(i), i =>
+            {
+                using var data = JsonDocument.Parse(model.Relations(i)!.Value.Data(0)!);
+                return data.RootElement.EnumerateArray().Skip(1).Select(v => v.GetUInt32()).ToArray();
+            });
+            for (int i = 0; i < chunk.Elements; i++, seen++)
+            {
+                var properties = links[model.LocalIds(i)].SelectMany(set => links[set])
+                    .Select(id => model.Attributes(items[id])!.Value)
+                    .ToDictionary(a => JsonSerializer.Deserialize<string[]>(a.Data(0)!)![1],
+                        a => JsonSerializer.Deserialize<string[]>(a.Data(1)!)![1]);
+                bool zero = seen % 2 == 0;
+                Assert.Equal(zero ? "0 mm" : "12 mm", properties["Length"]);
+                Assert.Equal(enabled && zero, properties.ContainsKey("Estimated Length"));
+                if (enabled) Assert.Equal("Original", properties["Length Source"]);
+                else Assert.Single(properties);
+            }
+        }
+        Assert.Equal(count, seen);
+    }
+
     [Fact]
     public void Streaming_PreservesOwnersPropertiesAndSharedGeometryAcrossBatches()
     {
@@ -241,6 +327,7 @@ public sealed class NwdCompilerParityTests : IDisposable
         Assert.True(run.Exit == 0, run.Error);
         string folder = Path.ChangeExtension(path, ".streaming.fragbundle");
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "manifest.json")));
+        CheckQuality(manifest.RootElement);
         Assert.Equal(count, manifest.RootElement.GetProperty("totalElements").GetInt32());
         Assert.Equal(2, manifest.RootElement.GetProperty("chunks").GetArrayLength());
         var ids = new HashSet<uint>();
