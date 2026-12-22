@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
 using Google.FlatBuffers;
 using Nwd2Frag.Core.Model;
 
@@ -613,6 +614,12 @@ public static class FragBundleWriter
         sb.AppendLine($"    \"yDirection\": [{F(c.DirYX)}, {F(c.DirYY)}, {F(c.DirYZ)}]");
         sb.AppendLine("  },");
         sb.AppendLine($"  \"totalElements\": {result.ElementsProcessed},");
+        if (result.DimensionQuality is { } quality)
+        {
+            quality.Validate(result.ElementsProcessed);
+            var report = JsonSerializer.Serialize(quality, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            sb.AppendLine($"  \"dimensionQuality\": {report},");
+        }
         sb.AppendLine($"  \"totalCompressedBytes\": {result.CompressedFragBytes},");
         sb.AppendLine($"  \"totalUncompressedBytes\": {result.RawFlatBufferBytes},");
         sb.AppendLine("  \"chunks\": [");

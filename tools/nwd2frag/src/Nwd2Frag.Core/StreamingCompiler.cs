@@ -86,6 +86,8 @@ internal static class StreamingCompiler
                     result.Warnings.Add(warning);
             }
             if (scene.Elements.Count == 0) return;
+            if (scene.DimensionQuality is { } quality)
+                (result.DimensionQuality ??= new()).Add(quality);
             checked { result.PropertySetsCount += scene.PropertySetsCount; }
             nextId = scene.MaxLocalId;
             if (index == 0) metadata.CoordinationMatrix = scene.CoordinationMatrix;

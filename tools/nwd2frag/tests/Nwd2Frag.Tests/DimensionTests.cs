@@ -46,6 +46,47 @@ public class DimensionTests
         Assert.Equal(expected, computed);
     }
 
+    [Theory]
+    [InlineData("0.0 mm", null, 2, true, true)]
+    [InlineData("-0,00 m", "0", 2, true, true)]
+    [InlineData("0", null, 0, true, false)]
+    [InlineData("0", "17 mm", 2, false, false)]
+    [InlineData("17 mm", "0", 2, false, false)]
+    [InlineData("0.0004 mm", null, 2, false, false)]
+    [InlineData("0 kg", null, 2, false, false)]
+    [InlineData("0e-3", null, 2, false, false)]
+    public void PreserveOriginalAndSeparateZeroReview(string value, string? other, float size, bool zero, bool review)
+    {
+        var node = new NwcNode { Id = 1, Name = "Panel", Class = "Part" };
+        foreach (var text in new[] { value, other })
+            if (text != null)
+                node.Properties.Add(new NwcPropertyRecord
+                {
+                    FirstInt = 1, Tag = 52, Class = "Data", Name = "Longitud", ValueType = 4, Value = text,
+                });
+        var scene = new NormalizedScene { SourceFileName = "test.nwd", MaxLocalId = 2 };
+        var item = new ElementItem { LocalId = 1, Name = "Panel", PartitionName = "", Category = "Part",
+            PhysicalLengthM = size };
+        PropertyProjector.Project(scene, [(item, node)], true, true, default);
+        var axis = scene.DimensionQuality!.Length;
+        Assert.Equal(1u, axis.Original);
+        Assert.Equal(0u, axis.Calculated);
+        Assert.Equal(zero ? 1u : 0u, axis.OriginalZero);
+        Assert.Equal(review ? 1u : 0u, axis.ReviewEstimate);
+        Assert.Equal(1u, scene.DimensionQuality.Height.Unavailable);
+        var sets = scene.Relations[1]["IsDefinedBy"];
+        var props = scene.Relations[sets[0]]["HasProperties"];
+        Assert.Equal(other == null ? 1 : 2, props.Count);
+        Assert.Contains($"[\"NominalValue\",\"{value}\",\"IFCTEXT\"]", scene.PropertyItems[props[0]].AttributeEntries);
+        Assert.Equal(review ? 3 : 2, sets.Count);
+        if (review)
+        {
+            var estimate = Assert.Single(scene.Relations[sets.Last()]["HasProperties"]);
+            Assert.Contains("[\"Name\",\"Estimated Length\",\"IFCLABEL\"]", scene.PropertyItems[estimate].AttributeEntries);
+            Assert.Contains("[\"NominalValue\",\"2\",\"IFCLENGTHMEASURE\"]", scene.PropertyItems[estimate].AttributeEntries);
+        }
+    }
+
     [Fact]
     public void RejectsUnknownUnitAndInvalidScalesButPreservesMirroring()
     {
@@ -112,6 +153,7 @@ public class DimensionTests
         options.IncludeDimensions = false;
         var reference = GeometryBuilder.Build(doc, options);
         Assert.Empty(reference.PropertyItems);
+        Assert.Null(reference.DimensionQuality);
         Assert.Equal(reference.Samples, scene.Samples);
         Assert.Equal(reference.LocalTransforms, scene.LocalTransforms);
         Assert.Equal(reference.Shells.Count, scene.Shells.Count);
