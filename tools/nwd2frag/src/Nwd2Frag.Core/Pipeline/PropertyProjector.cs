@@ -56,7 +56,7 @@ public static class PropertyProjector
         var dimSingleValueCache = new Dictionary<(string Name, string Val), uint>();
         var dimPsetCache = new Dictionary<(string? L, string? W, string? H, bool Review), uint>();
 
-        var provenance = new Dictionary<(string L, string W, string H), uint>();
+        var provenance = new Dictionary<(string L, string W, string H, bool Planar, bool Hint), uint>();
 
         uint GetOrCreateDimSingleValue(string propName, string valStr, string type = "IFCLENGTHMEASURE")
         {
@@ -103,24 +103,35 @@ public static class PropertyProjector
             return psetId;
         }
 
-        uint DimensionSources(string l, string w, string h)
+        uint DimensionSources(string l, string w, string h, bool planar, bool hint)
         {
-            if (provenance.TryGetValue((l, w, h), out var id)) return id;
+            var key = (l, w, h, planar, hint);
+            if (provenance.TryGetValue(key, out var id)) return id;
             var values = new List<uint>
             {
                 GetOrCreateDimSingleValue("Length Source", l, "IFCLABEL"),
                 GetOrCreateDimSingleValue("Width Source", w, "IFCLABEL"),
                 GetOrCreateDimSingleValue("Height Source", h, "IFCLABEL"),
             };
+            const string insufficient = "Insufficient measurable extent";
+            if (l == "Unavailable") values.Add(GetOrCreateDimSingleValue("Length Reason", insufficient, "IFCLABEL"));
+            if (w == "Unavailable") values.Add(GetOrCreateDimSingleValue("Width Reason", insufficient, "IFCLABEL"));
+            if (h == "Unavailable")
+            {
+                string reason = !planar ? insufficient : hint
+                    ? "Planar at measurement precision. Review the original thickness property separately."
+                    : "Planar at measurement precision. No measurable thickness.";
+                values.Add(GetOrCreateDimSingleValue("Height Reason", reason, "IFCLABEL"));
+            }
             id = checked(nextId++);
             psetCount++;
             scene.PropertyItems[id] = ("IFCPROPERTYSET", ["[\"Name\",\"Dimension Sources\",\"IFCLABEL\"]"]);
             scene.Relations[id] = new Dictionary<string, List<uint>> { ["HasProperties"] = values };
-            provenance.Add((l, w, h), id);
+            provenance.Add(key, id);
             return id;
         }
 
-        static (string Source, string? Value, string? Review) Resolve(OriginalAxis original, float extent, AxisQuality counts)
+        static (string Source, string? Value, string? Review) Resolve(OriginalAxis original, float extent, AxisQuality counts, bool planar = false, bool hint = false)
         {
             if (original.Present)
             {
@@ -135,6 +146,9 @@ public static class PropertyProjector
             if (value == null)
             {
                 counts.Unavailable++;
+                if (planar) counts.Planar++;
+                else counts.InsufficientExtent++;
+                if (hint) counts.ThicknessHint++;
                 return ("Unavailable", null, null);
             }
             counts.Calculated++;
@@ -150,6 +164,7 @@ public static class PropertyProjector
             elem.AttributeEntries.Add($"[\"Name\",\"{JsonEscape(elem.Name)}\",\"STRING\"]");
 
             var psetIds = new List<uint>();
+            bool hasThickness = false;
             OriginalAxis length = default, width = default, height = default;
 
             if (includeProperties && node is not null)
@@ -178,6 +193,7 @@ public static class PropertyProjector
                         {
                             switch (rec.Name?.Trim().ToUpperInvariant())
                             {
+                                case "THICKNESS": case "ESPESOR": case "GROSOR": hasThickness = true; break;
                                 case "LENGTH": case "LONGITUD": length.Observe(valStr); break;
                                 case "WIDTH": case "ANCHO": case "ANCHURA": width.Observe(valStr); break;
                                 case "HEIGHT": case "ALTO": case "ALTURA": height.Observe(valStr); break;
@@ -216,10 +232,15 @@ public static class PropertyProjector
             {
                 var l = Resolve(length, elem.PhysicalLengthM, quality.Length);
                 var w = Resolve(width, elem.PhysicalWidthM, quality.Width);
-                var h = Resolve(height, elem.PhysicalHeightM, quality.Height);
+                // Only the sorted shortest extent can describe a flat mesh. A
+                // thickness property can describe a material layer, not its height.
+                bool planar = !height.Present && elem.PhysicalHeightM == 0 &&
+                    elem.PhysicalLengthM > 0 && elem.PhysicalWidthM > 0;
+                bool hint = planar && hasThickness;
+                var h = Resolve(height, elem.PhysicalHeightM, quality.Height, planar, hint);
                 if (l.Value != null || w.Value != null || h.Value != null)
                     psetIds.Add(GetOrCreateDimPset(l.Value, w.Value, h.Value));
-                psetIds.Add(DimensionSources(l.Source, w.Source, h.Source));
+                psetIds.Add(DimensionSources(l.Source, w.Source, h.Source, planar, hint));
                 if (l.Review != null || w.Review != null || h.Review != null)
                     psetIds.Add(GetOrCreateDimPset(l.Review, w.Review, h.Review, review: true));
             }

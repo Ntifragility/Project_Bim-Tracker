@@ -38,6 +38,9 @@ public sealed class NwdCompilerParityTests : IDisposable
         foreach (string name in new[] { "length", "width", "height" })
         {
             var axis = root.GetProperty("dimensionQuality").GetProperty(name);
+            Assert.Equal(axis.GetProperty("unavailable").GetInt32(),
+                axis.GetProperty("planar").GetInt32() + axis.GetProperty("insufficientExtent").GetInt32());
+            Assert.True(axis.GetProperty("thicknessHint").GetInt32() <= axis.GetProperty("planar").GetInt32());
             Assert.Equal(total, axis.GetProperty("original").GetInt32() + axis.GetProperty("calculated").GetInt32()
                 + axis.GetProperty("unavailable").GetInt32());
         }
@@ -162,11 +165,12 @@ public sealed class NwdCompilerParityTests : IDisposable
         {
             Length = new() { Original = 2, OriginalZero = 2, ReviewEstimate = 1 },
             Width = new() { Original = 1, Calculated = 1 },
-            Height = new() { Calculated = 1, Unavailable = 1 },
+            Height = new() { Calculated = 1, Unavailable = 1, Planar = 1, ThicknessHint = 1 },
         };
         var summary = Cli.Program.DimensionSummary(quality);
         Assert.Contains("3 original, 2 calculated, 1 unavailable", summary);
         Assert.Contains("1 of 2 original zeros", summary);
+        Assert.Contains("Original thickness fields to review: 1", summary);
         quality.Length.OriginalZero = quality.Length.ReviewEstimate = 0;
         Assert.DoesNotContain("original zeros", Cli.Program.DimensionSummary(quality));
     }
