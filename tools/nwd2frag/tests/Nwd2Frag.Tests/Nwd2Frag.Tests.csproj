@@ -13,7 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="../../../tests/NwcIO.Tests/Fixtures/FormatVectors.cs;../../../tests/NwcIO.Tests/Fixtures/LcGraphWriter.cs;../../../tests/NwcIO.Tests/Fixtures/SyntheticFragments.cs;../../../tests/NwcIO.Tests/Fixtures/SyntheticTree.cs" Link="Fixtures/%(Filename)%(Extension)" />
+    <Compile Include="../../vendor/NwcIO/tests/NwcIO.Tests/Fixtures/FormatVectors.cs;../../vendor/NwcIO/tests/NwcIO.Tests/Fixtures/LcGraphWriter.cs;../../vendor/NwcIO/tests/NwcIO.Tests/Fixtures/SyntheticFragments.cs;../../vendor/NwcIO/tests/NwcIO.Tests/Fixtures/SyntheticTree.cs" Link="Fixtures/%(Filename)%(Extension)" />
     <ProjectReference Condition="$([MSBuild]::IsOSPlatform('Windows'))" Include="..\..\src\Nwd2Frag.Cli\Nwd2Frag.Cli.csproj" />
     <ProjectReference Include="..\..\src\Nwd2Frag.Core\Nwd2Frag.Core.csproj" />
   </ItemGroup>
