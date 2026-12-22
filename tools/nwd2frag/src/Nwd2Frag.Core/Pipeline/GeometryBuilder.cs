@@ -117,8 +117,7 @@ public static class GeometryBuilder
 
             if (!CoordinateNormalizer.IsFiniteTransform(mesh.Transform))
             {
-                scene.Warnings.Add($"Skipped mesh {mesh.Id} due to non-finite transform.");
-                continue;
+                throw new InvalidDataException($"Non-finite transform on mesh {mesh.Id}.");
             }
 
             if (mesh.Node is { } leaf) ownerNode = ResolveOwner(leaf);

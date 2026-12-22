@@ -40,7 +40,7 @@ public sealed class NwdCompilerParityTests : IDisposable
 
         var res = NwdCompiler.Compile(new CompileOptions
         {
-            InputPath = nwcPath,
+            InputPath = nwcPath, UnitOverride = NwcLengthUnit.Feet,
             OutputPath = fragPath,
             SplitMode = SplitMode.None,
             ZlibLevel = 6,
@@ -64,7 +64,7 @@ public sealed class NwdCompilerParityTests : IDisposable
 
         var res = NwdCompiler.Compile(new CompileOptions
         {
-            InputPath = nwcPath,
+            InputPath = nwcPath, UnitOverride = NwcLengthUnit.Feet,
             OutDir = bundleDir,
             SplitMode = SplitMode.Spatial,
             ZlibLevel = 1,
@@ -100,7 +100,7 @@ public sealed class NwdCompilerParityTests : IDisposable
 
         var res = NwdCompiler.Compile(new CompileOptions
         {
-            InputPath = nwcPath,
+            InputPath = nwcPath, UnitOverride = NwcLengthUnit.Feet,
             OutputPath = fragPath,
             SplitMode = SplitMode.None,
             IncludeProperties = false,
@@ -166,7 +166,7 @@ public sealed class NwdCompilerParityTests : IDisposable
         string input = CreateBrokenHierarchy();
         string output = Path.Combine(_tempDir, "protected.frag");
         File.WriteAllText(output, "original");
-        var options = new CompileOptions { InputPath = input, OutputPath = output, SplitMode = SplitMode.None };
+        var options = new CompileOptions { InputPath = input, UnitOverride = NwcLengthUnit.Feet, OutputPath = output, SplitMode = SplitMode.None };
         var limits = new Cli.ResourceLimits(ReserveGiB: 1);
         int prompts = 0;
         bool Approve(string question, int? position)
@@ -237,7 +237,7 @@ public sealed class NwdCompilerParityTests : IDisposable
         });
         Assert.Equal(count, seen);
         Assert.Single(Directory.GetFiles(_tempDir));
-        var run = RunCli(path, "--streaming", "--min-free-gb", "1");
+        var run = RunCli(path, "--streaming", "--unit", "ft", "--min-free-gb", "1");
         Assert.True(run.Exit == 0, run.Error);
         string folder = Path.ChangeExtension(path, ".streaming.fragbundle");
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "manifest.json")));
@@ -287,7 +287,7 @@ public sealed class NwdCompilerParityTests : IDisposable
             var progress = new List<int>();
             var result = NwdCompiler.Compile(new CompileOptions
             {
-                InputPath = path,
+                InputPath = path, UnitOverride = NwcLengthUnit.Feet,
                 OutDir = output,
                 SplitMode = SplitMode.Streaming,
                 AvailableHeadroom = () => available,
@@ -358,7 +358,7 @@ public sealed class NwdCompilerParityTests : IDisposable
                 Parent = i == 1 ? b : i == 3 ? partition : a,
             };
         }
-        var opts = new CompileOptions { InputPath = path, IncludeDimensions = false };
+        var opts = new CompileOptions { InputPath = path, UnitOverride = NwcLengthUnit.Feet, IncludeDimensions = false };
         var scene = Nwd2Frag.Core.Pipeline.GeometryBuilder.Build(doc, opts);
         Assert.Equal(3, scene.Elements.Count);
         Assert.Equal(doc.Meshes.Count, scene.Samples.Count);
@@ -386,7 +386,7 @@ public sealed class NwdCompilerParityTests : IDisposable
         Directory.CreateDirectory(output);
         string manifest = Path.Combine(output, "manifest.json");
         File.WriteAllText(manifest, "keep");
-        var run = RunCli(path, "--streaming", "--min-free-gb", "1");
+        var run = RunCli(path, "--streaming", "--unit", "ft", "--min-free-gb", "1");
         Assert.NotEqual(0, run.Exit);
         Assert.Contains("primitive count", run.Error);
         Assert.Equal("keep", File.ReadAllText(manifest));
@@ -440,7 +440,7 @@ public sealed class NwdCompilerParityTests : IDisposable
     {
         string input = CreateSyntheticNwc("oversize.nwc", 6);
         string output = Path.Combine(_tempDir, "limited.fragbundle");
-        var options = new CompileOptions { InputPath = input, OutDir = output };
+        var options = new CompileOptions { InputPath = input, UnitOverride = NwcLengthUnit.Feet, OutDir = output };
         var error = Assert.Throws<IOException>(() =>
             Cli.GuardedCompiler.Compile(options, new Cli.ResourceLimits(ReserveGiB: 1, MaxOutputBytes: 1)));
         Assert.Contains("Output exceeds", error.Message);
@@ -466,7 +466,7 @@ public sealed class NwdCompilerParityTests : IDisposable
         using var stop = new CancellationTokenSource();
         var options = new CompileOptions
         {
-            InputPath = input, OutputPath = output, SplitMode = SplitMode.None,
+            InputPath = input, UnitOverride = NwcLengthUnit.Feet, OutputPath = output, SplitMode = SplitMode.None,
             OnProgress = (stage, _, _) => { if (stage >= 1) stop.Cancel(); },
             CancellationToken = stop.Token,
         };
@@ -510,12 +510,12 @@ public sealed class NwdCompilerParityTests : IDisposable
         string reference = Path.Combine(_tempDir, "reference.frag");
         var result = NwdCompiler.Compile(new CompileOptions
         {
-            InputPath = input, OutputPath = reference, SplitMode = SplitMode.None,
+            InputPath = input, UnitOverride = NwcLengthUnit.Feet, OutputPath = reference, SplitMode = SplitMode.None,
             AdaptiveRoundSegments = false,
         });
         Assert.True(result.PropertySetsCount > 0);
         string output = Path.Combine(_tempDir, "protected.frag");
-        var run = RunCli(input, output, "--max-ram-gb", "1", "--min-free-gb", "1");
+        var run = RunCli(input, output, "--unit", "ft", "--max-ram-gb", "1", "--min-free-gb", "1");
         Assert.True(run.Exit == 0, run.Error);
         Assert.Equal(File.ReadAllBytes(reference), File.ReadAllBytes(output));
         Assert.Empty(Directory.GetDirectories(_tempDir));
@@ -527,7 +527,7 @@ public sealed class NwdCompilerParityTests : IDisposable
         string input = CreateSyntheticNwc("model.nwc", 16);
         string folder = Path.Combine(_tempDir, "existing");
         Directory.CreateDirectory(folder);
-        string[] args = [input, "--out-dir", folder, "--split-spatial", "--min-free-gb", "1"];
+        string[] args = [input, "--unit", "ft", "--out-dir", folder, "--split-spatial", "--min-free-gb", "1"];
         var run = RunCli(args);
         Assert.True(run.Exit == 0, run.Error);
         string chunk = Directory.GetFiles(folder, "*.frag").First();
@@ -553,6 +553,25 @@ public sealed class NwdCompilerParityTests : IDisposable
     }
 
 #endif
+
+    [Fact]
+    public void UnknownUnitRequiresExplicitScale()
+    {
+        var path = CreateSyntheticNwc("unitless.nwc", 1);
+        var options = new CompileOptions { InputPath = path, SplitMode = SplitMode.None };
+        var error = Assert.Throws<Core.Pipeline.UnknownLengthUnitException>(() => NwdCompiler.Compile(options));
+        Assert.Contains("--unit", error.Message);
+#if WINDOWS
+        options.OutputPath = Path.Combine(_tempDir, "unit.frag");
+        File.WriteAllText(options.OutputPath, "previous");
+        var limits = new Cli.ResourceLimits(ReserveGiB: 1);
+        Assert.Throws<OperationCanceledException>(() => Cli.GuardedCompiler.Compile(options, limits, chooseUnit: () => null));
+        Assert.Equal("previous", File.ReadAllText(options.OutputPath));
+        var result = Cli.GuardedCompiler.Compile(options, limits, chooseUnit: () => NwcLengthUnit.Meters);
+        Assert.False(result.GeometryOnly);
+        Assert.True(result.ElementsProcessed > 0);
+#endif
+    }
 
     private string CreateSyntheticNwc(string fileName, int boxCount)
     {

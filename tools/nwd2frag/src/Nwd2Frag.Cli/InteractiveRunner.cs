@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using Nwd2Frag.Core;
+using NwcIO;
 
 namespace Nwd2Frag.Cli;
 
@@ -113,7 +114,8 @@ internal static class InteractiveRunner
 
                         var res = GuardedCompiler.Compile(opts, new ResourceLimits(), (question, position) =>
                             form.Invoke(() => TaskDialog.ShowDialog(form, RecoveryPrompt(question, position))
-                                == TaskDialogButton.Yes) is true);
+                                == TaskDialogButton.Yes) is true,
+                            () => (NwcLengthUnit?)form.Invoke(() => ChooseUnit(form, Path.GetFileName(inPath))));
                         string bundleFolder = !string.IsNullOrEmpty(res.ManifestPath)
                             ? Path.GetDirectoryName(res.ManifestPath) ?? outDir
                             : res.OutputPath;
@@ -178,6 +180,30 @@ internal static class InteractiveRunner
         MessageBox.Show(summary.ToString().TrimEnd(), "nwd2frag - Conversion Complete",
             MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
+    }
+
+    private static NwcLengthUnit? ChooseUnit(Form owner, string fileName)
+    {
+        var page = new TaskDialogPage
+        {
+            Caption = "nwd2frag - Unknown model units",
+            Heading = "Which unit do the source coordinates use?",
+            Text = $"{fileName}\n\nChoose only a verified unit. A wrong choice changes the scale of the entire model. Cancel if unsure.",
+            Icon = TaskDialogIcon.Warning,
+            AllowCancel = true,
+        };
+        var units = new Dictionary<TaskDialogButton, NwcLengthUnit>
+        {
+            [new TaskDialogButton("Metres")] = NwcLengthUnit.Meters,
+            [new TaskDialogButton("Feet")] = NwcLengthUnit.Feet,
+            [new TaskDialogButton("Millimetres")] = NwcLengthUnit.Millimeters,
+            [new TaskDialogButton("Centimetres")] = NwcLengthUnit.Centimeters,
+            [new TaskDialogButton("Inches")] = NwcLengthUnit.Inches,
+        };
+        foreach (var button in units.Keys) page.Buttons.Add(button);
+        page.Buttons.Add(TaskDialogButton.Cancel);
+        page.DefaultButton = TaskDialogButton.Cancel;
+        return units.TryGetValue(TaskDialog.ShowDialog(owner, page), out var unit) ? unit : null;
     }
 
     internal static TaskDialogPage RecoveryPrompt(string question, int? position)

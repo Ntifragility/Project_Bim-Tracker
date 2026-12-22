@@ -5,6 +5,29 @@ Build with `dotnet build nwd2frag.slnx -c Release` and test with
 Double-click `src/Nwd2Frag.Cli/bin/Release/net8.0-windows/nwd2frag.exe`
 or run it from a terminal. Both entry points use the same protections.
 
+## Dimensions and source units
+
+Use the document's length unit when available. If the reader reports an unknown
+unit, the desktop app asks for the source coordinate unit and defaults to Cancel.
+The CLI stops until you supply a verified unit with `--unit m`, `--unit ft`,
+`--unit mm`, `--unit cm` or `--unit in`. This affects the scale of the whole model.
+Do not infer the unit from the label of a single property. Invalid or singular
+mesh transforms stop conversion before publication. Mirrored transforms remain valid.
+
+The compiler keeps the original property sets. For each missing element dimension
+it can add a geometry-derived value in metres to the Dimensions set. Nonempty
+Length/Longitud, Width/Ancho/Anchura and Height/Alto/Altura values take precedence
+individually. A dimension on a parent partition does not suppress an element value.
+Computed values retain floating-point round-trip precision, including values below
+one millimetre. Original numeric doubles also use round-trip formatting. A viewer
+may still round measurements for display.
+
+These computed dimensions are geometric estimates. They use the existing sorted
+extents or round-part calculation. Flat geometry may have zero extent and very
+small values may reflect numerical noise. For quantity takeoff, verify the source
+units and use the original design properties where available. Recompile into a
+new folder to compare with earlier results. Local IDs can change across builds.
+
 ## Experimental adaptive streaming
 
 Choose **Yes** in the streaming dialog or run

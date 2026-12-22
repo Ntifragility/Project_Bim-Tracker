@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Nwd2Frag.Core;
+using Nwd2Frag.Core.Pipeline;
+using NwcIO;
 
 namespace Nwd2Frag.Cli;
 
@@ -12,6 +14,7 @@ internal static class GuardedCompiler
         PreferredObjectCreationHandling = JsonObjectCreationHandling.Populate,
     };
 
+    private const int UnitFailure = 4;
     private const int HierarchyFailure = 3;
     private sealed record HierarchyFailureInfo(string Message, int? BasisPoints);
     private sealed class HierarchyException(HierarchyFailureInfo info) : IOException(info.Message)
@@ -23,11 +26,25 @@ internal static class GuardedCompiler
     private sealed record Update(int Stage, int Total, string Message, CompileResult? Result = null);
 
     public static CompileResult Compile(CompileOptions options, ResourceLimits limits,
-        Func<string, int?, bool>? confirmGeometryOnly = null)
+        Func<string, int?, bool>? confirmGeometryOnly = null, Func<NwcLengthUnit?>? chooseUnit = null)
     {
+        CompileResult Run(bool geometryOnly)
+        {
+            try
+            {
+                return Attempt(options, limits, geometryOnly);
+            }
+            catch (UnknownLengthUnitException) when (chooseUnit != null && options.UnitOverride == null)
+            {
+                options.CancellationToken.ThrowIfCancellationRequested();
+                options.UnitOverride = chooseUnit() ?? throw new OperationCanceledException("Unit selection cancelled.");
+                return Attempt(options, limits, geometryOnly);
+            }
+        }
+
         try
         {
-            return Attempt(options, limits, geometryOnly: false);
+            return Run(geometryOnly: false);
         }
         catch (HierarchyException ex) when (confirmGeometryOnly != null)
         {
@@ -42,7 +59,7 @@ internal static class GuardedCompiler
                 throw new OperationCanceledException("Geometry-only retry declined.", ex);
 
             // The failed worker, job and staging directory have already been disposed.
-            return Attempt(options, limits, geometryOnly: true);
+            return Run(geometryOnly: true);
         }
     }
 
@@ -81,6 +98,8 @@ internal static class GuardedCompiler
             }
             Check();
             string error = stderr.GetAwaiter().GetResult().Trim();
+            if (worker.ExitCode == UnitFailure)
+                throw new UnknownLengthUnitException(error);
             if (worker.ExitCode == HierarchyFailure)
             {
                 var info = JsonSerializer.Deserialize<HierarchyFailureInfo>(error, Json)!;
@@ -186,6 +205,11 @@ internal static class GuardedCompiler
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(DescribeHierarchyError(ex), Json));
             return HierarchyFailure;
+        }
+        catch (UnknownLengthUnitException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return UnitFailure;
         }
         catch (OutOfMemoryException)
         {

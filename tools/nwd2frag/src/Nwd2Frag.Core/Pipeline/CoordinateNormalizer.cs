@@ -12,22 +12,16 @@ public readonly record struct DecomposedTransform(
     bool HasShear,
     bool IsMirrored);
 
+public sealed class UnknownLengthUnitException(string message) : IOException(message);
+
 public static class CoordinateNormalizer
 {
     public static double ResolveScaleToMeters(NwcDocument doc, CompileOptions options, List<string> warnings)
     {
-        if (options.UnitOverride.HasValue)
-        {
-            return options.UnitOverride.Value.GetMetresPerUnit() ?? 1.0;
-        }
-
-        if (doc.MetresPerUnit is { } mpu && mpu > 0)
-        {
-            return mpu;
-        }
-
-        warnings.Add($"Document length unit is '{doc.LengthUnit}' (unknown); defaulting to feet (0.3048 m). Use --unit to override.");
-        return 0.3048;
+        var unit = options.UnitOverride ?? doc.LengthUnit;
+        if (unit.GetMetresPerUnit() is not double scale || !double.IsFinite(scale) || scale <= 0)
+            throw new UnknownLengthUnitException($"Unknown document length unit '{unit}'. Specify --unit m, ft, mm, cm or in.");
+        return scale;
     }
 
     /// <summary>Converts a point from Navisworks coordinates (Z-up if convertZUpToYUp) to Fragments Y-up meters.</summary>
@@ -53,6 +47,8 @@ public static class CoordinateNormalizer
     /// </summary>
     public static DecomposedTransform Decompose(NwcTransform? transform, double scaleToMeters, bool convertZUpToYUp)
     {
+        if (!double.IsFinite(scaleToMeters) || scaleToMeters <= 0)
+            throw new InvalidDataException("Invalid scale to metres.");
         if (transform is null)
         {
             // When no transform is present, local vertices are in Navisworks Z-up; rotate local space into Y-up.
@@ -85,11 +81,12 @@ public static class CoordinateNormalizer
         double sx = Length(col0);
         double sy = Length(col1);
         double sz = Length(col2);
-        if (sx < 1e-12) sx = 1.0;
-        if (sy < 1e-12) sy = 1.0;
-        if (sz < 1e-12) sz = 1.0;
-
         double det = Determinant(col0, col1, col2);
+        if (!double.IsFinite(det) || det == 0 || !double.IsFinite(sx * scaleToMeters)
+            || !double.IsFinite(sy * scaleToMeters) || !double.IsFinite(sz * scaleToMeters)
+            || sx <= 0 || sy <= 0 || sz <= 0)
+            throw new InvalidDataException("Invalid or singular mesh transform. Check source scales.");
+
         bool mirrored = det < 0.0;
         if (mirrored)
         {

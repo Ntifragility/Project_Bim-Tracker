@@ -19,7 +19,7 @@ public static class PropertyProjector
 
         // Interning caches so identical Dimensions (e.g. standard pipe/tray sizes) share Psets & SingleValues
         var dimSingleValueCache = new Dictionary<(string Name, string Val), uint>();
-        var dimPsetCache = new Dictionary<(string L, string W, string H), uint>();
+        var dimPsetCache = new Dictionary<(string? L, string? W, string? H), uint>();
 
         uint GetOrCreateDimSingleValue(string propName, string valStr)
         {
@@ -36,25 +36,30 @@ public static class PropertyProjector
             return id;
         }
 
-        uint GetOrCreateDimPset(float lengthM, float widthM, float heightM)
+        static string? Measure(float metres, bool supplied)
         {
-            string lStr = Math.Round(lengthM, 3).ToString("0.###", CultureInfo.InvariantCulture);
-            string wStr = Math.Round(widthM, 3).ToString("0.###", CultureInfo.InvariantCulture);
-            string hStr = Math.Round(heightM, 3).ToString("0.###", CultureInfo.InvariantCulture);
+            if (supplied) return null;
+            if (!float.IsFinite(metres) || metres < 0)
+                throw new InvalidDataException("Invalid computed dimension in metres.");
+            return metres.ToString("R", CultureInfo.InvariantCulture);
+        }
 
-            var key = (lStr, wStr, hStr);
+        uint GetOrCreateDimPset(string? length, string? width, string? height)
+        {
+            var key = (length, width, height);
             if (dimPsetCache.TryGetValue(key, out uint psetId)) return psetId;
 
-            uint lId = GetOrCreateDimSingleValue("Length", lStr);
-            uint wId = GetOrCreateDimSingleValue("Width", wStr);
-            uint hId = GetOrCreateDimSingleValue("Height", hStr);
+            var values = new List<uint>(3);
+            if (length != null) values.Add(GetOrCreateDimSingleValue("Length", length));
+            if (width != null) values.Add(GetOrCreateDimSingleValue("Width", width));
+            if (height != null) values.Add(GetOrCreateDimSingleValue("Height", height));
 
             psetId = checked(nextId++);
             psetCount++;
             scene.PropertyItems[psetId] = ("IFCPROPERTYSET", ["[\"Name\",\"Dimensions\",\"IFCLABEL\"]"]);
             scene.Relations[psetId] = new Dictionary<string, List<uint>>
             {
-                ["HasProperties"] = [lId, wId, hId],
+                ["HasProperties"] = values,
             };
             dimPsetCache.Add(key, psetId);
             return psetId;
@@ -67,18 +72,20 @@ public static class PropertyProjector
             elem.AttributeEntries.Add($"[\"Name\",\"{JsonEscape(elem.Name)}\",\"STRING\"]");
 
             var psetIds = new List<uint>();
-            bool hasLengthProp = false;
+            bool hasLength = false, hasWidth = false, hasHeight = false;
 
             if (includeProperties && node is not null)
             {
                 var tabs = CollectTabs(node);
+                int elementTabCount = tabs.Count;
                 if (node.Element is { Class: "LcOaPartition" } partition && partition != node)
                 {
                     foreach (var (name, records) in CollectTabs(partition))
                         tabs.Add(($"Partition / {name}", records));
                 }
-                foreach (var (tabName, records) in tabs)
+                for (int tab = 0; tab < tabs.Count; tab++)
                 {
+                    var (tabName, records) = tabs[tab];
                     var propIds = new List<uint>();
                     foreach (var rec in records)
                     {
@@ -88,10 +95,15 @@ public static class PropertyProjector
                             continue;
                         }
 
-                        if (rec.Name.Equals("Length", StringComparison.OrdinalIgnoreCase)
-                            || rec.Name.Equals("Longitud", StringComparison.OrdinalIgnoreCase))
+                        // An inherited partition measurement does not describe this occurrence.
+                        if (tab < elementTabCount && !string.IsNullOrWhiteSpace(valStr))
                         {
-                            hasLengthProp = true;
+                            switch (rec.Name?.Trim().ToUpperInvariant())
+                            {
+                                case "LENGTH": case "LONGITUD": hasLength = true; break;
+                                case "WIDTH": case "ANCHO": case "ANCHURA": hasWidth = true; break;
+                                case "HEIGHT": case "ALTO": case "ALTURA": hasHeight = true; break;
+                            }
                         }
 
                         uint propId = checked(nextId++);
@@ -122,9 +134,10 @@ public static class PropertyProjector
                 }
             }
 
-            if (includeDimensions && !hasLengthProp && elem.PhysicalLengthM > 0f)
+            if (includeDimensions && !(hasLength && hasWidth && hasHeight) && elem.PhysicalLengthM > 0f)
             {
-                psetIds.Add(GetOrCreateDimPset(elem.PhysicalLengthM, elem.PhysicalWidthM, elem.PhysicalHeightM));
+                psetIds.Add(GetOrCreateDimPset(Measure(elem.PhysicalLengthM, hasLength),
+                    Measure(elem.PhysicalWidthM, hasWidth), Measure(elem.PhysicalHeightM, hasHeight)));
             }
 
             if (psetIds.Count > 0)
@@ -190,7 +203,7 @@ public static class PropertyProjector
         }
         if (rec.DoubleValue.HasValue && double.IsFinite(rec.DoubleValue.Value))
         {
-            return (rec.DoubleValue.Value.ToString("G12", CultureInfo.InvariantCulture), "IFCREAL");
+            return (rec.DoubleValue.Value.ToString("R", CultureInfo.InvariantCulture), "IFCREAL");
         }
         if (rec.IntValue.HasValue)
         {
