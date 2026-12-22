@@ -7,6 +7,21 @@ internal static class Program
 {
     private static readonly string[] SupportedExts = [".nwd", ".nwc", ".nwf"];
 
+    internal static string? DimensionSummary(DimensionQuality? quality)
+    {
+        if (quality == null) return null;
+        long Total(Func<AxisQuality, uint> count) =>
+            (long)count(quality.Length) + count(quality.Width) + count(quality.Height);
+
+        var summary = $"  Dimensions: {Total(a => a.Original):N0} original, " +
+            $"{Total(a => a.Calculated):N0} calculated, {Total(a => a.Unavailable):N0} unavailable";
+        long zeros = Total(a => a.OriginalZero);
+        if (zeros > 0)
+            summary += Environment.NewLine +
+                $"  Separate geometry estimates for {Total(a => a.ReviewEstimate):N0} of {zeros:N0} original zeros.";
+        return summary;
+    }
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -243,6 +258,8 @@ internal static class Program
                     Console.WriteLine($"  Compressed:  {res.CompressedFragBytes / (1024.0 * 1024.0):0.00} MB (from {res.RawFlatBufferBytes / (1024.0 * 1024.0):0.00} MB FB)");
                     Console.WriteLine($"  Time:        {res.ElapsedSeconds:0.00} s");
                 }
+                if (DimensionSummary(res.DimensionQuality) is { } dimensions)
+                    Console.WriteLine(dimensions);
             }
             catch (OperationCanceledException)
             {

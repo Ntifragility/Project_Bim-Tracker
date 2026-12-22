@@ -8,3 +8,7 @@ unavailable axes. Skip the report and estimates with --no-dims. No viewer,
 reader, geometry, resource limit or publication changes.
 Acceptance vectors cover zeros, ambiguous values and missing thickness.
 Open question: full-scale private model validation depends on available memory.
+
+Show combined dimension counts in both completion summaries. Review estimates
+are a subset of original zeros, never additional axes. Hide empty review lines
+and omit the summary when dimensions are disabled.

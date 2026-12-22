@@ -155,6 +155,23 @@ public sealed class NwdCompilerParityTests : IDisposable
 
 #if WINDOWS
     [Fact]
+    public void DimensionSummary_SeparatesZeroReviewFromTotals()
+    {
+        Assert.Null(Cli.Program.DimensionSummary(null));
+        var quality = new DimensionQuality
+        {
+            Length = new() { Original = 2, OriginalZero = 2, ReviewEstimate = 1 },
+            Width = new() { Original = 1, Calculated = 1 },
+            Height = new() { Calculated = 1, Unavailable = 1 },
+        };
+        var summary = Cli.Program.DimensionSummary(quality);
+        Assert.Contains("3 original, 2 calculated, 1 unavailable", summary);
+        Assert.Contains("1 of 2 original zeros", summary);
+        quality.Length.OriginalZero = quality.Length.ReviewEstimate = 0;
+        Assert.DoesNotContain("original zeros", Cli.Program.DimensionSummary(quality));
+    }
+
+    [Fact]
     public void RecoveryPrompt_ShowsKnownStreamPositionAndDefaultsToNo()
     {
         int? position = Cli.GuardedCompiler.StreamPosition(10000, 487);

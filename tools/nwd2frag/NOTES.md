@@ -1,10 +1,12 @@
 # Dimension quality validation
 
-The focused Release tests passed, including a 513-occurrence streaming
-round trip with dimensions enabled and disabled. The full suite reached
-31/39. Eight guarded CLI cases could not exercise their intended path.
-The host had insufficient commit left for a 1 GiB worker after the 3 GiB
-reserve, even after shutting down the compiler server and retrying without
-a build. Keep the guard unchanged. Rerun dotnet test nwd2frag.slnx -c Release
-on Windows with adequate commit headroom before release. A full large-model
-conversion is still unverified.
+The Windows compiler workflow runs the Release build and tests on synthetic
+fixtures for pull requests that change this tool. The guarded CLI tests require
+at least 1 GiB of worker commit in addition to the 3 GiB system reserve.
+On a constrained host the guard can stop those cases before their intended
+assertions. Keep the guards enabled. The Windows runner verified all eight
+previously blocked cases on PR #122.
+
+A saved mesh replay checks geometry-based estimates and property projection,
+but cannot validate source units, the native reader or the analytic cylinder
+path. Full-scale raw conversion remains unverified on the constrained host.

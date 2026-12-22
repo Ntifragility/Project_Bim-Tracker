@@ -54,6 +54,8 @@ The check accepts signed zero literals with a decimal point or comma and
 an optional mm, cm, m, ft or in suffix. Mixed, conflicting or unrecognized
 values suppress the extra estimate. A flat face receives no invented thickness.
 
+The desktop and CLI completion summaries count all three axes together.
+Separate estimates for original zeros do not increase those totals.
 With dimensions enabled, classic and streaming bundle manifests include
 `dimensionQuality`. For each of `length`, `width` and `height`, the counts
 `original`, `calculated` and `unavailable` sum to `totalElements`.
