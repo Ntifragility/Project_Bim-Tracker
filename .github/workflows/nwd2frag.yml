@@ -1,0 +1,26 @@
+name: Windows compiler
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/nwd2frag/**'
+      - '.github/workflows/nwd2frag.yml'
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tools/nwd2frag
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+          global-json-file: tools/nwd2frag/global.json
+      - run: dotnet build nwd2frag.slnx -c Release -m:1 -p:UseSharedCompilation=false
+      - run: dotnet test nwd2frag.slnx -c Release --no-build -m:1
