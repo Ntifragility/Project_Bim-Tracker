@@ -29,6 +29,7 @@ internal static class StreamingCompiler
         const long mib = 1L << 20;
         long headroom = 0;
         Task<(ChunkSummary Summary, uint RelCount)>? pending = null;
+        NormalizedScene? held = null;
         var processing = new Stopwatch();
         long hits = 0, loads = 0;
         reader.StreamingCacheBudget = () =>
@@ -52,6 +53,7 @@ internal static class StreamingCompiler
         try
         {
             NwcDocument.StreamMeshBatches(options.InputPath, reader, directory, 512, WriteBatch, options.CancellationToken);
+            if (held != null) Emit(held);
         }
         finally
         {
@@ -67,6 +69,8 @@ internal static class StreamingCompiler
         options.OnProgress?.Invoke(100, 100, $"Complete. Geometry chunk loads {loads:N0}, cache reuses {hits:N0}.");
         return result;
 
+        bool CanHold() => (options.AvailableHeadroom?.Invoke() ?? 0) >= 1024 * mib;
+
         void WriteBatch(NwcDocument document)
         {
             options.CancellationToken.ThrowIfCancellationRequested();
@@ -74,9 +78,13 @@ internal static class StreamingCompiler
             // detached scene is packed. Drain before assigning the next index.
             if (pending is not null && (options.AvailableHeadroom?.Invoke() ?? 0) < 1024 * mib)
                 Drain();
+            if (held != null && !CanHold())
+            {
+                Emit(held);
+                held = null;
+            }
             var scene = GeometryBuilder.BuildBatch(document, options, ref origin, nextId, importedScales);
             Drain();
-            int index = result.Chunks.Count;
             result.SkippedNonTriangleMeshes += scene.SkippedNonTriangleMeshes;
             result.SkippedHiddenMeshes += scene.SkippedHiddenMeshes;
             result.SkippedFasteners += scene.SkippedFasteners;
@@ -90,10 +98,38 @@ internal static class StreamingCompiler
                 (result.DimensionQuality ??= new()).Add(quality);
             checked { result.PropertySetsCount += scene.PropertySetsCount; }
             nextId = scene.MaxLocalId;
-            if (index == 0) metadata.CoordinationMatrix = scene.CoordinationMatrix;
+            if (result.Chunks.Count == 0 && held == null) metadata.CoordinationMatrix = scene.CoordinationMatrix;
             if (metadata.CoordinationMatrix != scene.CoordinationMatrix)
                 throw new InvalidDataException("Batch coordinate system changed.");
 
+            if (options.ShareShells)
+            {
+                bool eligible = CanHold() && ShellSharing.Fits(scene);
+                if (held != null)
+                {
+                    var previous = held;
+                    held = null;
+                    int saved = eligible ? ShellSharing.Join(previous, scene, options.CancellationToken) : 0;
+                    Emit(previous);
+                    if (saved > 0)
+                    {
+                        result.SharedShells = checked(result.SharedShells + (uint)saved);
+                        return;
+                    }
+                }
+                if (eligible && CanHold())
+                {
+                    held = scene;
+                    return;
+                }
+            }
+            Emit(scene);
+        }
+
+        void Emit(NormalizedScene scene)
+        {
+            options.CancellationToken.ThrowIfCancellationRequested();
+            int index = result.Chunks.Count;
             string name = $"batch-{index:D6}";
             string file = name + ".frag";
             var bucket = new ChunkBucket { Id = name, Name = name };
@@ -109,7 +145,7 @@ internal static class StreamingCompiler
             }
 
             // Only the detached scene crosses threads. The reader and ID allocation stay serial.
-            if (headroom >= 1024 * mib && Environment.ProcessorCount > 1 && options.MaxParallelChunks > 1
+            if (!options.ShareShells && headroom >= 1024 * mib && Environment.ProcessorCount > 1 && options.MaxParallelChunks > 1
                 && (options.AvailableHeadroom?.Invoke() ?? 0) >= 1024 * mib)
                 pending = Task.Run(Pack, options.CancellationToken);
             else

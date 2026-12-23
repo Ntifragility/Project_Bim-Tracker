@@ -82,6 +82,27 @@ Their sum is `unavailable`. The `thicknessHint` count is a subset of planar
 cases, including explicit zero or text values. The completion summary
 reports planar occurrences and how many have a property to inspect.
 
+## P4 exact shell sharing (CLI preview)
+
+Run `nwd2frag.exe model.nwd --streaming --share-shells --out-dir new.fragbundle`.
+The existing streaming mode and desktop defaults are unchanged. See
+[P4 validation](P4_VALIDATION.md) before relying on savings.
+
+The reader still groups owners in batches of 512. P4 holds at most one
+eligible normalized batch while looking at its neighbour. A match joins
+the pair in one independently loadable fragment. Hash lookups require exact
+ordered vertex bytes, ordered indices and matching bounds. Only the shell
+is shared. Each sample retains its owner, material and transforms. IDs for
+elements and their property relations are assigned before joining.
+
+Each candidate is limited to 512 elements, 4,096 samples, 32,768 property
+items and a 16 MiB packing estimate. Joining requires at least 1 GiB of
+reported headroom. These thresholds supplement the worker and disk guards.
+The preview packs synchronously. Unmatched, oversized or low-headroom
+batches remain independent. No sharing occurs across output files. Chunk
+IDs, extents and load granularity can change. Use a fresh folder and
+compare total bytes and viewer latency. A smaller file is not guaranteed.
+
 ## Experimental adaptive streaming
 
 Choose **Yes** in the streaming dialog or run

@@ -1,0 +1,6 @@
+[
+  {"owners":513,"identicalMesh":true,"ampleHeadroom":true,"chunks":1,"samples":513,"shells":1},
+  {"owners":513,"identicalMesh":true,"ampleHeadroom":false,"chunks":2},
+  {"samePoints":true,"reversedWinding":true,"share":false},
+  {"samePoints":true,"differentBounds":true,"share":false}
+]

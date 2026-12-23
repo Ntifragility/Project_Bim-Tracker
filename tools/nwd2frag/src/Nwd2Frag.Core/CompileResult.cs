@@ -23,6 +23,7 @@ public sealed class CompileResult
 {
     public bool GeometryOnly { get; set; }
     public uint ElementsProcessed { get; set; }
+    public uint SharedShells { get; set; }
     public uint UniqueShells { get; set; }
     public uint SamplesCount { get; set; }
     public DimensionQuality? DimensionQuality { get; set; }

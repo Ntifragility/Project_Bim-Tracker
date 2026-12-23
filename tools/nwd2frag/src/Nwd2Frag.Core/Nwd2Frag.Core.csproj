@@ -13,4 +13,7 @@
     <ProjectReference Include="..\..\vendor\NwcIO\src\NwcIO\NwcIO.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Nwd2Frag.Tests" />
+  </ItemGroup>
 </Project>
