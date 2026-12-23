@@ -5,6 +5,8 @@ import * as OBC from "@thatopen/components";
 import * as OBF from "@thatopen/components-front";
 import * as FRAGS from "@thatopen/fragments";
 import { createCoordinateFrame } from "./coordinates.js";
+import { setCanvasTheme } from "./canvas-theme.js";
+import { pickDetail } from "./thin-element-picking.js";
 import { createVisibilityController } from "./visibility-controller.js";
 import { createSectionController, isPointClippedByPlanes } from "./section-controller.js";
 import { createRulerController } from "./ruler-controller.js";
@@ -43,7 +45,7 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
 
   world.camera.controls.mouseButtons.middle = world.camera.controls.constructor.ACTION.TRUCK;
   world.scene.setup();
-  world.scene.three.background = new THREE.Color("#0a0b0e");
+  setCanvasTheme(world, true);
   world.camera.controls.setLookAt(12, 12, 12, 0, 2, 0);
 
   const grids = components.get(OBC.Grids);
@@ -615,6 +617,11 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
 
   const engine = {
     name: "COVILLAF",
+    setDarkMode: (dark) => setCanvasTheme(world, dark),
+    pickSelectionDetail(ndc) {
+      return pickDetail(fragments.list, world.camera.three, world.renderer.three.domElement,
+        ndc, section.getActivePlanes(), [FRAGS.SnappingClass.FACE, FRAGS.SnappingClass.LINE]);
+    },
     components,
     world,
     fragments,
