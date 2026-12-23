@@ -6,6 +6,33 @@
 import * as THREE from "three";
 import { createBundleCache } from "./bundle-cache.js";
 
+// Limit peak reconstruction memory across simultaneous camera and manual loads.
+let pendingDecode = Promise.resolve();
+function decodeChunk(bytes, chunk) {
+  const task = pendingDecode.then(() => new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./compact-worker.js", import.meta.url), { type: "module" });
+    worker.onmessage = ({ data }) => {
+      worker.terminate();
+      if (data.error) reject(new Error(data.error));
+      else resolve(data.raw);
+    };
+    worker.onerror = (event) => {
+      worker.terminate();
+      reject(new Error(event.message || "P5 decoder worker failed"));
+    };
+    try {
+      // Cache transports may still own the input buffer.
+      const copy = bytes.slice();
+      worker.postMessage({ bytes: copy, expected: chunk.uncompressedBytes }, [copy.buffer]);
+    } catch (error) {
+      worker.terminate();
+      reject(error);
+    }
+  }));
+  pendingDecode = task.then(() => {}, () => {});
+  return task;
+}
+
 /**
  * Normalizes a cloud/HTTP .fragbundle URL (accepts folder URL with or without trailing slash,
  * or direct manifest.json URL) into a clean base URL without trailing slash.
@@ -619,9 +646,17 @@ export function createChunkedModelManager({
     loadingChunks.add(chunkId);
     notify();
     try {
+      const bundle = activeManifest;
+      const compact = chunk.encoding === "P5T1";
+      if (compact !== chunk.file.endsWith(".p5frag")) throw new Error("Unsupported P5 encoding");
       const bytes = await activeTransport.readChunkBytes(chunk.file);
-      const modelId = `chunk::${activeManifest.sourceName || "bundle"}::${chunk.id}`;
-      const model = await engine.loadFrag(bytes, modelId);
+      if (compact && bytes.byteLength !== chunk.compressedBytes) throw new Error("P5 chunk size mismatch");
+      const payload = compact ? await decodeChunk(bytes, chunk) : bytes;
+      if (activeManifest !== bundle) return null;
+      const modelId = `chunk::${bundle.sourceName || "bundle"}::${chunk.id}`;
+      const model = compact
+        ? await engine.loadFrag(payload, modelId, { raw: true })
+        : await engine.loadFrag(payload, modelId);
       if (!model) throw new Error(`Failed to load chunk '${chunk.name}'.`);
       const obj = model.object || model;
       if (obj && engine?.world?.scene?.three && !engine.world.scene.three.children.includes(obj)) {

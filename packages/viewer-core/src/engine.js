@@ -828,7 +828,7 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
       );
     },
 
-    async loadFrag(buffer, name = "model.frag") {
+    async loadFrag(buffer, name = "model.frag", { raw = false } = {}) {
       const t0 = performance.now();
       const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
       // Heavy .frag files (> 30 MB compressed) can OOM Chrome's WebGL/worker heap at full detail;
@@ -842,6 +842,7 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
         fragments.core.settings.graphicsQuality = 1;
       }
       const model = await fragments.core.load(bytes, {
+        raw,
         modelId: name,
         camera: world.camera.three,
       });

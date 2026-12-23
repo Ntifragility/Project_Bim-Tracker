@@ -153,7 +153,8 @@ public static class FragBundleWriter
         string fileName,
         int chunkIndex,
         int zlibLevel,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool compactTriangles = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -292,6 +293,7 @@ public static class FragBundleWriter
         var builder = new FlatBufferBuilder((int)est);
 
         // 1. Build Shells
+        List<CompactTriangles.Vector>? vectors = compactTriangles ? [] : null;
         var shellOffsets = new Offset<Shell>[cShellOrigIndices.Count];
         for (int i = 0; i < cShellOrigIndices.Count; i++)
         {
@@ -328,6 +330,7 @@ public static class FragBundleWriter
                 var emptyProfiles = Shell.CreateProfilesVector(builder, []);
                 var emptyHoles = Shell.CreateHolesVector(builder, []);
                 var bigProfilesOff = Shell.CreateBigProfilesVector(builder, bigProfiles);
+                if (triCount >= 18) vectors?.Add(new(bigProfilesOff.Value, triCount, 24));
                 var emptyBigHoles = Shell.CreateBigHolesVector(builder, []);
 
                 shellOffsets[i] = Shell.CreateShell(
@@ -354,6 +357,7 @@ public static class FragBundleWriter
                 }
 
                 var profilesOff = Shell.CreateProfilesVector(builder, profiles);
+                if (triCount >= 18) vectors?.Add(new(profilesOff.Value, triCount, 20));
                 var emptyHoles = Shell.CreateHolesVector(builder, []);
                 var emptyBigProfiles = Shell.CreateBigProfilesVector(builder, []);
                 var emptyBigHoles = Shell.CreateBigHolesVector(builder, []);
@@ -545,7 +549,15 @@ public static class FragBundleWriter
         // 6. Zlib-compress FlatBuffer directly to file
         var rawSegment = builder.DataBuffer.ToArraySegment(builder.DataBuffer.Position, builder.Offset);
         ulong rawBytes = (ulong)rawSegment.Count;
-        ulong compBytes = WriteZlibToFile(rawSegment, outputPath, zlibLevel);
+        string compactPath = Path.ChangeExtension(outputPath, ".p5frag");
+        ulong compBytes;
+        if (vectors != null && CompactTriangles.TryWrite(rawSegment.AsSpan(), vectors, compactPath,
+            Compression(zlibLevel), cancellationToken))
+        {
+            fileName = Path.ChangeExtension(fileName, ".p5frag");
+            compBytes = (ulong)new FileInfo(compactPath).Length;
+        }
+        else compBytes = WriteZlibToFile(rawSegment, outputPath, zlibLevel);
 
         var summary = new ChunkSummary
         {
@@ -569,12 +581,13 @@ public static class FragBundleWriter
         return (summary, (uint)relOffsets.Count);
     }
 
-    private static ulong WriteZlibToFile(ArraySegment<byte> rawData, string outputPath, int zlibLevel)
-    {
-        var level = zlibLevel <= 1
+    private static CompressionLevel Compression(int zlibLevel) => zlibLevel <= 1
             ? CompressionLevel.Fastest
             : (zlibLevel >= 8 ? CompressionLevel.SmallestSize : CompressionLevel.Optimal);
 
+    private static ulong WriteZlibToFile(ArraySegment<byte> rawData, string outputPath, int zlibLevel)
+    {
+        var level = Compression(zlibLevel);
         using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536);
         using (var zs = new ZLibStream(fs, level, leaveOpen: true))
         {
@@ -631,6 +644,8 @@ public static class FragBundleWriter
             sb.AppendLine($"      \"id\": \"{PropertyProjector.JsonEscape(ch.Id)}\",");
             sb.AppendLine($"      \"name\": \"{PropertyProjector.JsonEscape(ch.Name)}\",");
             sb.AppendLine($"      \"file\": \"{PropertyProjector.JsonEscape(ch.File)}\",");
+            if (ch.File.EndsWith(".p5frag", StringComparison.Ordinal))
+                sb.AppendLine("      \"encoding\": \"P5T1\",");
             sb.AppendLine($"      \"elevationM\": {F(ch.ElevationM)},");
             sb.AppendLine($"      \"elements\": {ch.Elements},");
             sb.AppendLine($"      \"shells\": {ch.Shells},");
