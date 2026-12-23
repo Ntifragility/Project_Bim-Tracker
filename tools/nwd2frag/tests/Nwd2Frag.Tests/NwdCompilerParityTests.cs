@@ -241,11 +241,14 @@ public sealed class NwdCompilerParityTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void StreamingQuality_CountsOccurrencesAcrossSharedMeshesAndBatches(bool enabled)
+    [InlineData(true, false, 2048, 2)]
+    [InlineData(false, false, 2048, 2)]
+    [InlineData(true, true, 2048, 1)]
+    [InlineData(false, true, 2048, 1)]
+    [InlineData(true, true, 64, 2)]
+    [InlineData(true, true, 2048, 2, 1025)]
+    public void StreamingQuality_CountsOccurrencesAcrossSharedMeshesAndBatches(bool enabled, bool share, int mib, int chunks, int count = 513)
     {
-        const int count = 513;
         var leaves = Enumerable.Range(0, count).Select(i => new TreeNode($"Item {i}", "Leaf", Slots:
             [new HTab(new Tab("Data", "Data", "data", new Prop("Length", "length", 4, i % 2 == 0 ? "0 mm" : "12 mm")))]));
         var (tree, _) = SyntheticTree.Write(1, new TreeNode("Group", "Group", Children: leaves.ToArray()));
@@ -255,18 +258,22 @@ public sealed class NwdCompilerParityTests : IDisposable
         {
             InputPath = CreateModel(tree, SyntheticFragments.Build(fragments), "quality.nwd"),
             SplitMode = SplitMode.Streaming, UnitOverride = NwcLengthUnit.Feet, IncludeDimensions = enabled,
+            ShareShells = share, AvailableHeadroom = () => (long)mib << 20,
         });
         using var manifest = JsonDocument.Parse(File.ReadAllText(result.ManifestPath));
         var root = manifest.RootElement;
-        Assert.Equal(2, result.Chunks.Count);
+        Assert.Equal(chunks, result.Chunks.Count);
+        Assert.Equal((uint)count, result.SamplesCount);
+        Assert.Equal((uint)chunks, result.UniqueShells);
+        Assert.Equal((uint)((count + 511) / 512 - chunks), result.SharedShells);
         Assert.Equal(enabled, root.TryGetProperty("dimensionQuality", out var report));
         if (enabled)
         {
             CheckQuality(root);
             var axis = report.GetProperty("length");
             Assert.Equal(count, axis.GetProperty("original").GetInt32());
-            Assert.Equal(257, axis.GetProperty("originalZero").GetInt32());
-            Assert.Equal(257, axis.GetProperty("reviewEstimate").GetInt32());
+            Assert.Equal((count + 1) / 2, axis.GetProperty("originalZero").GetInt32());
+            Assert.Equal((count + 1) / 2, axis.GetProperty("reviewEstimate").GetInt32());
         }
         int seen = 0;
         foreach (var chunk in result.Chunks)

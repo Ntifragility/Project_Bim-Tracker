@@ -70,6 +70,9 @@ internal static class Program
                         _ => limits with { MaxOutputBytes = value * 1048576L },
                     };
                     break;
+                case "--share-shells":
+                    baseOpts.ShareShells = true;
+                    break;
                 case "--streaming":
                     baseOpts.SplitMode = SplitMode.Streaming;
                     break;
@@ -165,6 +168,12 @@ internal static class Program
         if (positional.Count == 0)
         {
             PrintUsage();
+            return 1;
+        }
+
+        if (baseOpts.ShareShells && baseOpts.SplitMode != SplitMode.Streaming)
+        {
+            Console.Error.WriteLine("--share-shells requires --streaming.");
             return 1;
         }
 
@@ -265,6 +274,8 @@ internal static class Program
                     Console.WriteLine($"  Compressed:  {res.CompressedFragBytes / (1024.0 * 1024.0):0.00} MB (from {res.RawFlatBufferBytes / (1024.0 * 1024.0):0.00} MB FB)");
                     Console.WriteLine($"  Time:        {res.ElapsedSeconds:0.00} s");
                 }
+                if (baseOpts.ShareShells)
+                    Console.WriteLine($"  Duplicate shells avoided: {res.SharedShells}");
                 if (DimensionSummary(res.DimensionQuality) is { } dimensions)
                     Console.WriteLine(dimensions);
             }
@@ -314,6 +325,7 @@ internal static class Program
             MinElementSizeMm = src.MinElementSizeMm,
             UnitOverride = src.UnitOverride,
             ZlibLevel = src.ZlibLevel,
+            ShareShells = src.ShareShells,
             MaxParallelChunks = src.MaxParallelChunks,
             MaxDecompressedStreamBytes = src.MaxDecompressedStreamBytes,
             MaxTotalDecompressedBytes = src.MaxTotalDecompressedBytes,
@@ -376,6 +388,7 @@ internal static class Program
               --max-ram-gb <N>         Windows worker commit limit in GiB (default: 6)
               --min-free-gb <N>        Reserve on system and output volumes in GiB (default reserve: 10 GB)
               --max-output-mb <N>      Maximum published output per model in MiB (optional)
+              --share-shells           Reuse exact meshes across adjacent streaming batches
               --streaming              Experimental owner-batched DbCache bundle
               --bundle                 Output SVF2-Lite .fragbundle/ (auto: 1 chunk <50 MB, spatial >=50 MB) [default]
               --single                 Output a single standalone .frag file
