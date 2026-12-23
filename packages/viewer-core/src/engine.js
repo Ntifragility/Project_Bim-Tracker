@@ -828,12 +828,12 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
       );
     },
 
-    async loadFrag(buffer, name = "model.frag", { raw = false } = {}) {
+    async loadFrag(buffer, name = "model.frag", { raw = false, encodedBytes } = {}) {
       const t0 = performance.now();
       const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
       // Heavy .frag files (> 30 MB compressed) can OOM Chrome's WebGL/worker heap at full detail;
       // switch to LOD culling mode (graphicsQuality = 0) before loading them unless overridden by lodTuning.
-      defaultGraphicsQuality = bytes.byteLength > 30 * 1024 * 1024 ? 0 : 1;
+      defaultGraphicsQuality = (encodedBytes ?? bytes.byteLength) > 30 * 1024 * 1024 ? 0 : 1;
       if (lodMode === "default") {
         fragments.core.settings.graphicsQuality = defaultGraphicsQuality;
       } else if (lodMode === "fast-stream") {
@@ -851,7 +851,7 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
       if (String(name).startsWith("chunk::")) {
         lastLoadStats.lastChunkMs = elapsedMs;
       } else {
-        lastLoadStats = { name, bytes: bytes.byteLength, elapsedMs, lastChunkMs: 0 };
+        lastLoadStats = { name, bytes: encodedBytes ?? bytes.byteLength, elapsedMs, lastChunkMs: 0 };
       }
       return model;
     },

@@ -655,7 +655,7 @@ export function createChunkedModelManager({
       if (activeManifest !== bundle) return null;
       const modelId = `chunk::${bundle.sourceName || "bundle"}::${chunk.id}`;
       const model = compact
-        ? await engine.loadFrag(payload, modelId, { raw: true })
+        ? await engine.loadFrag(payload, modelId, { raw: true, encodedBytes: chunk.compressedBytes })
         : await engine.loadFrag(payload, modelId);
       if (!model) throw new Error(`Failed to load chunk '${chunk.name}'.`);
       const obj = model.object || model;
