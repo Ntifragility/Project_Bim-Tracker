@@ -74,10 +74,7 @@ export function createModelVisibility({ state, els, engine, api }) {
 
   function toggleDarkMode() {
     state.isDarkMode = !state.isDarkMode;
-    const bg = new THREE.Color(state.isDarkMode ? '#0a0b0e' : '#f3f4f6');
-    if (engine?.world?.scene?.three) {
-      engine.world.scene.three.background = bg;
-    }
+    engine?.setDarkMode(state.isDarkMode);
     reportStatus(state.isDarkMode ? 'Dark Mode canvas active' : 'Light Mode canvas active');
     return state.isDarkMode;
   }

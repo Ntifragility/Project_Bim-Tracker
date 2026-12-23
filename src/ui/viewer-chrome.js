@@ -284,9 +284,7 @@ export function initViewerChrome(ctx, dom, api) {
     });
 
     dom.toggleDarkMode?.addEventListener('change', () => {
-      const isDark = dom.toggleDarkMode.checked;
-      const color = isDark ? new THREE.Color('#0a0b0e') : new THREE.Color('#f3f4f6');
-      ctx.world.scene.three.background = color;
+      ctx.engine.setDarkMode(dom.toggleDarkMode.checked);
     });
 
     // Toggle Sidebar Collapse (reopen button only visible when sidebar is closed)
@@ -344,13 +342,31 @@ export function initViewerChrome(ctx, dom, api) {
         const raycaster = ctx.components.get(raycasterComponent).get(ctx.world);
         if (raycaster && typeof raycaster.castRay === 'function') {
           const originalCastRay = raycaster.castRay.bind(raycaster);
+          const canvas = ctx.world.renderer.three.domElement;
+          // The highlighter casts synchronously from canvas mouseup. Scope
+          // tolerance to that dispatch, never hover, measurement or snapping.
+          let selectionClick = null;
+          canvas.addEventListener('mouseup', event => {
+            if (event.button !== 0 || !ctx.highlighter.config.selectEnabled) return;
+            const rect = canvas.getBoundingClientRect();
+            selectionClick = new THREE.Vector2(
+              2 * (event.clientX - rect.left) / rect.width - 1,
+              1 - 2 * (event.clientY - rect.top) / rect.height
+            );
+          }, true);
+          canvas.addEventListener('mouseup', () => { selectionClick = null; });
           raycaster.castRay = async (...args) => {
+            const ndc = args.length === 0 && selectionClick;
+            if (ndc) selectionClick = null;
             const restore = api.excludeHiddenModelsFromPicker();
+            let hit;
             try {
-              return await originalCastRay(...args);
+              hit = ndc ? await originalCastRay({ position: ndc }) : await originalCastRay(...args);
             } finally {
               restore();
             }
+            if (hit || !ndc) return hit;
+            return ctx.engine.pickSelectionDetail(ndc);
           };
         }
       }

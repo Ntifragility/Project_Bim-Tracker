@@ -6,7 +6,6 @@
 // Declaratively maps each ribbon command to its underlying feature module handler.
 // No DOM-move hacks. No synthetic click forwarding.
 
-import * as THREE from 'three';
 import { showDesktopCompilerModal } from 'viewer-core';
 import * as dom from './dom.js';
 
@@ -347,8 +346,7 @@ export function createTrayRibbonDef(ctx) {
                   run: () => {
                     const next = dom.toggleDarkMode ? !dom.toggleDarkMode.checked : true;
                     if (dom.toggleDarkMode) dom.toggleDarkMode.checked = next;
-                    const color = next ? new THREE.Color('#0a0b0e') : new THREE.Color('#f3f4f6');
-                    if (ctx.world?.scene?.three) ctx.world.scene.three.background = color;
+                    ctx.engine.setDarkMode(next);
                   },
                 },
                 {
