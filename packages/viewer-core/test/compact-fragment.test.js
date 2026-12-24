@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { deflateSync } from "node:zlib";
+import { deflateSync, brotliCompressSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { decodeCompact } from "../src/compact-fragment.js";
 
@@ -40,6 +40,7 @@ for (const {stride, indexBytes} of widths) test("restore exact profile bytes " +
   }
 });
 
+const p7 = JSON.parse(readFileSync(new URL("../../../spec/vectors/nwd2frag/p7.json", import.meta.url)));
 const deltas = JSON.parse(readFileSync(new URL("../../../spec/vectors/nwd2frag/p6.json", import.meta.url)));
 for (const {stride, first, next, delta} of deltas) test("P6 wrap and reset " + stride, async () => {
   const width = stride === 20 ? 2 : 4;
@@ -68,6 +69,42 @@ for (const {stride, first, next, delta} of deltas) test("P6 wrap and reset " + s
   const file = Buffer.concat([header, deflateSync(Buffer.concat([code, code]))]);
   assert.deepEqual(Buffer.from(await decodeCompact(file, expected.length, "P6T1")), expected);
   await assert.rejects(decodeCompact(file, expected.length, "P5T1"), /header/);
+  assert.ok(p7.widths.includes(width));
+  header.write(p7.encoding);
+  const packed = Buffer.concat([header, brotliCompressSync(Buffer.concat([code, code]))]);
+  assert.deepEqual(Buffer.from(await decodeCompact(packed, expected.length, p7.encoding)), expected);
+  await assert.rejects(decodeCompact(packed, expected.length, p7.prior), /header/);
+  await assert.rejects(decodeCompact(packed.subarray(0, 43), expected.length, p7.encoding));
+  const bomb = Buffer.concat([header, brotliCompressSync(Buffer.alloc(expected.length + 1))]);
+  await assert.rejects(decodeCompact(bomb, expected.length, p7.encoding), /Oversized/);
+  packed[8] ^= 1;
+  await assert.rejects(decodeCompact(packed, expected.length, p7.encoding), /digest/);
   file[8] ^= 1;
   await assert.rejects(decodeCompact(file, expected.length, "P6T1"), /digest/);
+});
+
+test("P7 pulls multiple blocks and rejects an incomplete final block", async () => {
+  const raw = Buffer.alloc(150000);
+  const code = Buffer.alloc(13 + 3 * 6);
+  code[0] = 20;
+  code.writeUInt32LE(3, 1);
+  code.writeUInt32LE(52, 5);
+  code.writeInt32LE(80, 9);
+  for (let i = 0; i < 3; i++) {
+    raw.writeUInt32LE(52 - 24*i, i*4);
+    raw.writeUInt32LE(80 + i*20, 12 + i*20);
+    raw.writeUInt32LE(4, 16 + i*20);
+    raw.writeUInt32LE(3, 20 + i*20);
+  }
+  raw.fill(13, 72);
+  const literal = Buffer.alloc(5);
+  literal.writeUInt32LE(raw.length - 72, 1);
+  const header = Buffer.alloc(40);
+  header.write(p7.encoding);
+  header.writeUInt32LE(raw.length, 4);
+  createHash("sha256").update(raw).digest().copy(header, 8);
+  const payload = brotliCompressSync(Buffer.concat([code, literal, raw.subarray(72)]));
+  const file = Buffer.concat([header, payload]);
+  assert.deepEqual(Buffer.from(await decodeCompact(file, raw.length, p7.encoding)), raw);
+  await assert.rejects(decodeCompact(file.subarray(0, -1), raw.length, p7.encoding));
 });

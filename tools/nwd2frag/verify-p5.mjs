@@ -6,9 +6,11 @@ import { inflateSync } from "node:zlib";
 import { decodeCompact } from "../../packages/viewer-core/src/compact-fragment.js";
 
 const [control, candidate, ...flags] = process.argv.slice(2);
+const p7 = flags.includes("--p7");
 const p6 = flags.includes("--p6");
-assert.ok(flags.every(f => f === "--p6" || f === "--semantic"));
-if (!control || !candidate) throw new Error("Usage: node verify-p5.mjs <control-folder> <candidate-folder> [--p6] [--semantic]");
+assert.ok(!(p6 && p7));
+assert.ok(flags.every(f => f === "--p7" || f === "--p6" || f === "--semantic"));
+if (!control || !candidate) throw new Error("Usage: node verify-p5.mjs <control-folder> <candidate-folder> [--p6|--p7] [--semantic]");
 
 async function manifest(folder) {
   const data = await readFile(join(folder, "manifest.json"));
@@ -29,8 +31,8 @@ async function decode(folder, { file, encoding, compressedBytes, uncompressedByt
   assert.ok(Number.isSafeInteger(uncompressedBytes) && uncompressedBytes > 0 && uncompressedBytes <= 512 * 1024 ** 2,
     "Outside bounded verification size. Report as unverified.");
   const bytes = await readFile(path);
-  if (encoding === "P5T1" || encoding === "P6T1") {
-    assert.ok(file.endsWith(encoding === "P6T1" ? ".p6frag" : ".p5frag"));
+  if (encoding === "P7T1" || encoding === "P5T1" || encoding === "P6T1") {
+    assert.ok(file.endsWith(encoding === "P7T1" ? ".p7frag" : encoding === "P6T1" ? ".p6frag" : ".p5frag"));
     return decodeCompact(bytes, uncompressedBytes, encoding);
   }
   assert.ok(!encoding && file.endsWith(".frag"));
@@ -40,8 +42,8 @@ async function decode(folder, { file, encoding, compressedBytes, uncompressedByt
 }
 
 const a = await manifest(control), b = await manifest(candidate);
-const target = p6 ? "P6T1" : "P5T1";
-assert.ok(a.chunks.every(c => !c.encoding || (p6 && c.encoding === "P5T1")));
+const target = p7 ? "P7T1" : p6 ? "P6T1" : "P5T1";
+assert.ok(a.chunks.every(c => !c.encoding || (p7 && c.encoding === "P6T1") || (p6 && c.encoding === "P5T1")));
 assert.ok(b.chunks.every(c => !c.encoding || c.encoding === target));
 assert.ok(b.chunks.some(c => c.encoding === target), "Expected compact encoding " + target);
 if (flags.includes("--semantic")) {

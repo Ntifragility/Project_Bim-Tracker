@@ -1,0 +1,19 @@
+[package]
+name = "fragment-brotli"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+brotli-decompressor = "=6.4.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"
+strip = true

@@ -1,29 +1,37 @@
+import { inflateBrotli } from "./brotli.js";
+
 // Restore the original FlatBuffer, including padding, before That Open reads it.
 export async function decodeCompact(bytes, expected, encoding = "P5T1") {
-  const delta = encoding === "P6T1";
+  const brotli = encoding === "P7T1";
+  const delta = brotli || encoding === "P6T1";
   if (!Number.isSafeInteger(expected) || expected < 8 || expected > 256 * 1024 * 1024 ||
       (!delta && encoding !== "P5T1") || bytes.length <= 40 || String.fromCharCode(...bytes.subarray(0, 4)) !== encoding ||
       new DataView(bytes.buffer, bytes.byteOffset, 8).getUint32(4, true) !== expected) {
     throw new Error("Invalid Compact header or size");
   }
-  if (!globalThis.crypto?.subtle || typeof DecompressionStream === "undefined") {
-    throw new Error("Compact requires HTTPS or localhost and browser deflate support");
+  if (!globalThis.crypto?.subtle || (!brotli && typeof DecompressionStream === "undefined")) {
+    throw new Error("Compact requires HTTPS or localhost and a supported decoder");
   }
   // Each run saves more than its framing overhead. Bound inflation even for
   // a malformed compressed stream, before reading any commands.
   const commands = new Uint8Array(expected);
-  const reader = new Blob([bytes.subarray(40)]).stream()
-    .pipeThrough(new DecompressionStream("deflate")).getReader();
-  let length = 0;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    if (length + value.length > expected) {
-      await reader.cancel();
-      throw new Error("Oversized Compact command stream");
+  let length;
+  if (brotli) {
+    length = await inflateBrotli(bytes.subarray(40), commands);
+  } else {
+    const reader = new Blob([bytes.subarray(40)]).stream()
+      .pipeThrough(new DecompressionStream("deflate")).getReader();
+    length = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (length + value.length > expected) {
+        await reader.cancel();
+        throw new Error("Oversized Compact command stream");
+      }
+      commands.set(value, length);
+      length += value.length;
     }
-    commands.set(value, length);
-    length += value.length;
   }
   const src = new DataView(commands.buffer, 0, length);
   const out = new Uint8Array(expected);
