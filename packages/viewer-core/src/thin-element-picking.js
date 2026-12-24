@@ -29,7 +29,9 @@ export async function pickDetail(models, camera, dom, ndc, planes, snappingClass
           if (!(pixels <= RADIUS && p.z >= -1 && p.z <= 1)) continue;
           const key = hit.itemId;
           if (!Number.isInteger(key)) continue;
-          const candidate = { hit, model, pixels, depth: p.z };
+          // Coincident ray hits can project a few trillionths of a pixel apart.
+          // Quantize only the sort key so depth breaks ties across chunks.
+          const candidate = { hit, model, microPixels: Math.round(pixels * 1e6), depth: p.z };
           if (!best.has(key) || compare(candidate, best.get(key)) < 0) best.set(key, candidate);
         }
         for (const candidate of best.values()) candidates.push(candidate);
@@ -59,5 +61,5 @@ export async function pickDetail(models, camera, dom, ndc, planes, snappingClass
 }
 
 function compare(a, b) {
-  return a.pixels - b.pixels || a.depth - b.depth;
+  return a.microPixels - b.microPixels || a.depth - b.depth;
 }

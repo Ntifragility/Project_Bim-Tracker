@@ -16,3 +16,11 @@ automatic streaming, compiler and That Open libraries unchanged.
 Run both vector suites in JavaScript because these cover browser adapters.
 Verify empty clicks, repeated owners, zoom and reload using identical P3 and
 P4 camera poses. A visible neighbor can win where projected edges overlap.
+
+## Overlapping detail hits
+Scope for fix/selection-depth is this spec, spec/vectors/viewer/thin-element-picking.json
+and packages/viewer-core/src/thin-element-picking.js. For detail picking,
+rank projected screen distances to one millionth of a CSS pixel. Resolve
+ties by depth so projection noise cannot favor distant terrain. Keep the
+exact four-pixel cutoff, direct-hit priority and visibility checks. Verify
+both camera directions, including a genuinely closer terrain face.
