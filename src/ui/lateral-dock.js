@@ -302,19 +302,22 @@ export function initLateralDock(ctx, dom, api) {
             'Unique Tag' in pendingChanges && pendingChanges['Unique Tag'] !== '<Varies>'
               ? String(pendingChanges['Unique Tag'] ?? '').trim()
               : current?.elementTag || current?.componentId || '';
-          const nextSystemTag =
-            'System Tag' in pendingChanges && pendingChanges['System Tag'] !== '<Varies>'
-              ? String(pendingChanges['System Tag'] ?? '').trim()
-              : current?.systemTag || '';
+          const systemTagProvided =
+            'System Tag' in pendingChanges && pendingChanges['System Tag'] !== '<Varies>';
+          const nextSystemTag = systemTagProvided
+            ? String(pendingChanges['System Tag'] ?? '').trim()
+            : current?.systemTag || '';
           if (typeof api.setElementsUniqueTag === 'function') {
             api.setElementsUniqueTag(tagTargets, {
               elementTag: nextUniqueTag,
               systemTag: nextSystemTag,
+              systemTagProvided,
             });
           } else if (tagTargets.length === 1) {
             api.editElementTag?.(primary, {
               elementTag: nextUniqueTag,
               systemTag: nextSystemTag,
+              systemTagProvided,
             });
           }
         }

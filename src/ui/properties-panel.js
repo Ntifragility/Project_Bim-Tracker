@@ -686,6 +686,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     if (models.size !== 1) dom.propModel.classList.add('prop-value-varies'); else dom.propModel.classList.remove('prop-value-varies');
 
     if (api.propertiesPalette) {
+      const uniqueTagValues = new Set();
       const planoValues = new Set();
       const revValues = new Set();
       const subTipoValues = new Set();
@@ -694,6 +695,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       const tipoMaterialValues = new Set();
       for (const el of elements) {
         const a = api.getEffectiveElementRecord?.(el) || api.getAssignmentForElement?.(el);
+        uniqueTagValues.add(a ? (a.elementTag || a.componentId || '') : '');
         planoValues.add(a ? (a.plano || '') : '');
         revValues.add(a ? (a.rev || '') : '');
         subTipoValues.add(a ? (a.subTipo || '') : '');
@@ -701,6 +703,7 @@ export function initPropertiesPanel(ctx, dom, api) {
         tensionValues.add(a ? (a.tension || '') : '');
         tipoMaterialValues.add(a ? (a.tipoMaterial || '') : '');
       }
+      const uniqueTagText = uniqueTagValues.size === 1 ? Array.from(uniqueTagValues)[0] : '<Varies>';
       const planoText = planoValues.size === 1 ? Array.from(planoValues)[0] : '<Varies>';
       const revText = revValues.size === 1 ? Array.from(revValues)[0] : '<Varies>';
       const subTipoText = subTipoValues.size === 1 ? Array.from(subTipoValues)[0] : '<Varies>';
@@ -733,7 +736,8 @@ export function initPropertiesPanel(ctx, dom, api) {
             { name: 'Model', value: modelText, readonly: true },
           ],
           'Electrical': [
-            { name: 'System Tag', value: tagText || '<Varies>', readonly: true },
+            { name: 'Unique Tag', value: uniqueTagText, type: 'text', readonly: false },
+            { name: 'System Tag', value: tagText || (uniqueTagText === '' ? '' : '<Varies>'), type: 'text', readonly: false },
             { name: 'PLANO', value: planoText, type: 'text', readonly: false },
             { name: 'REV', value: revText, type: 'text', readonly: false },
             { name: 'SUB_TIPO', value: subTipoText, type: 'text', readonly: false },

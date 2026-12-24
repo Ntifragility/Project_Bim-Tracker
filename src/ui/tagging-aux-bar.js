@@ -61,7 +61,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   const saved = loadSavedPattern();
   let isOpen = false;
-  let clickToTagActive = true;
+  let clickToTagActive = false;
   let hideTaggedActive = false;
   let prefix = saved.prefix;
   let currentSeq = saved.start;
@@ -772,7 +772,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     return unassignElements(tagged);
   }
 
-  function setElementsUniqueTag(elements, { elementTag = '', systemTag = '' } = {}) {
+  function setElementsUniqueTag(elements, { elementTag = '', systemTag = '', systemTagProvided = false } = {}) {
     if (!Array.isArray(elements) || elements.length === 0) return false;
     const cleanTag = String(elementTag ?? '').trim();
     if (!cleanTag || cleanTag === '-') {
@@ -793,12 +793,13 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const key = getAssignmentKey(element.modelId, element.localId);
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
       const base = api.getEffectiveElementRecord?.(element.modelId, element.localId) || prev;
-      const derivedSystem =
-        String(systemTag ?? '').trim() ||
-        base?.systemTag ||
-        peerWithSameTag?.systemTag ||
-        cleanTag.replace(/[.\-_]?\d+$/, '').replace(/[.\-_]+$/, '') ||
-        cleanTag;
+      const derivedSystem = systemTagProvided
+        ? String(systemTag ?? '').trim()
+        : String(systemTag ?? '').trim() ||
+          base?.systemTag ||
+          peerWithSameTag?.systemTag ||
+          cleanTag.replace(/[.\-_]?\d+$/, '').replace(/[.\-_]+$/, '') ||
+          cleanTag;
       const seqMatch = cleanTag.match(/(\d+)$/);
       const derivedSeq = seqMatch ? seqMatch[1] : base?.sequenceNumber || '01';
       const autoEscAcc = deriveEscAccFromUniqueTag(cleanTag);
@@ -1253,7 +1254,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   }
 
   const barApi = {
-    open({ clickMode = true } = {}) {
+    open({ clickMode = false } = {}) {
       isOpen = true;
       clickToTagActive = clickMode;
       statusText = clickToTagActive
