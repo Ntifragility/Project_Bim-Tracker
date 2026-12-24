@@ -121,6 +121,10 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
         if (modelObject) {
           modelObject.visible = modelEntry.visible;
         }
+        ctx.engine?.modelIndex?.setModelVisibility?.(
+          modelEntry.model?.modelId || modelEntry.model?.uuid || modelEntry.uuid,
+          modelEntry.visible,
+        );
 
         // If we hid the active model, clear select highlighter highlight
         if (!modelEntry.visible) {
@@ -456,6 +460,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
       if (assignment.modelId === model.modelId || assignment.modelId === model.uuid) ctx.tagAssignments.delete(key);
     }
     ctx.loadedModels = ctx.loadedModels.filter((m) => m.uuid !== modelEntry.uuid);
+    ctx.engine?.modelIndex?.removeModel?.(model.modelId || model.uuid || modelEntry.uuid);
     hooks.renderExcelTable();
     hooks.refreshValidationReportIfOpen();
 

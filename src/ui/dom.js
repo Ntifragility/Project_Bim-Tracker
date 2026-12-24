@@ -15,6 +15,7 @@ function all(selector) {
 export const container = el('viewer-container');
 export const viewerContextMenu = el('viewer-context-menu');
 export const contextFocusItem = el('context-focus-item');
+export const contextSelectSame = el('context-select-same');
 export const contextHideItem = el('context-hide-item');
 export const contextUnhideAll = el('context-unhide-all');
 export const contextIsolateItem = el('context-isolate-item');

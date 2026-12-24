@@ -14,3 +14,5 @@ export {
   createReviztoToolbar,
   computeToolbarPresentationState,
 } from './revizto-toolbar.js';
+export { createSharedModelTab } from './shared-model-tab.js';
+export { createNavisworksWorkspace } from './navisworks-panels.js';

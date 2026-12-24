@@ -6,8 +6,10 @@
 // Declaratively maps each ribbon command to its underlying feature module handler.
 // No DOM-move hacks. No synthetic click forwarding.
 
+import { createSharedModelTab } from 'ribbon-chrome';
 import { showDesktopCompilerModal } from 'viewer-core';
 import * as dom from './dom.js';
+import { SUPABASE_SYNC_COMMANDS } from './supabase-sync.js';
 
 /**
  * Builds and returns the RibbonDef for the Tray Viewer application.
@@ -120,288 +122,142 @@ export function createTrayRibbonDef(ctx) {
     ],
     tabs: [
       // ─────────────────────────────────────────────────────────
-      // Tab: Model (M)
+      // Tab: Model (M) — shared canonical builder (ribbon-chrome)
       // ─────────────────────────────────────────────────────────
-      {
-        id: 'model',
-        label: 'Model',
-        keytip: 'M',
-        groups: [
-          {
-            id: 'model-source',
-            label: 'Source',
-            columns: [
-              [
-                {
-                  id: 'tray.open-ifc',
-                  label: 'Open Native\nIFC',
-                  icon: 'open',
-                  size: 'big',
-                  keytip: 'MO',
-                  tooltip: 'Open native IFC file (retained in memory for tagging & pure IFC re-export)',
-                  run: () => {
-                    if (dom.fileInput) dom.fileInput.click();
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'tray.open-sample',
-                  label: 'Load Sample',
-                  icon: 'sample',
-                  size: 'small',
-                  keytip: 'MS',
-                  tooltip: 'Load sample model BasicHouse.ifc',
-                  run: async () => {
-                    if (typeof api.loadSampleModel === 'function') {
-                      await api.loadSampleModel();
-                    } else if (dom.btnLoadSample) {
-                      dom.btnLoadSample.click();
-                    }
-                  },
-                },
-                {
-                  id: 'tray.open-frag',
-                  label: 'Open Cache (.frag)',
-                  icon: 'open',
-                  size: 'small',
-                  keytip: 'MC',
-                  tooltip: 'Open pre-converted optimized binary cache (.frag) instantaneously',
-                  run: () => {
-                    if (typeof api.openFragFile === 'function') {
-                      api.openFragFile();
-                    } else if (dom.fragFileInput) {
-                      dom.fragFileInput.click();
-                    }
-                  },
-                },
-                {
-                  id: 'tray.save-frag',
-                  label: 'Save Cache (.frag)',
-                  icon: 'export',
-                  size: 'small',
-                  keytip: 'MF',
-                  tooltip: 'Save loaded model as optimized .frag FlatBuffers cache (~90% smaller)',
-                  run: () => {
-                    if (typeof api.saveFragFile === 'function') {
-                      api.saveFragFile();
-                    }
-                  },
-                },
-              ],
-            ],
+      createSharedModelTab({
+        prefix: 'tray',
+        ids: {
+          loadSample: 'tray.open-sample',
+        },
+        groupIds: {
+          source: 'model-source',
+          views: 'model-views',
+          selectSearch: 'model-select-search',
+          visibility: 'model-visibility',
+        },
+        active: {
+          selectionTree: () => Boolean(api.navisworks?.isTreeOpen?.()),
+          findItems: () => Boolean(api.navisworks?.isFindOpen?.()),
+        },
+        keytips: {
+          openFrag: 'MC',
+          saveFrag: 'MF',
+        },
+        tooltips: {
+          openIfc: 'Open native IFC file (retained in memory for tagging & pure IFC re-export)',
+          openFrag: 'Open pre-converted optimized binary cache (.frag) instantaneously',
+          saveFrag: 'Save loaded model as optimized .frag FlatBuffers cache (~90% smaller)',
+        },
+        handlers: {
+          openIfc: () => {
+            if (dom.fileInput) dom.fileInput.click();
           },
-          {
-            id: 'model-views',
-            label: 'Views',
-            items: [
-              [
-                {
-                  id: 'tray.view-fit',
-                  label: 'Fit View',
-                  icon: 'reset-view',
-                  size: 'small',
-                  keytip: 'MVF',
-                  tooltip: 'Fit to View',
-                  run: () => {
-                    if (typeof api.fitModelsToView === 'function') {
-                      api.fitModelsToView();
-                    } else if (dom.btnResetCamera) {
-                      dom.btnResetCamera.click();
-                    }
-                  },
-                },
-                {
-                  id: 'tray.view-top',
-                  label: 'Top View',
-                  icon: 'camera-top',
-                  size: 'small',
-                  keytip: 'MVT',
-                  tooltip: 'Top View',
-                  run: () => {
-                    const controls = ctx.world?.camera?.controls;
-                    if (controls) {
-                      controls.setLookAt(0, 30, 0, 0, 0, 0, true);
-                    }
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'tray.view-front',
-                  label: 'Front View',
-                  icon: 'camera-front',
-                  size: 'small',
-                  keytip: 'MVR',
-                  tooltip: 'Front View',
-                  run: () => {
-                    const controls = ctx.world?.camera?.controls;
-                    if (controls) {
-                      controls.setLookAt(0, 2, 30, 0, 2, 0, true);
-                    }
-                  },
-                },
-                {
-                  id: 'tray.view-right',
-                  label: 'Right View',
-                  icon: 'camera-right',
-                  size: 'small',
-                  keytip: 'MVG',
-                  tooltip: 'Right View',
-                  run: () => {
-                    const controls = ctx.world?.camera?.controls;
-                    if (controls) {
-                      controls.setLookAt(30, 2, 0, 0, 2, 0, true);
-                    }
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'tray.save-viewpoint',
-                  label: 'Save View',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVS',
-                  tooltip: 'Save current camera viewpoint (1-click)',
-                  run: () => {
-                    ctx.engine?.viewpoints?.captureCurrentViewpoint?.();
-                  },
-                },
-                {
-                  id: 'tray.viewpoints',
-                  label: 'Saved Viewpoints',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVP',
-                  tooltip: 'Open Saved Viewpoints panel (Ctrl+Shift+V)',
-                  run: () => {
-                    api.toggleViewpointsPanel?.();
-                  },
-                },
-              ],
-            ],
+          loadSample: async () => {
+            if (typeof api.loadSampleModel === 'function') {
+              await api.loadSampleModel();
+            } else if (dom.btnLoadSample) {
+              dom.btnLoadSample.click();
+            }
           },
-          {
-            id: 'model-visibility',
-            label: 'Visibility',
-            items: [
-              [
-                {
-                  id: 'tray.view-axes',
-                  label: 'XYZ Axes',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVA',
-                  tooltip: 'Toggle 3D XYZ coordinate axes',
-                  run: () => {
-                    if (ctx.engine?.axes) {
-                      const next = ctx.engine.axes.toggle();
-                      if (dom.toggleAxes) dom.toggleAxes.checked = next;
-                    }
-                  },
-                },
-                {
-                  id: 'tray.view-grid',
-                  label: 'Grid',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVX',
-                  tooltip: 'Toggle grid visibility',
-                  run: () => {
-                    const grid = api.resolveWorldGrid?.();
-                    if (grid) {
-                      const next = dom.toggleGrid ? !dom.toggleGrid.checked : !grid.visible;
-                      if (dom.toggleGrid) dom.toggleGrid.checked = next;
-                      if ('visible' in grid) grid.visible = next;
-                      else if (grid.three) grid.three.visible = next;
-                    } else if (dom.toggleGrid) {
-                      dom.toggleGrid.checked = !dom.toggleGrid.checked;
-                      dom.toggleGrid.dispatchEvent(new Event('change'));
-                    }
-                  },
-                },
-                {
-                  id: 'tray.view-wireframe',
-                  label: 'Wireframe',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVW',
-                  tooltip: 'Toggle wireframe mode',
-                  run: () => {
-                    const next = dom.toggleWireframe ? !dom.toggleWireframe.checked : true;
-                    if (dom.toggleWireframe) dom.toggleWireframe.checked = next;
-                    api.setWireframe?.(next);
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'tray.view-darkmode',
-                  label: 'Dark Mode',
-                  icon: 'theme',
-                  size: 'small',
-                  keytip: 'MVD',
-                  tooltip: 'Toggle canvas background theme',
-                  run: () => {
-                    const next = dom.toggleDarkMode ? !dom.toggleDarkMode.checked : true;
-                    if (dom.toggleDarkMode) dom.toggleDarkMode.checked = next;
-                    ctx.engine.setDarkMode(next);
-                  },
-                },
-                {
-                  id: 'tray.view-floating-labels',
-                  label: 'Floating Tags',
-                  icon: 'tag',
-                  size: 'small',
-                  keytip: 'MVL',
-                  tooltip: 'Toggle 3D floating tag labels',
-                  run: () => {
-                    const next = dom.toggleFloatingLabelsSidebar ? !dom.toggleFloatingLabelsSidebar.checked : true;
-                    if (dom.toggleFloatingLabelsSidebar) dom.toggleFloatingLabelsSidebar.checked = next;
-                    ctx.isFloatingLabelsActive = next;
-                    api.setFloatingLabelsActive?.(next);
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'tray.tool-section',
-                  label: 'Section',
-                  icon: 'section',
-                  size: 'small',
-                  keytip: 'MVS',
-                  tooltip: 'Toggle Section Plane / Box (Ctrl+X)',
-                  run: () => {
-                    const drawer = api.reviztoToolbar?.getOpenDrawer?.();
-                    if (api.reviztoToolbar?.openDrawer) {
-                      api.reviztoToolbar.openDrawer(drawer === 'section' ? null : 'section');
-                    } else {
-                      ctx.engine?.section?.toggle?.();
-                    }
-                  },
-                },
-                {
-                  id: 'tray.tool-ruler',
-                  label: 'Ruler',
-                  icon: 'ruler',
-                  size: 'small',
-                  keytip: 'MVRU',
-                  tooltip: 'Toggle 5-Mode Ruler (Ctrl+M)',
-                  run: () => {
-                    const drawer = api.reviztoToolbar?.getOpenDrawer?.();
-                    if (api.reviztoToolbar?.openDrawer) {
-                      api.reviztoToolbar.openDrawer(drawer === 'ruler' ? null : 'ruler');
-                    } else {
-                      ctx.engine?.ruler?.toggleActive?.();
-                    }
-                  },
-                },
-              ],
-            ],
+          openFrag: () => {
+            if (typeof api.openFragFile === 'function') {
+              api.openFragFile();
+            } else if (dom.fragFileInput) {
+              dom.fragFileInput.click();
+            }
           },
-        ],
-      },
+          saveFrag: () => {
+            if (typeof api.saveFragFile === 'function') {
+              api.saveFragFile();
+            }
+          },
+          viewFit: () => {
+            if (typeof api.fitModelsToView === 'function') {
+              api.fitModelsToView();
+            } else if (dom.btnResetCamera) {
+              dom.btnResetCamera.click();
+            }
+          },
+          viewTop: () => {
+            ctx.world?.camera?.controls?.setLookAt(0, 30, 0, 0, 0, 0, true);
+          },
+          viewFront: () => {
+            ctx.world?.camera?.controls?.setLookAt(0, 2, 30, 0, 2, 0, true);
+          },
+          viewRight: () => {
+            ctx.world?.camera?.controls?.setLookAt(30, 2, 0, 0, 2, 0, true);
+          },
+          saveViewpoint: () => {
+            ctx.engine?.viewpoints?.captureCurrentViewpoint?.();
+          },
+          viewpoints: () => {
+            api.toggleViewpointsPanel?.();
+          },
+          selectionTree: () => {
+            api.navisworks?.toggleTree?.();
+          },
+          findItems: () => {
+            api.navisworks?.toggleFind?.();
+          },
+          selectSame: () => {
+            const btn =
+              typeof document !== 'undefined'
+                ? document.querySelector('[data-command-id="tray.select-same"]')
+                : null;
+            api.navisworks?.openSelectSameMenu?.({ anchorEl: btn });
+          },
+          viewAxes: () => {
+            if (ctx.engine?.axes) {
+              const next = ctx.engine.axes.toggle();
+              if (dom.toggleAxes) dom.toggleAxes.checked = next;
+            }
+          },
+          viewGrid: () => {
+            const grid = api.resolveWorldGrid?.();
+            if (grid) {
+              const next = dom.toggleGrid ? !dom.toggleGrid.checked : !grid.visible;
+              if (dom.toggleGrid) dom.toggleGrid.checked = next;
+              if ('visible' in grid) grid.visible = next;
+              else if (grid.three) grid.three.visible = next;
+            } else if (dom.toggleGrid) {
+              dom.toggleGrid.checked = !dom.toggleGrid.checked;
+              dom.toggleGrid.dispatchEvent(new Event('change'));
+            }
+          },
+          viewWireframe: () => {
+            const next = dom.toggleWireframe ? !dom.toggleWireframe.checked : true;
+            if (dom.toggleWireframe) dom.toggleWireframe.checked = next;
+            api.setWireframe?.(next);
+          },
+          viewDarkMode: () => {
+            const next = dom.toggleDarkMode ? !dom.toggleDarkMode.checked : true;
+            if (dom.toggleDarkMode) dom.toggleDarkMode.checked = next;
+            ctx.engine.setDarkMode(next);
+          },
+          viewFloatingLabels: () => {
+            const next = dom.toggleFloatingLabelsSidebar ? !dom.toggleFloatingLabelsSidebar.checked : true;
+            if (dom.toggleFloatingLabelsSidebar) dom.toggleFloatingLabelsSidebar.checked = next;
+            ctx.isFloatingLabelsActive = next;
+            api.setFloatingLabelsActive?.(next);
+          },
+          toolSection: () => {
+            const drawer = api.reviztoToolbar?.getOpenDrawer?.();
+            if (api.reviztoToolbar?.openDrawer) {
+              api.reviztoToolbar.openDrawer(drawer === 'section' ? null : 'section');
+            } else {
+              ctx.engine?.section?.toggle?.();
+            }
+          },
+          toolRuler: () => {
+            const drawer = api.reviztoToolbar?.getOpenDrawer?.();
+            if (api.reviztoToolbar?.openDrawer) {
+              api.reviztoToolbar.openDrawer(drawer === 'ruler' ? null : 'ruler');
+            } else {
+              ctx.engine?.ruler?.toggleActive?.();
+            }
+          },
+        },
+      }),
 
       // ─────────────────────────────────────────────────────────
       // Tab: Tag (T)
@@ -417,38 +273,41 @@ export function createTrayRibbonDef(ctx) {
             columns: [
               [
                 {
-                  id: 'tray.sync-supabase',
-                  label: 'From DB',
-                  icon: 'regen',
+                  id: SUPABASE_SYNC_COMMANDS.fromDb.id,
+                  label: SUPABASE_SYNC_COMMANDS.fromDb.label,
+                  icon: SUPABASE_SYNC_COMMANDS.fromDb.icon,
                   size: 'big',
-                  keytip: 'TSY',
-                  tooltip: 'Pull SUB_TIPO, TENSION, and ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG',
+                  keytip: SUPABASE_SYNC_COMMANDS.fromDb.keytip,
+                  tooltip: SUPABASE_SYNC_COMMANDS.fromDb.tooltip,
+                  enabled: () => SUPABASE_SYNC_COMMANDS.fromDb.enabled(api),
                   run: async () => {
-                    await api.supabaseSync?.synchronize?.();
+                    await SUPABASE_SYNC_COMMANDS.fromDb.run(api);
                   },
                 },
               ],
               [
                 {
-                  id: 'tray.supabase-push',
-                  label: 'To DB',
-                  icon: 'export',
+                  id: SUPABASE_SYNC_COMMANDS.toDb.id,
+                  label: SUPABASE_SYNC_COMMANDS.toDb.label,
+                  icon: SUPABASE_SYNC_COMMANDS.toDb.icon,
                   size: 'small',
-                  keytip: 'TSP',
-                  tooltip: 'Send current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase DB',
+                  keytip: SUPABASE_SYNC_COMMANDS.toDb.keytip,
+                  tooltip: SUPABASE_SYNC_COMMANDS.toDb.tooltip,
+                  enabled: () => SUPABASE_SYNC_COMMANDS.toDb.enabled(api),
                   run: async () => {
-                    await api.supabaseSync?.pushToRegistry?.();
+                    await SUPABASE_SYNC_COMMANDS.toDb.run(api);
                   },
                 },
                 {
-                  id: 'tray.supabase-settings',
-                  label: 'DB Settings',
-                  icon: 'metadata',
+                  id: SUPABASE_SYNC_COMMANDS.settings.id,
+                  label: SUPABASE_SYNC_COMMANDS.settings.label,
+                  icon: SUPABASE_SYNC_COMMANDS.settings.icon,
                   size: 'small',
-                  keytip: 'TSD',
-                  tooltip: 'Configure Supabase Project URL, Anon Key, Project Code, and conflict policy',
+                  keytip: SUPABASE_SYNC_COMMANDS.settings.keytip,
+                  tooltip: SUPABASE_SYNC_COMMANDS.settings.tooltip,
+                  enabled: () => SUPABASE_SYNC_COMMANDS.settings.enabled(api),
                   run: () => {
-                    api.supabaseSync?.openDialog?.();
+                    SUPABASE_SYNC_COMMANDS.settings.run(api);
                   },
                 },
               ],

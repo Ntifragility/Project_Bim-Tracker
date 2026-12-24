@@ -7,8 +7,8 @@
 // Bootstraps universal Revit-style ribbon via ribbon-chrome and conduit-adapter.
 
 import * as THREE from 'three';
-import { createCovillafEngine, mountChunkedBundlePanel, mountPerfHud, mountViewpointsPanel } from 'viewer-core';
-import { createRibbon, createReviztoToolbar } from 'ribbon-chrome';
+import { createCovillafEngine, mountChunkedBundlePanel, mountPerfHud, mountViewpointsPanel, elementKeysToModelIdMap, makeElementKey } from 'viewer-core';
+import { createRibbon, createReviztoToolbar, createNavisworksWorkspace } from 'ribbon-chrome';
 import { createConduitRibbonDef } from './conduit-adapter.js';
 import { createLateralDock } from './lateral-dock.js';
 import { initConduitContextMenu } from './context-menu.js';
@@ -489,6 +489,59 @@ export function createViewerChrome({ state, els, api }) {
         window.addEventListener('keydown', onViewpointsKeyDown);
         api.disposeViewpointsShortcut = () => window.removeEventListener('keydown', onViewpointsKeyDown);
       }
+
+      if (engine.modelIndex) {
+        const modelIdMapToKeys = (map = {}) => {
+          const out = [];
+          for (const [mId, ids] of Object.entries(map || {})) {
+            const list = ids instanceof Set ? Array.from(ids) : Array.isArray(ids) ? ids : [];
+            for (const id of list) out.push(makeElementKey(mId, id));
+          }
+          return out;
+        };
+
+        const navisworks = createNavisworksWorkspace({
+          host: document.body,
+          inspector: engine.modelIndex,
+          getSelectedKeys: () => modelIdMapToKeys(engine.highlighter?.selection?.select || {}),
+          onSelectKeys: async (keys) => {
+            const map = elementKeysToModelIdMap(keys);
+            if (!Object.keys(map).length) {
+              await engine.highlighter?.clear?.('select');
+            } else {
+              await engine.highlighter?.highlightByID?.('select', map, true, false);
+            }
+          },
+          onViewportAction: async (keys, action) => {
+            const map = elementKeysToModelIdMap(keys);
+            if (!Object.keys(map).length) return;
+            if (action === 'ghost') {
+              await engine.isolation?.ghostIsolate?.(map);
+            } else if (action === 'isolate') {
+              await engine.isolation?.hardIsolate?.(map);
+            } else if (action === 'hide') {
+              await engine.visibility?.hideSelection?.(map);
+            } else if (action === 'focus') {
+              await engine.focusOnSelection?.(map);
+            }
+          },
+          onOpenStateChange: () => ribbonApi?.refresh?.(),
+        });
+        api.navisworks = navisworks;
+
+        const onNavisworksKeyDown = (ev) => {
+          if (isHudTyping()) return;
+          if ((ev.ctrlKey || ev.metaKey) && ev.key === 'F12') {
+            ev.preventDefault();
+            navisworks.toggleTree();
+          } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'f') {
+            ev.preventDefault();
+            navisworks.toggleFind();
+          }
+        };
+        window.addEventListener('keydown', onNavisworksKeyDown);
+        api.disposeNavisworksShortcut = () => window.removeEventListener('keydown', onNavisworksKeyDown);
+      }
     }
 
     // Inspect clicked Native IFC elements (including re-imported exported conduit traces & Pset_ConduitRun)
@@ -497,6 +550,12 @@ export function createViewerChrome({ state, els, api }) {
       try {
         if (drawingTool.isDrawingMode || state.selectedRunId != null) return;
         const entries = Object.entries(modelIdMap || {});
+        const allKeys = [];
+        for (const [mId, ids] of entries) {
+          const list = ids instanceof Set ? Array.from(ids) : Array.isArray(ids) ? ids : [];
+          for (const id of list) allKeys.push(makeElementKey(mId, id));
+        }
+        api.navisworks?.syncSelection?.(allKeys, { reveal: true });
         if (!entries.length) return;
         const [modelId, idSet] = entries[0];
         const firstId = idSet instanceof Set ? idSet.values().next().value : Array.isArray(idSet) ? idSet[0] : null;

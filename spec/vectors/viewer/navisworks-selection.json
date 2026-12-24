@@ -1,0 +1,157 @@
+{
+  "module": "viewer/navisworks-selection",
+  "toleranceMmDefault": 1.0,
+  "elements": [
+    {
+      "modelId": "elec.ifc",
+      "modelName": "Electrical_Tray_Model.ifc",
+      "localId": 101,
+      "storey": "Level 01",
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Bandeja Tipo Escalera:200x100:349101" },
+        "ObjectType": { "value": "Bandeja Tipo Escalera:200x100" },
+        "GlobalId": { "value": "0AAA101" },
+        "IsDefinedBy": [
+          {
+            "Name": { "value": "Dimensions" },
+            "HasProperties": [
+              { "Name": { "value": "Width" }, "NominalValue": { "value": 0.2 } },
+              { "Name": { "value": "Height" }, "NominalValue": { "value": 0.1 } },
+              { "Name": { "value": "Length" }, "NominalValue": { "value": 3.0 } }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "elec.ifc",
+      "modelName": "Electrical_Tray_Model.ifc",
+      "localId": 102,
+      "storey": "Level 01",
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Bandeja Tipo Escalera:200x100:349102" },
+        "GlobalId": { "value": "0AAA102" },
+        "IsDefinedBy": [
+          {
+            "Name": { "value": "Pset_CableCarrierSegmentTypeCommon" },
+            "HasProperties": [
+              { "Name": { "value": "NominalWidth" }, "NominalValue": { "value": "199.95 mm" } },
+              { "Name": { "value": "NominalHeight" }, "NominalValue": { "value": "100 mm" } }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "elec.ifc",
+      "modelName": "Electrical_Tray_Model.ifc",
+      "localId": 103,
+      "storey": "Level 01",
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Bandeja Tipo Escalera:300x100:349103" },
+        "GlobalId": { "value": "0AAA103" },
+        "IsDefinedBy": [
+          {
+            "Name": { "value": "Dimensions" },
+            "HasProperties": [
+              { "Name": { "value": "Width" }, "NominalValue": { "value": "300 mm" } },
+              { "Name": { "value": "Height" }, "NominalValue": { "value": "100 mm" } }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "elec.ifc",
+      "modelName": "Electrical_Tray_Model.ifc",
+      "localId": 104,
+      "storey": "Level 01",
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Bandeja Fondo Perforado:200x100:349104" },
+        "GlobalId": { "value": "0AAA104" },
+        "IsDefinedBy": [
+          {
+            "Name": { "value": "Dimensions" },
+            "HasProperties": [
+              { "Name": { "value": "Width" }, "NominalValue": { "value": "20 cm" } },
+              { "Name": { "value": "Height" }, "NominalValue": { "value": "100 mm" } }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "elec.ifc",
+      "modelName": "Electrical_Tray_Model.ifc",
+      "localId": 201,
+      "storey": "Level 02",
+      "boxSizeM": { "x": 3.0, "y": 0.1, "z": 0.2 },
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Bandeja Tipo Escalera:200x100:349201" },
+        "GlobalId": { "value": "0AAA201" }
+      }
+    }
+  ],
+  "identityAssertions": [
+    {
+      "localId": 101,
+      "expectedFamily": "Bandeja Tipo Escalera",
+      "expectedTypeName": "200x100",
+      "expectedWidthMm": 200,
+      "expectedHeightMm": 100,
+      "expectedLengthMm": 3000,
+      "expectedDimensionSource": "pset"
+    },
+    {
+      "localId": 201,
+      "expectedFamily": "Bandeja Tipo Escalera",
+      "expectedTypeName": "200x100",
+      "expectedWidthMm": 200,
+      "expectedHeightMm": 100,
+      "expectedLengthMm": 3000,
+      "expectedDimensionSource": "bbox"
+    }
+  ],
+  "queries": [
+    {
+      "name": "same-family-and-width-200",
+      "toleranceMm": 1.0,
+      "rules": [
+        { "op": "AND", "category": "Identity", "property": "Family", "condition": "=", "value": "Bandeja Tipo Escalera" },
+        { "op": "AND", "category": "Dimensions", "property": "Width", "condition": "=", "value": "200 mm" }
+      ],
+      "expectedLocalIds": [101, 102, 201]
+    },
+    {
+      "name": "all-width-200-across-families",
+      "toleranceMm": 1.0,
+      "rules": [
+        { "op": "AND", "category": "Dimensions", "property": "Width", "condition": "=", "value": "200" }
+      ],
+      "expectedLocalIds": [101, 102, 104, 201]
+    },
+    {
+      "name": "scoped-level01-width-200-or-300-escalera",
+      "toleranceMm": 1.0,
+      "scopeLocalIds": [101, 102, 103, 104],
+      "rules": [
+        { "op": "AND", "category": "Dimensions", "property": "Width", "condition": "=", "value": "200" },
+        { "op": "OR", "category": "Dimensions", "property": "Width", "condition": "=", "value": "300" }
+      ],
+      "expectedLocalIds": [101, 102, 103, 104]
+    },
+    {
+      "name": "greater-than-250mm",
+      "toleranceMm": 1.0,
+      "rules": [
+        { "op": "AND", "category": "Dimensions", "property": "Width", "condition": ">", "value": "250 mm" }
+      ],
+      "expectedLocalIds": [103]
+    }
+  ]
+}

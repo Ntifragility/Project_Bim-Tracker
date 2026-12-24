@@ -5,6 +5,7 @@
 //
 // Maps each command id to its existing handler directly (no DOM proxies, no synthetic forwarding).
 
+import { createSharedModelTab } from 'ribbon-chrome';
 import { showDesktopCompilerModal } from 'viewer-core';
 
 /**
@@ -96,282 +97,133 @@ export function createConduitRibbonDef(ctx) {
     ],
     tabs: [
       // ─────────────────────────────────────────────────────────────
-      // Tab: Model (keytip: M)
+      // Tab: Model (keytip: M) — shared canonical builder (ribbon-chrome)
       // ─────────────────────────────────────────────────────────────
-      {
-        id: 'model',
-        label: 'Model',
-        keytip: 'M',
-        groups: [
-          {
-            id: 'source',
-            label: 'Source',
-            columns: [
-              [
-                {
-                  id: 'conduit.open-ifc',
-                  label: 'Open Native\nIFC',
-                  icon: 'open',
-                  size: 'big',
-                  keytip: 'MO',
-                  tooltip: 'Open native IFC file directly in browser',
-                  run(c) {
-                    const fileInput = c.els?.fileInput || getDoc()?.getElementById('file-input');
-                    fileInput?.click();
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'conduit.load-sample',
-                  label: 'Load Sample',
-                  icon: 'sample',
-                  size: 'small',
-                  keytip: 'MS',
-                  tooltip: 'Load sample model BasicHouse.ifc',
-                  async run(c) {
-                    if (typeof c.api?.loadSampleModel === 'function') {
-                      await c.api.loadSampleModel();
-                    }
-                  },
-                },
-                {
-                  id: 'conduit.open-frag',
-                  label: 'Open Cache (.frag)',
-                  icon: 'open',
-                  size: 'small',
-                  keytip: 'MFC',
-                  tooltip: 'Open optimized .frag cache for instant loading',
-                  run(c) {
-                    c.api?.openFragFile?.();
-                  },
-                },
-                {
-                  id: 'conduit.save-frag',
-                  label: 'Save Cache (.frag)',
-                  icon: 'export',
-                  size: 'small',
-                  keytip: 'MFS',
-                  tooltip: 'Save active model as optimized .frag cache (~90% smaller)',
-                  run(c) {
-                    c.api?.saveFragFile?.();
-                  },
-                },
-              ],
-            ],
+      createSharedModelTab({
+        prefix: 'conduit',
+        ids: {
+          loadSample: 'conduit.load-sample',
+        },
+        groupIds: {
+          source: 'source',
+          views: 'views',
+          selectSearch: 'select-search',
+          visibility: 'visibility',
+        },
+        active: {
+          selectionTree: (c) => Boolean(c.api?.navisworks?.isTreeOpen?.()),
+          findItems: (c) => Boolean(c.api?.navisworks?.isFindOpen?.()),
+        },
+        keytips: {
+          openFrag: 'MFC',
+          saveFrag: 'MFS',
+        },
+        handlers: {
+          openIfc(c) {
+            const fileInput = c.els?.fileInput || getDoc()?.getElementById('file-input');
+            fileInput?.click();
           },
-          {
-            id: 'views',
-            label: 'Views',
-            items: [
-              [
-                {
-                  id: 'conduit.view-fit',
-                  label: 'Fit View',
-                  icon: 'reset-view',
-                  size: 'small',
-                  keytip: 'MVF',
-                  tooltip: 'Fit to View',
-                  run(c) {
-                    const model = c.api?.getLoadedModel?.();
-                    if (model && c.api?.fitCameraToModel) {
-                      c.api.fitCameraToModel(model);
-                    } else if (c.engine?.world?.camera?.controls) {
-                      c.engine.world.camera.controls.setLookAt(12, 12, 12, 0, 2, 0, true);
-                    } else if (c.api?.engine?.world?.camera?.controls) {
-                      c.api.engine.world.camera.controls.setLookAt(12, 12, 12, 0, 2, 0, true);
-                    }
-                  },
-                },
-                {
-                  id: 'conduit.view-top',
-                  label: 'Top View',
-                  icon: 'camera-top',
-                  size: 'small',
-                  keytip: 'MVT',
-                  tooltip: 'Top View',
-                  run(c) {
-                    const engine = c.engine || c.api?.engine;
-                    engine?.world?.camera?.controls?.setLookAt(0, 30, 0, 0, 0, 0, true);
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'conduit.view-front',
-                  label: 'Front View',
-                  icon: 'camera-front',
-                  size: 'small',
-                  keytip: 'MVR',
-                  tooltip: 'Front View',
-                  run(c) {
-                    const engine = c.engine || c.api?.engine;
-                    engine?.world?.camera?.controls?.setLookAt(0, 2, 30, 0, 2, 0, true);
-                  },
-                },
-                {
-                  id: 'conduit.view-right',
-                  label: 'Right View',
-                  icon: 'camera-right',
-                  size: 'small',
-                  keytip: 'MVG',
-                  tooltip: 'Right View',
-                  run(c) {
-                    const engine = c.engine || c.api?.engine;
-                    engine?.world?.camera?.controls?.setLookAt(30, 2, 0, 0, 2, 0, true);
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'conduit.save-viewpoint',
-                  label: 'Save View',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVS',
-                  tooltip: 'Save current camera viewpoint (1-click)',
-                  run(c) {
-                    const engine = c.engine || c.api?.engine;
-                    engine?.viewpoints?.captureCurrentViewpoint?.();
-                  },
-                },
-                {
-                  id: 'conduit.viewpoints',
-                  label: 'Saved Viewpoints',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVP',
-                  tooltip: 'Open Saved Viewpoints panel (Ctrl+Shift+V)',
-                  run(c) {
-                    c.api?.toggleViewpointsPanel?.();
-                  },
-                },
-              ],
-            ],
+          async loadSample(c) {
+            if (typeof c.api?.loadSampleModel === 'function') {
+              await c.api.loadSampleModel();
+            }
           },
-          {
-            id: 'visibility',
-            label: 'Visibility',
-            items: [
-              [
-                {
-                  id: 'conduit.view-axes',
-                  label: 'XYZ Axes',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVA',
-                  tooltip: 'Toggle 3D XYZ coordinate axes',
-                  run(c) {
-                    const engine = c.engine || c.api?.engine;
-                    if (engine?.axes) {
-                      engine.axes.toggle();
-                    }
-                  },
-                },
-                {
-                  id: 'conduit.view-grid',
-                  label: 'Grid',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVX',
-                  tooltip: 'Toggle grid visibility',
-                  run(c) {
-                    if (typeof c.api?.toggleGrid === 'function') {
-                      c.api.toggleGrid();
-                      return;
-                    }
-                    const engine = c.engine || c.api?.engine;
-                    const grid = engine?.world?.scene?.three?.children?.find(
-                      (ch) => ch.name === 'Grid' || ch.isGridHelper || ch.type === 'GridHelper'
-                    );
-                    if (grid) {
-                      grid.visible = !grid.visible;
-                    }
-                  },
-                },
-                {
-                  id: 'conduit.view-wireframe',
-                  label: 'Wireframe',
-                  icon: 'views',
-                  size: 'small',
-                  keytip: 'MVW',
-                  tooltip: 'Toggle wireframe mode',
-                  run(c) {
-                    if (typeof c.api?.toggleWireframe === 'function') {
-                      c.api.toggleWireframe();
-                    } else {
-                      const engine = c.engine || c.api?.engine;
-                      const next = !c.state?.isWireframe;
-                      if (c.state) c.state.isWireframe = next;
-                      engine?.setWireframe?.(next);
-                    }
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'conduit.view-darkmode',
-                  label: 'Dark Mode',
-                  icon: 'theme',
-                  size: 'small',
-                  keytip: 'MVD',
-                  tooltip: 'Toggle canvas background theme',
-                  run(c) {
-                    c.api?.toggleDarkMode?.();
-                  },
-                },
-                {
-                  id: 'conduit.view-floating-labels',
-                  label: 'Floating Tags',
-                  icon: 'tag',
-                  size: 'small',
-                  keytip: 'MVL',
-                  tooltip: 'Toggle 3D floating tag labels',
-                  run(c) {
-                    c.api?.toggleFloatingTags?.();
-                  },
-                },
-              ],
-              [
-                {
-                  id: 'conduit.tool-section',
-                  label: 'Section',
-                  icon: 'section',
-                  size: 'small',
-                  keytip: 'MVS',
-                  tooltip: 'Toggle Section Plane / Box (Ctrl+X)',
-                  run(c) {
-                    const toolbar = c.api?.reviztoToolbar;
-                    if (toolbar?.openDrawer) {
-                      const drawer = toolbar.getOpenDrawer?.();
-                      toolbar.openDrawer(drawer === 'section' ? null : 'section');
-                    } else {
-                      c.engine?.section?.toggle?.();
-                    }
-                  },
-                },
-                {
-                  id: 'conduit.tool-ruler',
-                  label: 'Ruler',
-                  icon: 'ruler',
-                  size: 'small',
-                  keytip: 'MVRU',
-                  tooltip: 'Toggle 5-Mode Ruler (Ctrl+M)',
-                  run(c) {
-                    const toolbar = c.api?.reviztoToolbar;
-                    if (toolbar?.openDrawer) {
-                      const drawer = toolbar.getOpenDrawer?.();
-                      toolbar.openDrawer(drawer === 'ruler' ? null : 'ruler');
-                    } else {
-                      c.engine?.ruler?.toggleActive?.();
-                    }
-                  },
-                },
-              ],
-            ],
+          openFrag(c) {
+            c.api?.openFragFile?.();
           },
-        ],
-      },
+          saveFrag(c) {
+            c.api?.saveFragFile?.();
+          },
+          viewFit(c) {
+            const model = c.api?.getLoadedModel?.();
+            if (model && c.api?.fitCameraToModel) {
+              c.api.fitCameraToModel(model);
+            } else if (c.engine?.world?.camera?.controls) {
+              c.engine.world.camera.controls.setLookAt(12, 12, 12, 0, 2, 0, true);
+            } else if (c.api?.engine?.world?.camera?.controls) {
+              c.api.engine.world.camera.controls.setLookAt(12, 12, 12, 0, 2, 0, true);
+            }
+          },
+          viewTop(c) {
+            const engine = c.engine || c.api?.engine;
+            engine?.world?.camera?.controls?.setLookAt(0, 30, 0, 0, 0, 0, true);
+          },
+          viewFront(c) {
+            const engine = c.engine || c.api?.engine;
+            engine?.world?.camera?.controls?.setLookAt(0, 2, 30, 0, 2, 0, true);
+          },
+          viewRight(c) {
+            const engine = c.engine || c.api?.engine;
+            engine?.world?.camera?.controls?.setLookAt(30, 2, 0, 0, 2, 0, true);
+          },
+          saveViewpoint(c) {
+            const engine = c.engine || c.api?.engine;
+            engine?.viewpoints?.captureCurrentViewpoint?.();
+          },
+          viewpoints(c) {
+            c.api?.toggleViewpointsPanel?.();
+          },
+          selectionTree(c) {
+            c.api?.navisworks?.toggleTree?.();
+          },
+          findItems(c) {
+            c.api?.navisworks?.toggleFind?.();
+          },
+          selectSame(c) {
+            const btn = getDoc()?.querySelector('[data-command-id="conduit.select-same"]');
+            c.api?.navisworks?.openSelectSameMenu?.({ anchorEl: btn });
+          },
+          viewAxes(c) {
+            const engine = c.engine || c.api?.engine;
+            engine?.axes?.toggle?.();
+          },
+          viewGrid(c) {
+            if (typeof c.api?.toggleGrid === 'function') {
+              c.api.toggleGrid();
+              return;
+            }
+            const engine = c.engine || c.api?.engine;
+            const grid = engine?.world?.scene?.three?.children?.find(
+              (ch) => ch.name === 'Grid' || ch.isGridHelper || ch.type === 'GridHelper',
+            );
+            if (grid) grid.visible = !grid.visible;
+          },
+          viewWireframe(c) {
+            if (typeof c.api?.toggleWireframe === 'function') {
+              c.api.toggleWireframe();
+            } else {
+              const engine = c.engine || c.api?.engine;
+              const next = !c.state?.isWireframe;
+              if (c.state) c.state.isWireframe = next;
+              engine?.setWireframe?.(next);
+            }
+          },
+          viewDarkMode(c) {
+            c.api?.toggleDarkMode?.();
+          },
+          viewFloatingLabels(c) {
+            c.api?.toggleFloatingTags?.();
+          },
+          toolSection(c) {
+            const toolbar = c.api?.reviztoToolbar;
+            if (toolbar?.openDrawer) {
+              const drawer = toolbar.getOpenDrawer?.();
+              toolbar.openDrawer(drawer === 'section' ? null : 'section');
+            } else {
+              c.engine?.section?.toggle?.();
+            }
+          },
+          toolRuler(c) {
+            const toolbar = c.api?.reviztoToolbar;
+            if (toolbar?.openDrawer) {
+              const drawer = toolbar.getOpenDrawer?.();
+              toolbar.openDrawer(drawer === 'ruler' ? null : 'ruler');
+            } else {
+              c.engine?.ruler?.toggleActive?.();
+            }
+          },
+        },
+      }),
 
       // ─────────────────────────────────────────────────────────────
       // Tab: Trace (keytip: T)

@@ -77,6 +77,9 @@ export function initContextMenu(ctx, dom, api) {
 
     dom.contextFocusItem.hidden = selectionCount === 0 && !ctx.selectedIfcElement;
     setFocusButtonLabel(selectionCount);
+    if (dom.contextSelectSame) {
+      dom.contextSelectSame.hidden = selectionCount === 0 && !ctx.selectedIfcElement;
+    }
     if (dom.contextHideItem) {
       dom.contextHideItem.hidden = selectionCount === 0;
       dom.contextHideItem.textContent = selectionCount > 1
@@ -188,6 +191,13 @@ export function initContextMenu(ctx, dom, api) {
       if (openViewerContextMenu(event.clientX, event.clientY)) {
         event.preventDefault();
       }
+    });
+
+    dom.contextSelectSame?.addEventListener('click', (ev) => {
+      const x = ev.clientX || parseFloat(dom.viewerContextMenu.style.left) || 320;
+      const y = ev.clientY || parseFloat(dom.viewerContextMenu.style.top) || 180;
+      closeViewerContextMenu();
+      api.navisworks?.openSelectSameMenu?.({ clientX: x, clientY: y });
     });
 
     dom.contextHideItem?.addEventListener('click', async () => {
