@@ -68,7 +68,7 @@ internal static class GuardedCompiler
         options.CancellationToken.ThrowIfCancellationRequested();
         using var output = new StagedOutput(options, limits);
         using var job = limits.CreateJob(out long cap);
-        options.OnProgress?.Invoke(0, 5, $"Worker memory cap {cap / (double)ResourceLimits.GiB:F2} GiB, disk reserve {limits.ReserveLabel}.");
+        options.OnProgress?.Invoke(0, 5, $"Worker memory cap {cap / 1_000_000_000d:F2} GB, disk reserve {limits.ReserveLabel}.");
         string executable = typeof(Program).Assembly == System.Reflection.Assembly.GetEntryAssembly()
             ? Environment.ProcessPath!
             : Path.Combine(AppContext.BaseDirectory, "nwd2frag.exe");
@@ -81,7 +81,7 @@ internal static class GuardedCompiler
             CreateNoWindow = true,
         };
         if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            start.ArgumentList.Add(typeof(Program).Assembly.Location);
+            start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "nwd2frag.dll"));
         start.ArgumentList.Add("--conversion-worker");
         using var worker = Process.Start(start) ?? throw new IOException("Could not start conversion worker.");
         try
@@ -108,7 +108,12 @@ internal static class GuardedCompiler
                 error = info.Message;
             }
             if (worker.ExitCode != 0)
-                throw new IOException($"Conversion stopped (worker exit {worker.ExitCode}, {cap / (double)ResourceLimits.GiB:F2} GiB memory cap). {error}");
+            {
+                string hint = worker.ExitCode == 2
+                    ? " Close unused applications and retry. The limit depends on available Windows commit memory."
+                    : "";
+                throw new IOException($"Conversion stopped (worker exit {worker.ExitCode}, {cap / 1_000_000_000d:F2} GB memory cap). {error}{hint}");
+            }
 
             var result = reader.GetAwaiter().GetResult() ?? throw new IOException("Missing conversion result.");
             options.CancellationToken.ThrowIfCancellationRequested();

@@ -38,26 +38,8 @@ internal static class InteractiveRunner
             inputPaths = ofd.FileNames;
         }
 
-        var streaming = MessageBox.Show(
-            "Use adaptive streaming with memory-aware caching? This writes a separate .streaming.fragbundle " +
-            "with fast lossless compression. Allow space for temporary files and output above the disk reserve. Choose No for classic mode.",
-            "nwd2frag - Adaptive compiler", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2);
-        if (streaming == DialogResult.Cancel) return 0;
-
-        var modeChoice = streaming == DialogResult.Yes ? DialogResult.Yes : MessageBox.Show(
-            "Choose output bundle mode for the selected Navisworks file(s):\n\n" +
-            "  • YES    = SVF2-Lite Auto .fragbundle (1 chunk <50 MB, Principal + Spatial Zones >=50 MB) [Recommended]\n" +
-            "  • NO     = Split by Navisworks Model Partition (one .frag per appended LcOaPartition model)\n" +
-            "  • CANCEL = Abort",
-            "nwd2frag - Compile to .fragbundle",
-            MessageBoxButtons.YesNoCancel,
-            MessageBoxIcon.Question);
-
-        if (modeChoice == DialogResult.Cancel)
-        {
-            return 0;
-        }
+        var profile = DesktopProfile.Choose(inputPaths);
+        if (profile == null) return 0;
 
         bool hasLargeFile = inputPaths.Any(p =>
         {
@@ -65,14 +47,8 @@ internal static class InteractiveRunner
             catch { return false; }
         });
 
-        var splitMode = streaming == DialogResult.Yes ? SplitMode.Streaming : modeChoice == DialogResult.Yes
-            ? SplitMode.AutoBundle
-            : SplitMode.ByPartition;
-
-        int zlibLevel = splitMode == SplitMode.Streaming ? 1 : hasLargeFile ? 9 : 6;
-
         using var cts = new CancellationTokenSource();
-        using var form = new ProgressForm(cts);
+        using var form = new ProgressForm(cts, profile.Title);
 
         string? errorText = null;
         bool cancelled = false;
@@ -88,28 +64,16 @@ internal static class InteractiveRunner
                     {
                         cts.Token.ThrowIfCancellationRequested();
                         string inPath = inputPaths[i];
-                        string outDir = Path.Combine(
-                            Path.GetDirectoryName(inPath) ?? ".",
-                            Path.GetFileNameWithoutExtension(inPath) + (splitMode == SplitMode.Streaming ? ".streaming.fragbundle" : ".fragbundle"));
-
+                        var opts = profile.CreateOptions(inPath, hasLargeFile);
+                        string outDir = opts.OutDir;
                         string fileLabel = $"[{i + 1}/{inputPaths.Length}] {Path.GetFileName(inPath)}";
                         form.UpdateProgress(fileLabel, "Starting...", (i * 100) / inputPaths.Length);
-
-                        var opts = new CompileOptions
+                        opts.CancellationToken = cts.Token;
+                        opts.OnProgress = (stage, total, msg) =>
                         {
-                            InputPath = inPath,
-                            OutDir = outDir,
-                            SplitMode = splitMode,
-                            IncludeProperties = true,
-                            AdaptiveRoundSegments = false,
-                            ZlibLevel = zlibLevel,
-                            CancellationToken = cts.Token,
-                            OnProgress = (stage, total, msg) =>
-                            {
-                                int stagePct = Math.Clamp((stage * 100) / Math.Max(1, total), 0, 100);
-                                int overallPct = ((i * 100) + stagePct) / inputPaths.Length;
-                                form.UpdateProgress(fileLabel, total == 100 ? $"{stage}%  {msg}" : $"[{stage}/{total}] {msg}", overallPct);
-                            },
+                            int stagePct = Math.Clamp(stage * 100 / Math.Max(1, total), 0, 100);
+                            int overallPct = (i * 100 + stagePct) / inputPaths.Length;
+                            form.UpdateProgress(fileLabel, total == 100 ? $"{stage}%  {msg}" : msg, overallPct, stage == 0 && total == 5);
                         };
 
                         var res = GuardedCompiler.Compile(opts, new ResourceLimits(), (question, position) =>
@@ -120,7 +84,7 @@ internal static class InteractiveRunner
                             ? Path.GetDirectoryName(res.ManifestPath) ?? outDir
                             : res.OutputPath;
 
-                        summary.AppendLine(bundleFolder);
+                        summary.AppendLine($"{profile.Title} - {bundleFolder}");
                         summary.AppendLine($"  Chunks:      {res.Chunks.Count} chunk(s) + manifest.json");
                         summary.AppendLine($"  Elements:    {res.ElementsProcessed} (Shells: {res.UniqueShells}, Samples: {res.SamplesCount})");
                         if (Program.DimensionSummary(res.DimensionQuality) is { } dimensions)
@@ -128,7 +92,7 @@ internal static class InteractiveRunner
                         summary.AppendLine(res.GeometryOnly
                             ? "  GEOMETRY ONLY - Original properties and hierarchy unavailable."
                             : $"  Properties:  {res.PropertySetsCount} tab(s)");
-                        summary.AppendLine($"  Total Size:  {res.CompressedFragBytes / (1024.0 * 1024.0):0.00} MB (from {res.RawFlatBufferBytes / (1024.0 * 1024.0):0.00} MB FB)");
+                        summary.AppendLine($"  Fragment data: {res.CompressedFragBytes / 1_000_000d:N2} MB");
                         summary.AppendLine($"  Time:        {res.ElapsedSeconds:0.00} s");
                         if (res.Warnings.Count > 0)
                         {
@@ -239,21 +203,22 @@ internal static class InteractiveRunner
         private readonly Label _lblFile;
         private readonly Label _lblStage;
         private readonly Label _lblTime;
+        private readonly Label _limits;
         private readonly ProgressBar _bar;
         private readonly Button _btnCancel;
         private readonly System.Windows.Forms.Timer _timer;
         private readonly Stopwatch _sw = Stopwatch.StartNew();
         private bool _done;
 
-        public ProgressForm(CancellationTokenSource cts)
+        public ProgressForm(CancellationTokenSource cts, string title)
         {
             _cts = cts;
-            Text = "nwd2frag - Compiling Navisworks to .fragbundle";
+            Text = $"nwd2frag - {title}";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterScreen;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new System.Drawing.Size(500, 138);
+            ClientSize = new System.Drawing.Size(500, 168);
 
             _lblFile = new Label
             {
@@ -283,19 +248,25 @@ internal static class InteractiveRunner
             _lblTime = new Label
             {
                 Text = "Elapsed: 0.0 s",
-                Location = new System.Drawing.Point(16, 98),
+                Location = new System.Drawing.Point(16, 128),
                 Size = new System.Drawing.Size(220, 20),
             };
 
             _btnCancel = new Button
             {
                 Text = "Cancel",
-                Location = new System.Drawing.Point(394, 94),
+                Location = new System.Drawing.Point(394, 124),
                 Size = new System.Drawing.Size(90, 28),
             };
             _btnCancel.Click += (_, _) => RequestCancel();
 
-            Controls.AddRange([_lblFile, _lblStage, _bar, _lblTime, _btnCancel]);
+            _limits = new Label
+            {
+                Location = new System.Drawing.Point(16, 96),
+                Size = new System.Drawing.Size(468, 22),
+                AutoEllipsis = true,
+            };
+            Controls.AddRange([_lblFile, _lblStage, _bar, _lblTime, _limits, _btnCancel]);
 
             _timer = new System.Windows.Forms.Timer { Interval = 250 };
             _timer.Tick += (_, _) =>
@@ -305,7 +276,7 @@ internal static class InteractiveRunner
             _timer.Start();
         }
 
-        public void UpdateProgress(string fileText, string stageText, int percent)
+        public void UpdateProgress(string fileText, string stageText, int percent, bool limits = false)
         {
             if (IsDisposed || !IsHandleCreated) return;
             try
@@ -314,7 +285,9 @@ internal static class InteractiveRunner
                 {
                     if (IsDisposed) return;
                     _lblFile.Text = fileText;
-                    _lblStage.Text = stageText;
+                    if (limits)
+                        _limits.Text = stageText;
+                    else _lblStage.Text = stageText;
                     _bar.Value = Math.Clamp(percent, 0, 100);
                 });
             }
