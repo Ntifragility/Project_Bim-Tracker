@@ -443,6 +443,10 @@ export function initSelection(ctx, dom, api) {
             api.updateTagAssignmentUi();
             api.taggingAuxBar?.syncUi?.();
             api.tagFinder?.refresh?.();
+            api.navisworks?.syncSelection?.(
+              viewportSelection.map((s) => `${s.modelId}:${s.localId}`),
+              { reveal: selectionSource === 'viewport' },
+            );
             api.refreshLoadedModelsList();
           }
         }
@@ -499,6 +503,7 @@ export function initSelection(ctx, dom, api) {
       api.updateTagAssignmentUi();
       api.taggingAuxBar?.syncUi?.();
       api.tagFinder?.refresh?.();
+      api.navisworks?.syncSelection?.([]);
       ctx.autoRotateActive = false;
       if (dom.orbitIndicator) {
         dom.orbitIndicator.style.display = 'none';

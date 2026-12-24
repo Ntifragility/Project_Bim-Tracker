@@ -3,7 +3,6 @@
 // Zero browser prompts — define Fixed prefix + Variable counter, click elements in sequence
 // (Click-to-Tag mode) or tag multi-selection in one click, and export Excel (TAG UNICO | ANCHO | LONGITUD).
 
-import { exportTrayScheduleExcel, readWorkbook } from 'excel-io';
 import {
   formatSequentialTag,
   getNextAvailableSequence,
@@ -17,6 +16,7 @@ import {
   roundUpMetrado1,
 } from '../tagging/material-dictionary.js';
 import { getAssignmentKey } from './helpers.js';
+import { SUPABASE_SYNC_COMMANDS } from './supabase-sync.js';
 
 const STORAGE_KEY = 'covillaf:trayAuxTagPattern';
 const DICT_STORAGE_KEY = 'covillaf:trayMaterialDictRules';
@@ -179,16 +179,16 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   const btnSyncDb = document.createElement('button');
   btnSyncDb.type = 'button';
-  btnSyncDb.textContent = 'From DB';
-  btnSyncDb.title = 'Pull SUB_TIPO, TENSION, and ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG (Right-click for DB Settings)';
+  btnSyncDb.textContent = SUPABASE_SYNC_COMMANDS.fromDb.label;
+  btnSyncDb.title = SUPABASE_SYNC_COMMANDS.fromDb.auxTooltip;
   btnSyncDb.style.cssText =
     'background:#0f766e;color:#f0fdfa;border:1px solid #14b8a6;border-radius:4px;' +
     'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
   const btnPushDb = document.createElement('button');
   btnPushDb.type = 'button';
-  btnPushDb.textContent = 'To DB';
-  btnPushDb.title = 'Send current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase DB (Right-click for DB Settings)';
+  btnPushDb.textContent = SUPABASE_SYNC_COMMANDS.toDb.label;
+  btnPushDb.title = SUPABASE_SYNC_COMMANDS.toDb.auxTooltip;
   btnPushDb.style.cssText =
     'background:#1e293b;color:#99f6e4;border:1px solid #0f766e;border-radius:4px;' +
     'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
@@ -347,7 +347,10 @@ export function initTaggingAuxBar(ctx, dom, api) {
     const file = e.target?.files?.[0];
     if (!file) return;
     try {
-      const buf = await file.arrayBuffer();
+      const [{ readWorkbook }, buf] = await Promise.all([
+        import('excel-io'),
+        file.arrayBuffer(),
+      ]);
       const wb = readWorkbook(new Uint8Array(buf));
       const rows = wb.readSheet();
       const parsed = parseMaterialDictionaryRows(rows);
@@ -517,6 +520,13 @@ export function initTaggingAuxBar(ctx, dom, api) {
     const totalTagged = (api.getEffectiveTaggedElements?.() || []).length;
     btnExportExcel.disabled = totalTagged === 0;
     btnExportExcel.style.opacity = btnExportExcel.disabled ? '0.5' : '1';
+
+    const syncBusy = !SUPABASE_SYNC_COMMANDS.fromDb.enabled(api);
+    for (const dbBtn of [btnSyncDb, btnPushDb]) {
+      dbBtn.disabled = syncBusy;
+      dbBtn.style.opacity = syncBusy ? '0.55' : '1';
+      dbBtn.style.cursor = syncBusy ? 'wait' : 'pointer';
+    }
 
     statusLine.textContent = `${statusText}  ·  Total tagged: ${totalTagged}`;
   }
@@ -1085,6 +1095,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
     const baseName = String(ctx.loadedModels?.[0]?.name || 'Bandejas').replace(/\.(ifc|frag)$/i, '');
     const fileName = `${baseName}_Tags.xlsx`;
+    const { exportTrayScheduleExcel } = await import('excel-io');
     exportTrayScheduleExcel(mainRows, detailRows, fileName);
     statusText = `Exported ${mainRows.length} rows (PLANO, REV, UNIQUE TAG, TENSION, ESC/ACC, SYSTEM TAG, ANCHO, SUB_TIPO, TIPO DE MATERIAL, DESCRIPCION DE MATERIAL, METRADO) to ${fileName}.`;
     syncUi();
@@ -1150,18 +1161,18 @@ export function initTaggingAuxBar(ctx, dom, api) {
     api.tagFinder?.toggle?.();
   });
   btnSyncDb.addEventListener('click', () => {
-    void api.supabaseSync?.synchronize?.();
+    void SUPABASE_SYNC_COMMANDS.fromDb.run(api);
   });
   btnSyncDb.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    api.supabaseSync?.openDialog?.();
+    SUPABASE_SYNC_COMMANDS.settings.run(api);
   });
   btnPushDb.addEventListener('click', () => {
-    void api.supabaseSync?.pushToRegistry?.();
+    void SUPABASE_SYNC_COMMANDS.toDb.run(api);
   });
   btnPushDb.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    api.supabaseSync?.openDialog?.();
+    SUPABASE_SYNC_COMMANDS.settings.run(api);
   });
   btnApplyPlano.addEventListener('click', async () => {
     const selected = await api.getCurrentSelectionElements?.();

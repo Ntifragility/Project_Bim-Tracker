@@ -5,7 +5,6 @@
 // mapping export. Extracted verbatim from `src/main.js` (behaviour unchanged
 // per R1); assignment lookups arrive through the shared `api` object.
 
-import { readWorkbook } from 'excel-io';
 import { formatBytes } from './helpers.js';
 
 /**
@@ -337,8 +336,9 @@ export function initExcelPanel(ctx, dom, api) {
       dom.excelFileName.innerText = file.name;
 
       const reader = new FileReader();
-      reader.onload = (e) => {
+      reader.onload = async (e) => {
         try {
+          const { readWorkbook } = await import('excel-io');
           const data = new Uint8Array(e.target.result);
           const workbook = readWorkbook(data);
           const jsonData = workbook.readSheet();

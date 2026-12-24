@@ -9,7 +9,6 @@
 // builds a `summaryRows` value that the monolith never defined
 // (`ReferenceError` at click time, identical in `legacy/src/main.js`).
 
-import { exportTagMapping } from 'excel-io';
 import { getAssignmentKey, requestTagReplacement } from './helpers.js';
 // Tagging/classifier/validator fns come from `api.trayBackends.tagging`
 // (src/backend.js factory: JS default, ?tagging=wasm opt-in). The static
@@ -823,6 +822,7 @@ export function initTaggingPanel(ctx, dom, api) {
             Excel_Row: Number.isInteger(assignment.excelRowIndex) ? assignment.excelRowIndex + 2 : '',
           };
         }));
+        const { exportTagMapping } = await import('excel-io');
         exportTagMapping(rows, [], 'IFC_Tag_Mapping.xlsx');
         updateTagAssignmentUi(`Exported ${rows.length} tag assignment${rows.length === 1 ? '' : 's'}.`);
       } finally {

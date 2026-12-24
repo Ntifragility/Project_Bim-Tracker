@@ -51,3 +51,21 @@ export { mountPerfHud, computePerfHudTopOffset } from "./perf-hud.js";
 export { createViewpointsController, normalizeViewpointRecord } from "./viewpoints-controller.js";
 export { mountViewpointsPanel } from "./viewpoints-panel.js";
 export { createCommandHistory, isTypingTarget } from "./command-history.js";
+export {
+  makeElementKey,
+  parseElementKey,
+  elementKeysToModelIdMap,
+  parseDimensionToMm,
+  formatMmBucket,
+  parseFamilyAndType,
+  extractElementIdentityAndDimensions,
+  buildStandardTree,
+  buildCompactTree,
+  buildPropertiesTree,
+  buildSetsTree,
+  buildPropertyCatalog,
+  evaluateSingleFindRule,
+  evaluateFindItemsQuery,
+  computeSelectSamePresets,
+} from "./navisworks-query.js";
+export { createModelPropertyIndex } from "./model-property-index.js";

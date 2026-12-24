@@ -231,6 +231,16 @@ export function initEscapeHandler(ctx, dom, api) {
       dom.tagValidationReport.hidden = true;
       return;
     }
+    if (api.navisworks?.isPopupOpen?.()) {
+      event.preventDefault();
+      api.navisworks.closeSelectSameMenu();
+      return;
+    }
+    if (api.navisworks?.isFindOpen?.()) {
+      event.preventDefault();
+      api.navisworks.closeFind();
+      return;
+    }
     if (api.tagFinder?.isOpen?.()) {
       event.preventDefault();
       api.tagFinder.close();

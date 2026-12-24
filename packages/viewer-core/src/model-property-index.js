@@ -1,0 +1,576 @@
+// packages/viewer-core/src/model-property-index.js
+// Incremental non-blocking property & dimension indexer over loaded FragmentsModels
+// (.ifc, .frag, and streamed .fragbundle chunks). Feeds Navisworks Selection Tree,
+// Find Items, and Select Same across both Cable Tray Viewer and Conduit Takeoff.
+
+import {
+  extractElementIdentityAndDimensions,
+  isSpatialContainerCategory,
+  makeElementKey,
+  unwrapIfcValue,
+  buildStandardTree,
+  buildCompactTree,
+  buildPropertiesTree,
+  buildSetsTree,
+  buildPropertyCatalog,
+  evaluateFindItemsQuery,
+  computeSelectSamePresets,
+} from "./navisworks-query.js";
+
+const BATCH_SIZE = 400;
+const SAVED_SETS_STORAGE_KEY = "covillaf:navisworksSavedSets:v1";
+
+function loadPersistedSets() {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(SAVED_SETS_STORAGE_KEY);
+    const parsed = JSON.parse(raw || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedSets(sets) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(SAVED_SETS_STORAGE_KEY, JSON.stringify(sets));
+  } catch {
+    /* quota / private browsing */
+  }
+}
+
+function collectSpatialStoreyMap(node, currentStorey = "", storeyById = new Map(), allIds = new Set()) {
+  if (!node || typeof node !== "object") return;
+  const cat = String(unwrapIfcValue(node.category) || "").trim().toUpperCase();
+  const localId = Number(unwrapIfcValue(node.localId));
+  const rawName = String(unwrapIfcValue(node.name) || "").trim();
+
+  let nextStorey = currentStorey;
+  if (cat === "IFCBUILDINGSTOREY") {
+    nextStorey = rawName || (Number.isFinite(localId) ? `Storey #${localId}` : "Storey");
+  }
+
+  if (Number.isFinite(localId) && localId > 0 && !isSpatialContainerCategory(cat)) {
+    allIds.add(localId);
+    if (nextStorey && !storeyById.has(localId)) {
+      storeyById.set(localId, nextStorey);
+    }
+  }
+
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      collectSpatialStoreyMap(child, nextStorey, storeyById, allIds);
+    }
+  }
+}
+
+export function createModelPropertyIndex({ fragments = null } = {}) {
+  // modelId -> { modelId, modelName, model, visible, status: 'idle'|'indexing'|'ready', records: Map<localId, Record>, generation: number }
+  const modelsMap = new Map();
+  const listeners = new Set();
+  let savedSets = loadPersistedSets();
+  let overlayProvider = null; // optional (modelId, localId, record) => extraProps
+  let generationCounter = 0;
+
+  function emitChange() {
+    for (const fn of listeners) {
+      try {
+        fn();
+      } catch (err) {
+        console.warn("[ModelPropertyIndex] listener error:", err);
+      }
+    }
+  }
+
+  function resolveModelId(model, explicitId = null) {
+    return String(explicitId || model?.modelId || model?.uuid || model?.name || "model");
+  }
+
+  function resolveDisplayName(model, modelId, explicitName = null) {
+    const raw = String(explicitName || model?.name || modelId);
+    return raw.startsWith("chunk::") ? raw.replace(/^chunk::[^:]*::/, "") : raw;
+  }
+
+  async function discoverCandidateLocalIds(model) {
+    const storeyById = new Map();
+    const candidateSet = new Set();
+
+    if (typeof model?.getSpatialStructure === "function") {
+      try {
+        const tree = await model.getSpatialStructure();
+        collectSpatialStoreyMap(tree, "", storeyById, candidateSet);
+      } catch {
+        /* spatial structure optional on raw chunks */
+      }
+    }
+
+    if (typeof model?.getItemsOfCategories === "function") {
+      try {
+        const catMap = await model.getItemsOfCategories([/.*/]);
+        for (const [catName, ids] of Object.entries(catMap || {})) {
+          if (isSpatialContainerCategory(catName)) continue;
+          if (Array.isArray(ids)) {
+            for (const id of ids) {
+              const num = Number(id);
+              if (Number.isFinite(num) && num > 0) candidateSet.add(num);
+            }
+          }
+        }
+      } catch {
+        /* fallback below */
+      }
+    }
+
+    if (candidateSet.size === 0 && typeof model?.getItemsIdsWithGeometry === "function") {
+      try {
+        const geomIds = await model.getItemsIdsWithGeometry();
+        for (const id of geomIds || []) {
+          const num = Number(id);
+          if (Number.isFinite(num) && num > 0) candidateSet.add(num);
+        }
+      } catch {
+        /* noop */
+      }
+    }
+
+    // Resolve human-readable storey names if spatial tree nodes carried null names
+    const unnamedStoreyIds = [];
+    for (const [, stName] of storeyById.entries()) {
+      const m = /^Storey #(\d+)$/.exec(stName);
+      if (m) unnamedStoreyIds.push(Number(m[1]));
+    }
+    if (unnamedStoreyIds.length > 0 && typeof model?.getItemsData === "function") {
+      try {
+        const uniqueStoreyIds = [...new Set(unnamedStoreyIds)];
+        const stData = await model.getItemsData(uniqueStoreyIds, { attributesDefault: true });
+        const nameLookup = new Map();
+        uniqueStoreyIds.forEach((sid, idx) => {
+          const nm = unwrapIfcValue(stData?.[idx]?.Name);
+          if (nm && String(nm).trim()) nameLookup.set(`Storey #${sid}`, String(nm).trim());
+        });
+        if (nameLookup.size > 0) {
+          for (const [lid, stName] of storeyById.entries()) {
+            if (nameLookup.has(stName)) storeyById.set(lid, nameLookup.get(stName));
+          }
+        }
+      } catch {
+        /* keep fallback label */
+      }
+    }
+
+    return {
+      localIds: Array.from(candidateSet).sort((a, b) => a - b),
+      storeyById,
+    };
+  }
+
+  async function indexModel(model, { modelId: explicitId = null, modelName: explicitName = null, visible = true } = {}) {
+    if (!model) return null;
+    const modelId = resolveModelId(model, explicitId);
+    const modelName = resolveDisplayName(model, modelId, explicitName);
+    const gen = ++generationCounter;
+
+    const entry = {
+      modelId,
+      modelName,
+      model,
+      visible: visible !== false,
+      status: "indexing",
+      indexedCount: 0,
+      totalCount: 0,
+      records: new Map(),
+      generation: gen,
+    };
+    modelsMap.set(modelId, entry);
+    emitChange();
+
+    try {
+      const { localIds, storeyById } = await discoverCandidateLocalIds(model);
+      if (modelsMap.get(modelId)?.generation !== gen) return null;
+
+      entry.totalCount = localIds.length;
+
+      for (let offset = 0; offset < localIds.length; offset += BATCH_SIZE) {
+        if (modelsMap.get(modelId)?.generation !== gen) return null;
+        const batchIds = localIds.slice(offset, offset + BATCH_SIZE);
+
+        let dataItems = [];
+        if (typeof model.getItemsData === "function") {
+          try {
+            dataItems = await model.getItemsData(batchIds, {
+              attributesDefault: true,
+              relations: {
+                IsDefinedBy: { attributes: true, relations: true },
+                IsTypedBy: { attributes: true, relations: true },
+                DefinesOccurrence: { attributes: true, relations: true },
+                ContainedInStructure: { attributes: true, relations: false },
+              },
+              relationsDefault: { attributes: false, relations: false },
+            });
+          } catch {
+            dataItems = [];
+          }
+        }
+
+        let boxes = [];
+        if (typeof model.getBoxes === "function") {
+          try {
+            boxes = await model.getBoxes(batchIds);
+          } catch {
+            boxes = [];
+          }
+        }
+
+        for (let i = 0; i < batchIds.length; i++) {
+          const lid = batchIds[i];
+          const rawData = dataItems?.[i] || {};
+          const catUpper = String(unwrapIfcValue(rawData?._category) || "").trim().toUpperCase();
+          if (isSpatialContainerCategory(catUpper)) continue;
+
+          const box = boxes?.[i];
+          let boxSizeM = null;
+          if (box && typeof box.isEmpty === "function" && !box.isEmpty() && box.min && box.max) {
+            boxSizeM = {
+              x: Math.abs(box.max.x - box.min.x),
+              y: Math.abs(box.max.y - box.min.y),
+              z: Math.abs(box.max.z - box.min.z),
+            };
+          }
+
+          const extraProps = typeof overlayProvider === "function" ? overlayProvider(modelId, lid) : null;
+          const record = extractElementIdentityAndDimensions(rawData, {
+            modelId,
+            modelName,
+            localId: lid,
+            storey: storeyById.get(lid) || "",
+            boxSizeM,
+            extraProps,
+          });
+          entry.records.set(lid, record);
+        }
+
+        entry.indexedCount = Math.min(localIds.length, offset + batchIds.length);
+        if (offset + BATCH_SIZE < localIds.length) {
+          emitChange();
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      }
+
+      if (modelsMap.get(modelId)?.generation === gen) {
+        entry.status = "ready";
+        emitChange();
+      }
+      return entry;
+    } catch (err) {
+      console.warn(`[ModelPropertyIndex] Failed indexing model ${modelId}:`, err);
+      if (modelsMap.get(modelId)?.generation === gen) {
+        entry.status = "ready";
+        emitChange();
+      }
+      return entry;
+    }
+  }
+
+  /**
+   * Synchronizes with live `fragments.list` / `fragments.core.models.list` so any model
+   * or streamed `.fragbundle` chunk loaded outside `engine.loadIfc` / `loadFrag` is indexed,
+   * and any unloaded chunk is pruned automatically.
+   */
+  function resolveLiveFragmentsList() {
+    try {
+      return fragments?.list || fragments?.core?.models?.list || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function syncFromFragments() {
+    const liveList = resolveLiveFragmentsList();
+    if (!liveList || typeof liveList.entries !== "function") return;
+
+    const seenIds = new Set();
+    for (const [key, model] of liveList.entries()) {
+      const modelId = resolveModelId(model, key);
+      seenIds.add(modelId);
+      const objVisible = model?.object ? model.object.visible !== false : true;
+      if (!modelsMap.has(modelId)) {
+        void indexModel(model, { modelId, visible: objVisible });
+      } else {
+        const entry = modelsMap.get(modelId);
+        if (entry.visible !== objVisible) {
+          entry.visible = objVisible;
+        }
+      }
+    }
+
+    let removed = false;
+    for (const existingId of Array.from(modelsMap.keys())) {
+      // Only auto-prune if liveList actually manages models and no longer has this ID
+      if (seenIds.size > 0 && !seenIds.has(existingId)) {
+        modelsMap.delete(existingId);
+        removed = true;
+      }
+    }
+    if (removed) emitChange();
+  }
+
+  function removeModel(modelId) {
+    if (modelsMap.delete(String(modelId))) {
+      emitChange();
+      return true;
+    }
+    return false;
+  }
+
+  function setModelVisibility(modelId, visible) {
+    const entry = modelsMap.get(String(modelId));
+    if (!entry) return;
+    const next = Boolean(visible);
+    if (entry.visible !== next) {
+      entry.visible = next;
+      emitChange();
+    }
+  }
+
+  function setModelDisplayName(modelId, displayName) {
+    const entry = modelsMap.get(String(modelId));
+    if (!entry || !displayName) return;
+    const next = String(displayName);
+    if (entry.modelName === next) return;
+    entry.modelName = next;
+    for (const rec of entry.records.values()) {
+      rec.modelName = next;
+      if (rec.properties?.Identity) {
+        rec.properties.Identity.Model = next;
+      }
+    }
+    emitChange();
+  }
+
+  function setOverlayPropertiesProvider(providerFn) {
+    overlayProvider = typeof providerFn === "function" ? providerFn : null;
+    refreshOverlayProperties();
+  }
+
+  function refreshOverlayProperties() {
+    if (!overlayProvider) return;
+    for (const entry of modelsMap.values()) {
+      for (const [lid, rec] of entry.records.entries()) {
+        const extra = overlayProvider(entry.modelId, lid);
+        if (extra && typeof extra === "object") {
+          for (const [cat, bag] of Object.entries(extra)) {
+            if (!bag || typeof bag !== "object") continue;
+            const clean = {};
+            for (const [k, v] of Object.entries(bag)) {
+              if (v !== undefined && v !== null && String(v).trim() !== "") {
+                clean[k] = String(v);
+              }
+            }
+            if (Object.keys(clean).length > 0) {
+              rec.properties[cat] = clean;
+            } else {
+              delete rec.properties[cat];
+            }
+          }
+        }
+      }
+    }
+    emitChange();
+  }
+
+  function getRecords({ visibleOnly = true } = {}) {
+    syncFromFragments();
+    const out = [];
+    for (const entry of modelsMap.values()) {
+      const objVisible = entry.model?.object ? entry.model.object.visible !== false : true;
+      if (visibleOnly && (!entry.visible || !objVisible)) continue;
+      for (const rec of entry.records.values()) {
+        out.push(rec);
+      }
+    }
+    return out;
+  }
+
+  function getRecord(modelId, localId) {
+    const entry = modelsMap.get(String(modelId));
+    if (!entry) return null;
+    return entry.records.get(Number(localId)) || null;
+  }
+
+  function getRecordByKey(key) {
+    const idx = String(key || "").lastIndexOf(":");
+    if (idx <= 0) return null;
+    return getRecord(key.slice(0, idx), Number(key.slice(idx + 1)));
+  }
+
+  function getStatus() {
+    let indexing = false;
+    let totalCount = 0;
+    let indexedCount = 0;
+    for (const entry of modelsMap.values()) {
+      if (entry.status === "indexing") indexing = true;
+      totalCount += entry.totalCount || entry.records.size;
+      indexedCount += entry.records.size;
+    }
+    return {
+      indexing,
+      modelCount: modelsMap.size,
+      indexedCount,
+      totalCount,
+    };
+  }
+
+  function getTree(mode = "standard", { filterText = "", visibleOnly = true } = {}) {
+    const records = getRecords({ visibleOnly });
+    switch (mode) {
+      case "compact":
+        return buildCompactTree(records, { filterText });
+      case "properties":
+        return buildPropertiesTree(records, { filterText });
+      case "sets":
+        return buildSetsTree(savedSets, records);
+      case "standard":
+      default:
+        return buildStandardTree(records, { filterText });
+    }
+  }
+
+  function getPropertyCatalog({ visibleOnly = true } = {}) {
+    return buildPropertyCatalog(getRecords({ visibleOnly }));
+  }
+
+  function findItems({ scopeKeys = null, rules = [], toleranceMm = 1.0, matchCase = false, visibleOnly = true } = {}) {
+    const records = getRecords({ visibleOnly });
+    return evaluateFindItemsQuery({
+      records,
+      scopeKeys,
+      rules,
+      toleranceMm,
+      matchCase,
+    });
+  }
+
+  function getSelectSamePresets(modelId, localId, { toleranceMm = 1.0, visibleOnly = true } = {}) {
+    const anchor = getRecord(modelId, localId);
+    if (!anchor) return [];
+    return computeSelectSamePresets(anchor, getRecords({ visibleOnly }), { toleranceMm });
+  }
+
+  function getSavedSets() {
+    return [...savedSets];
+  }
+
+  function saveSearchSet({ name, rules, toleranceMm = 1.0, matchCase = false }) {
+    const cleanName = String(name || "").trim() || `Search Set ${savedSets.length + 1}`;
+    const item = {
+      id: `set_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: cleanName,
+      kind: "search",
+      rules: (rules || []).map((r) => ({ ...r })),
+      toleranceMm,
+      matchCase: Boolean(matchCase),
+    };
+    savedSets = [...savedSets, item];
+    savePersistedSets(savedSets);
+    emitChange();
+    return item;
+  }
+
+  function saveSelectionSet({ name, elementKeys = [] }) {
+    const cleanName = String(name || "").trim() || `Selection Set ${savedSets.length + 1}`;
+    const item = {
+      id: `set_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: cleanName,
+      kind: "selection",
+      elementKeys: Array.from(new Set(elementKeys)),
+    };
+    savedSets = [...savedSets, item];
+    savePersistedSets(savedSets);
+    emitChange();
+    return item;
+  }
+
+  function deleteSavedSet(setId) {
+    const prevLen = savedSets.length;
+    savedSets = savedSets.filter((s) => s.id !== setId);
+    if (savedSets.length !== prevLen) {
+      savePersistedSets(savedSets);
+      emitChange();
+      return true;
+    }
+    return false;
+  }
+
+  function ingestSyntheticRecords(modelId, modelName, records = [], { visible = true } = {}) {
+    const recMap = new Map();
+    for (const r of records) {
+      recMap.set(Number(r.localId), {
+        ...r,
+        key: r.key || makeElementKey(modelId, r.localId),
+      });
+    }
+    modelsMap.set(String(modelId), {
+      modelId: String(modelId),
+      modelName: String(modelName || modelId),
+      model: null,
+      visible,
+      status: "ready",
+      indexedCount: recMap.size,
+      totalCount: recMap.size,
+      records: recMap,
+      generation: ++generationCounter,
+    });
+    emitChange();
+  }
+
+  function onChange(cb) {
+    if (typeof cb !== "function") return () => {};
+    listeners.add(cb);
+    return () => listeners.delete(cb);
+  }
+
+  function dispose() {
+    modelsMap.clear();
+    listeners.clear();
+  }
+
+  // Subscribe to FragmentsManager list events if available so streamed .fragbundle chunks auto-index
+  const liveList = resolveLiveFragmentsList();
+  if (liveList?.onItemSet?.add) {
+    liveList.onItemSet.add(({ key, value }) => {
+      if (value) void indexModel(value, { modelId: key });
+    });
+  }
+  if (liveList?.onItemDeleted?.add) {
+    liveList.onItemDeleted.add((deletedKey) => {
+      const id = typeof deletedKey === "object" ? deletedKey?.key : deletedKey;
+      if (id) removeModel(id);
+    });
+  }
+
+  return {
+    indexModel,
+    removeModel,
+    setModelVisibility,
+    setModelDisplayName,
+    setOverlayPropertiesProvider,
+    refreshOverlayProperties,
+    syncFromFragments,
+    getRecords,
+    getRecord,
+    getRecordByKey,
+    getStatus,
+    getTree,
+    getPropertyCatalog,
+    findItems,
+    getSelectSamePresets,
+    getSavedSets,
+    saveSearchSet,
+    saveSelectionSet,
+    deleteSavedSet,
+    ingestSyntheticRecords,
+    onChange,
+    dispose,
+  };
+}

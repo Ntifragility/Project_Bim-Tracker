@@ -1,0 +1,1421 @@
+// packages/ribbon-chrome/src/navisworks-panels.js
+// Pure-DOM Autodesk Navisworks-parity Selection Tree (right-docked / floating, opposite
+// #sidebar.rc-dock-left), Find Items 2-pane rule builder, and Select Same popover menu.
+// Zero Three.js / That Open engine imports (strict boundary compliance).
+
+const NODE_ICONS = {
+  model: "📁",
+  storey: "🏢",
+  category: "📂",
+  family: "🧩",
+  type: "📐",
+  instance: "🔹",
+  "property-category": "🗂",
+  "property-name": "🏷",
+  "property-value": "📐",
+  "search-set": "🔎",
+  "selection-set": "📌",
+};
+
+const CONDITIONS = [
+  { value: "=", label: "=" },
+  { value: "!=", label: "≠" },
+  { value: ">", label: ">" },
+  { value: ">=", label: "≥" },
+  { value: "<", label: "<" },
+  { value: "<=", label: "≤" },
+  { value: "contains", label: "Contains" },
+  { value: "defined", label: "Defined" },
+  { value: "undefined", label: "Undefined" },
+];
+
+const MAX_VISIBLE_LEAVES_DEFAULT = 250;
+
+function stopOverlayEvents(el) {
+  for (const ev of ["pointerdown", "pointerup", "click", "dblclick", "wheel", "contextmenu"]) {
+    el.addEventListener(ev, (e) => e.stopPropagation());
+  }
+}
+
+function appendAll(parent, ...nodes) {
+  for (const n of nodes) {
+    if (n) parent.appendChild(n);
+  }
+}
+
+function resolveRibbonBottomPx(doc) {
+  const ribbon = doc.getElementById("ribbon");
+  if (ribbon && typeof ribbon.getBoundingClientRect === "function") {
+    const rect = ribbon.getBoundingClientRect();
+    if (rect && rect.bottom > 20) return Math.ceil(rect.bottom);
+    if (ribbon.getAttribute("data-rc-collapsed") === "true") return 52;
+  }
+  return 148;
+}
+
+/**
+ * Mounts the shared Navisworks Selection Tree, Find Items dialog, and Select Same menu.
+ *
+ * @param {object} opts
+ * @param {HTMLElement} [opts.host] Parent container (defaults to document.body)
+ * @param {object} opts.inspector Adapter backed by `engine.modelIndex`
+ * @param {(keys: string[], meta?: { additive?: boolean, toggle?: boolean, focus?: boolean }) => void | Promise<void>} opts.onSelectKeys
+ * @param {() => string[]} [opts.getSelectedKeys]
+ * @param {(keys: string[], action: 'isolate'|'ghost'|'hide'|'focus') => void | Promise<void>} [opts.onViewportAction]
+ * @param {() => void} [opts.onOpenStateChange]
+ */
+export function createNavisworksWorkspace({
+  host = null,
+  inspector,
+  onSelectKeys,
+  getSelectedKeys = () => [],
+  onViewportAction = null,
+  onOpenStateChange = null,
+} = {}) {
+  const doc = host?.ownerDocument || (typeof document !== "undefined" ? document : null);
+  if (!doc || !inspector) {
+    return {
+      isTreeOpen: () => false,
+      isFindOpen: () => false,
+      openTree() {},
+      closeTree() {},
+      toggleTree() {},
+      openFind() {},
+      closeFind() {},
+      toggleFind() {},
+      openSelectSameMenu() {},
+      closeSelectSameMenu() {},
+      syncSelection() {},
+      refresh() {},
+      destroy() {},
+    };
+  }
+
+  const mountRoot = host || doc.body;
+
+  // ── Shared UI State ──
+  let treeOpen = false;
+  let treeDockedRight = true; // Default docked on RIGHT edge (opposite left Properties sidebar)
+  let treeWidthPx = 330;
+  let treeMode = "standard"; // 'standard' | 'compact' | 'properties' | 'sets'
+  let treeFilter = "";
+  const expandedTreeIds = new Set();
+  const showAllLeavesForNode = new Set();
+  let selectedKeySet = new Set();
+
+  let findOpen = false;
+  let findScopeMode = "standard";
+  const expandedScopeIds = new Set();
+  const checkedScopeNodeIds = new Set();
+  const scopeNodeKeysLookup = new Map(); // nodeId -> string[]
+  let findRules = [
+    { op: "AND", category: "Identity", property: "Family", condition: "=", value: "" },
+    { op: "AND", category: "Dimensions", property: "Width", condition: "=", value: "" },
+  ];
+  let findToleranceMm = 1.0;
+  let findMatchCase = false;
+  let lastFindMatches = [];
+  let findCycleIndex = -1;
+
+  // ─────────────────────────────────────────────────────────────
+  // 1. RIGHT-SIDE SELECTION TREE PANEL
+  // ─────────────────────────────────────────────────────────────
+  const treePanel = doc.createElement("aside");
+  treePanel.id = "nw-selection-tree-panel";
+  treePanel.setAttribute("aria-label", "Navisworks Selection Tree");
+  stopOverlayEvents(treePanel);
+
+  function applyTreePanelGeometry() {
+    const topPx = resolveRibbonBottomPx(doc);
+    if (treeDockedRight) {
+      treePanel.style.cssText =
+        `position:fixed;top:${topPx}px;right:0;bottom:0;width:${treeWidthPx}px;z-index:116;` +
+        `display:${treeOpen ? "flex" : "none"};flex-direction:column;` +
+        "background:rgba(15,23,42,0.97);color:#e2e8f0;border-left:1px solid #334155;" +
+        "font:12px/1.35 system-ui,-apple-system,sans-serif;box-shadow:-10px 0 28px rgba(0,0,0,0.45);";
+    } else {
+      treePanel.style.cssText =
+        `position:fixed;top:${topPx + 10}px;right:14px;width:${treeWidthPx}px;` +
+        `height:min(580px, calc(100vh - ${topPx + 28}px));z-index:119;` +
+        `display:${treeOpen ? "flex" : "none"};flex-direction:column;border-radius:8px;` +
+        "background:rgba(15,23,42,0.97);color:#e2e8f0;border:1px solid #334155;" +
+        "font:12px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 16px 40px rgba(0,0,0,0.58);";
+    }
+  }
+
+  // Left-edge horizontal resize grip
+  const treeResizeGrip = doc.createElement("div");
+  treeResizeGrip.title = "Drag to resize Selection Tree";
+  treeResizeGrip.style.cssText =
+    "position:absolute;top:0;left:0;bottom:0;width:5px;cursor:ew-resize;z-index:2;";
+  treePanel.appendChild(treeResizeGrip);
+
+  let resizingTree = false;
+  let resizeStartX = 0;
+  let resizeStartW = 330;
+  treeResizeGrip.addEventListener("pointerdown", (e) => {
+    resizingTree = true;
+    resizeStartX = e.clientX;
+    resizeStartW = treeWidthPx;
+    e.preventDefault();
+  });
+
+  // Header
+  const treeHeader = doc.createElement("div");
+  treeHeader.style.cssText =
+    "display:flex;align-items:center;justify-content:space-between;gap:6px;" +
+    "padding:8px 10px;border-bottom:1px solid #334155;background:#0f172a;flex-shrink:0;";
+
+  const treeTitleWrap = doc.createElement("div");
+  treeTitleWrap.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;";
+  const treeTitle = doc.createElement("strong");
+  treeTitle.textContent = "🌳 Selection Tree";
+  treeTitle.style.cssText = "font-size:12px;color:#f8fafc;white-space:nowrap;";
+  const treeCountBadge = doc.createElement("span");
+  treeCountBadge.style.cssText =
+    "font-size:10px;padding:1px 6px;border-radius:10px;background:#1e293b;color:#38bdf8;" +
+    "border:1px solid #334155;font-family:monospace;white-space:nowrap;";
+  appendAll(treeTitleWrap, treeTitle, treeCountBadge);
+
+  const treeControlsWrap = doc.createElement("div");
+  treeControlsWrap.style.cssText = "display:flex;align-items:center;gap:4px;";
+
+  const modeSelect = doc.createElement("select");
+  modeSelect.id = "nw-tree-mode-select";
+  modeSelect.title = "Navisworks Selection Tree Mode";
+  modeSelect.style.cssText =
+    "background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;" +
+    "padding:2px 6px;font-size:11px;font-weight:600;cursor:pointer;";
+  for (const [val, label] of [
+    ["standard", "Standard"],
+    ["compact", "Compact"],
+    ["properties", "Properties"],
+    ["sets", "Sets"],
+  ]) {
+    const opt = doc.createElement("option");
+    opt.value = val;
+    opt.textContent = label;
+    modeSelect.appendChild(opt);
+  }
+
+  const btnPinDock = doc.createElement("button");
+  btnPinDock.type = "button";
+  btnPinDock.textContent = "📌";
+  btnPinDock.title = "Toggle Right-Docked vs Floating Window";
+  btnPinDock.style.cssText =
+    "background:transparent;color:#94a3b8;border:1px solid #334155;border-radius:4px;" +
+    "font-size:11px;cursor:pointer;padding:2px 5px;";
+
+  const btnTreeClose = doc.createElement("button");
+  btnTreeClose.type = "button";
+  btnTreeClose.textContent = "✕";
+  btnTreeClose.title = "Close Selection Tree";
+  btnTreeClose.style.cssText =
+    "background:transparent;color:#94a3b8;border:none;font-size:13px;cursor:pointer;padding:2px 5px;";
+
+  appendAll(treeControlsWrap, modeSelect, btnPinDock, btnTreeClose);
+  appendAll(treeHeader, treeTitleWrap, treeControlsWrap);
+
+  // Quick Filter & Tree Toolbar
+  const treeFilterRow = doc.createElement("div");
+  treeFilterRow.style.cssText =
+    "display:flex;align-items:center;gap:4px;padding:6px 10px;border-bottom:1px solid #1e293b;flex-shrink:0;";
+  const treeFilterInput = doc.createElement("input");
+  treeFilterInput.type = "text";
+  treeFilterInput.placeholder = "Quick filter family, 200 mm, storey...";
+  treeFilterInput.style.cssText =
+    "flex:1;min-width:0;background:#1e293b;color:#f8fafc;border:1px solid #475569;" +
+    "border-radius:4px;padding:4px 7px;font-size:11px;outline:none;";
+
+  const mkSmallToolBtn = (label, title) => {
+    const b = doc.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.title = title;
+    b.style.cssText =
+      "background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:4px;" +
+      "padding:3px 6px;font-size:10px;font-weight:600;cursor:pointer;white-space:nowrap;";
+    return b;
+  };
+  const btnExpandTop = mkSmallToolBtn("▾", "Expand top levels");
+  const btnCollapseAll = mkSmallToolBtn("▸", "Collapse all");
+  const btnSaveSelSet = mkSmallToolBtn("+ Set", "Save current 3D selection as Selection Set");
+  btnSaveSelSet.style.display = "none";
+  appendAll(treeFilterRow, treeFilterInput, btnExpandTop, btnCollapseAll, btnSaveSelSet);
+
+  // Tree Scroll Body
+  const treeBody = doc.createElement("div");
+  treeBody.id = "nw-selection-tree-body";
+  treeBody.style.cssText = "flex:1;overflow:auto;padding:6px 8px;display:flex;flex-direction:column;gap:1px;";
+
+  // Footer
+  const treeFooter = doc.createElement("div");
+  treeFooter.style.cssText =
+    "display:flex;align-items:center;justify-content:space-between;gap:4px;" +
+    "padding:7px 10px;border-top:1px solid #334155;background:#0f172a;flex-shrink:0;flex-wrap:wrap;";
+  const treeSelSummary = doc.createElement("span");
+  treeSelSummary.style.cssText = "font-size:11px;color:#94a3b8;font-family:monospace;";
+  treeSelSummary.textContent = "0 selected";
+
+  const treeActionWrap = doc.createElement("div");
+  treeActionWrap.style.cssText = "display:flex;align-items:center;gap:4px;";
+  const btnTreeFind = mkSmallToolBtn("🔍 Find", "Open Find Items");
+  const btnTreeGhost = mkSmallToolBtn("Ghost", "Ghost Isolate selected elements");
+  const btnTreeIsolate = mkSmallToolBtn("Isolate", "Hard Isolate selected elements");
+  const btnTreeHide = mkSmallToolBtn("Hide", "Hide selected elements");
+  const btnTreeFocus = mkSmallToolBtn("Zoom", "Focus camera on selected elements");
+  appendAll(treeActionWrap, btnTreeFind, btnTreeGhost, btnTreeIsolate, btnTreeHide, btnTreeFocus);
+  appendAll(treeFooter, treeSelSummary, treeActionWrap);
+
+  appendAll(treePanel, treeHeader, treeFilterRow, treeBody, treeFooter);
+  mountRoot.appendChild(treePanel);
+
+  // ─────────────────────────────────────────────────────────────
+  // 2. FLOATING NODE CONTEXT MENU & SELECT SAME POPOVER
+  // ─────────────────────────────────────────────────────────────
+  const popupMenu = doc.createElement("div");
+  popupMenu.id = "nw-popup-menu";
+  popupMenu.style.cssText =
+    "position:fixed;z-index:140;display:none;flex-direction:column;min-width:230px;max-width:340px;" +
+    "background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:4px;" +
+    "box-shadow:0 12px 32px rgba(0,0,0,0.65);font:12px/1.35 system-ui,-apple-system,sans-serif;";
+  stopOverlayEvents(popupMenu);
+  mountRoot.appendChild(popupMenu);
+
+  function closePopupMenu() {
+    popupMenu.style.display = "none";
+    popupMenu.innerHTML = "";
+  }
+
+  function showPopupMenuAt(x, y, items = []) {
+    popupMenu.innerHTML = "";
+    for (const item of items) {
+      if (item.divider) {
+        const hr = doc.createElement("div");
+        hr.style.cssText = "height:1px;background:#334155;margin:4px 2px;";
+        popupMenu.appendChild(hr);
+        continue;
+      }
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.disabled = Boolean(item.disabled);
+      btn.style.cssText =
+        "display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;" +
+        "text-align:left;background:transparent;border:none;border-radius:4px;padding:6px 8px;" +
+        `color:${item.disabled ? "#64748b" : item.danger ? "#f87171" : "#e2e8f0"};` +
+        `cursor:${item.disabled ? "default" : "pointer"};font-size:11.5px;`;
+      const left = doc.createElement("span");
+      left.textContent = item.label;
+      left.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      btn.appendChild(left);
+
+      if (item.badge !== undefined && item.badge !== null) {
+        const badge = doc.createElement("span");
+        badge.textContent = String(item.badge);
+        badge.style.cssText =
+          "font-size:10px;padding:1px 6px;border-radius:8px;background:#1e293b;color:#38bdf8;" +
+          "border:1px solid #334155;font-family:monospace;flex-shrink:0;";
+        btn.appendChild(badge);
+      }
+
+      if (!item.disabled && typeof item.onClick === "function") {
+        btn.addEventListener("mouseenter", () => {
+          btn.style.background = "#1e293b";
+        });
+        btn.addEventListener("mouseleave", () => {
+          btn.style.background = "transparent";
+        });
+        btn.addEventListener("click", () => {
+          closePopupMenu();
+          item.onClick();
+        });
+      }
+      popupMenu.appendChild(btn);
+    }
+
+    popupMenu.style.display = "flex";
+    const vw = doc.defaultView?.innerWidth || 1280;
+    const vh = doc.defaultView?.innerHeight || 800;
+    const rect = popupMenu.getBoundingClientRect?.() || { width: 260, height: 220 };
+    popupMenu.style.left = `${Math.max(8, Math.min(x, vw - (rect.width || 260) - 8))}px`;
+    popupMenu.style.top = `${Math.max(8, Math.min(y, vh - (rect.height || 220) - 8))}px`;
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // 3. NAVISWORKS 2-PANE `FIND ITEMS` DIALOG
+  // ─────────────────────────────────────────────────────────────
+  const findDialog = doc.createElement("section");
+  findDialog.id = "nw-find-items-dialog";
+  findDialog.setAttribute("aria-label", "Navisworks Find Items");
+  findDialog.style.cssText =
+    "position:fixed;top:172px;left:max(336px, calc(50vw - 345px));width:min(690px, calc(100vw - 28px));" +
+    "height:min(450px, calc(100vh - 196px));z-index:125;display:none;flex-direction:column;" +
+    "background:rgba(15,23,42,0.98);color:#e2e8f0;border:1px solid #475569;border-radius:8px;" +
+    "font:12px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 20px 50px rgba(0,0,0,0.68);";
+  stopOverlayEvents(findDialog);
+
+  // Draggable Find Header
+  const findHeader = doc.createElement("div");
+  findHeader.style.cssText =
+    "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;" +
+    "background:#0f172a;border-bottom:1px solid #334155;border-radius:8px 8px 0 0;cursor:move;flex-shrink:0;";
+  const findTitle = doc.createElement("strong");
+  findTitle.textContent = "🔍 Find Items (Navisworks Search)";
+  findTitle.style.cssText = "font-size:12.5px;color:#f8fafc;";
+
+  const findHeaderActions = doc.createElement("div");
+  findHeaderActions.style.cssText = "display:flex;align-items:center;gap:6px;";
+  const btnFillFromSelection = doc.createElement("button");
+  btnFillFromSelection.type = "button";
+  btnFillFromSelection.id = "nw-find-fill-from-selection";
+  btnFillFromSelection.textContent = "⚡ Fill from 3D Selection";
+  btnFillFromSelection.title = "Auto-fill Family and Width/Dimensions from currently selected 3D element";
+  btnFillFromSelection.style.cssText =
+    "background:#1e293b;color:#38bdf8;border:1px solid #0284c7;border-radius:4px;" +
+    "padding:3px 8px;font-size:11px;font-weight:600;cursor:pointer;";
+
+  const btnFindClose = doc.createElement("button");
+  btnFindClose.type = "button";
+  btnFindClose.textContent = "✕";
+  btnFindClose.title = "Close Find Items";
+  btnFindClose.style.cssText =
+    "background:transparent;color:#94a3b8;border:none;font-size:13px;cursor:pointer;padding:2px 5px;";
+  appendAll(findHeaderActions, btnFillFromSelection, btnFindClose);
+  appendAll(findHeader, findTitle, findHeaderActions);
+
+  let draggingFind = false;
+  let dragOffsetX = 0;
+  let dragOffsetY = 0;
+  findHeader.addEventListener("pointerdown", (e) => {
+    if (e.target.closest?.("button,select,input")) return;
+    const rect = findDialog.getBoundingClientRect();
+    draggingFind = true;
+    dragOffsetX = e.clientX - rect.left;
+    dragOffsetY = e.clientY - rect.top;
+    e.preventDefault();
+  });
+
+  // 2-Pane Split Body
+  const findSplit = doc.createElement("div");
+  findSplit.style.cssText = "flex:1;display:flex;min-height:0;overflow:hidden;";
+
+  // Left Pane: Scope Tree ("Search in:")
+  const scopePane = doc.createElement("div");
+  scopePane.style.cssText =
+    "width:235px;flex-shrink:0;border-right:1px solid #334155;display:flex;flex-direction:column;min-height:0;";
+  const scopeHeader = doc.createElement("div");
+  scopeHeader.style.cssText =
+    "display:flex;align-items:center;justify-content:space-between;gap:4px;padding:6px 8px;" +
+    "border-bottom:1px solid #1e293b;background:#0b1120;";
+  const scopeLabel = doc.createElement("span");
+  scopeLabel.textContent = "Search in:";
+  scopeLabel.style.cssText = "font-size:11px;color:#94a3b8;font-weight:600;";
+
+  const scopeModeSelect = doc.createElement("select");
+  scopeModeSelect.style.cssText =
+    "background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:2px 5px;font-size:10.5px;";
+  for (const [val, label] of [
+    ["standard", "Standard"],
+    ["compact", "Compact"],
+    ["properties", "Properties"],
+  ]) {
+    const opt = doc.createElement("option");
+    opt.value = val;
+    opt.textContent = label;
+    scopeModeSelect.appendChild(opt);
+  }
+  const btnClearScope = mkSmallToolBtn("All", "Clear scope restriction (search all visible models)");
+  appendAll(scopeHeader, scopeLabel, scopeModeSelect, btnClearScope);
+
+  const scopeHint = doc.createElement("div");
+  scopeHint.style.cssText = "padding:4px 8px;font-size:10px;color:#38bdf8;background:#0f172a;border-bottom:1px solid #1e293b;";
+  const scopeTreeBody = doc.createElement("div");
+  scopeTreeBody.style.cssText = "flex:1;overflow:auto;padding:5px 6px;display:flex;flex-direction:column;gap:1px;";
+  appendAll(scopePane, scopeHeader, scopeHint, scopeTreeBody);
+
+  // Right Pane: Condition Table + Options
+  const rulesPane = doc.createElement("div");
+  rulesPane.style.cssText = "flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;";
+
+  const rulesHeaderStrip = doc.createElement("div");
+  rulesHeaderStrip.style.cssText =
+    "display:grid;grid-template-columns:52px 1.1fr 1.1fr 78px 1.25fr 24px;gap:5px;" +
+    "padding:6px 10px;background:#0b1120;border-bottom:1px solid #1e293b;" +
+    "font-size:10px;font-weight:700;color:#94a3b8;text-transform:uppercase;";
+  for (const col of ["Op", "Category", "Property", "Cond", "Value", ""]) {
+    const sp = doc.createElement("span");
+    sp.textContent = col;
+    rulesHeaderStrip.appendChild(sp);
+  }
+
+  const rulesListWrap = doc.createElement("div");
+  rulesListWrap.id = "nw-find-rules-list";
+  rulesListWrap.style.cssText = "flex:1;overflow:auto;padding:8px 10px;display:flex;flex-direction:column;gap:6px;";
+
+  const datalistContainer = doc.createElement("div");
+  datalistContainer.style.display = "none";
+
+  // Rule Toolbar + Options Strip
+  const rulesOptionsBar = doc.createElement("div");
+  rulesOptionsBar.style.cssText =
+    "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;" +
+    "padding:6px 10px;border-top:1px solid #1e293b;background:#0b1120;";
+
+  const ruleAddBtns = doc.createElement("div");
+  ruleAddBtns.style.cssText = "display:flex;align-items:center;gap:5px;";
+  const btnAddRule = mkSmallToolBtn("+ Add Condition", "Append another property/dimension rule");
+  const btnPresetFamWidth = mkSmallToolBtn("Preset: Family + Width", "Reset rules to Family = ... AND Width = ...");
+  const btnClearRules = mkSmallToolBtn("Reset", "Clear all rules");
+  appendAll(ruleAddBtns, btnAddRule, btnPresetFamWidth, btnClearRules);
+
+  const tolWrap = doc.createElement("div");
+  tolWrap.style.cssText = "display:flex;align-items:center;gap:8px;font-size:11px;color:#cbd5e1;";
+
+  const matchCaseLabel = doc.createElement("label");
+  matchCaseLabel.style.cssText = "display:inline-flex;align-items:center;gap:4px;cursor:pointer;";
+  const chkMatchCase = doc.createElement("input");
+  chkMatchCase.type = "checkbox";
+  const matchCaseTxt = doc.createElement("span");
+  matchCaseTxt.textContent = "Match case";
+  appendAll(matchCaseLabel, chkMatchCase, matchCaseTxt);
+
+  const tolLabel = doc.createElement("label");
+  tolLabel.style.cssText = "display:inline-flex;align-items:center;gap:4px;";
+  const tolTxt = doc.createElement("span");
+  tolTxt.textContent = "± mm:";
+  tolLabel.appendChild(tolTxt);
+  const tolInput = doc.createElement("input");
+  tolInput.type = "number";
+  tolInput.min = "0";
+  tolInput.step = "0.5";
+  tolInput.value = "1.0";
+  tolInput.style.cssText =
+    "width:52px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:2px 5px;font-size:11px;";
+  tolLabel.appendChild(tolInput);
+
+  appendAll(tolWrap, matchCaseLabel, tolLabel);
+  appendAll(rulesOptionsBar, ruleAddBtns, tolWrap);
+  appendAll(rulesPane, rulesHeaderStrip, rulesListWrap, datalistContainer, rulesOptionsBar);
+  appendAll(findSplit, scopePane, rulesPane);
+
+  // Find Footer
+  const findFooter = doc.createElement("div");
+  findFooter.style.cssText =
+    "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;" +
+    "border-top:1px solid #334155;background:#0f172a;border-radius:0 0 8px 8px;flex-shrink:0;flex-wrap:wrap;";
+  const findStatusText = doc.createElement("span");
+  findStatusText.id = "nw-find-status";
+  findStatusText.style.cssText = "font-size:11px;color:#38bdf8;font-family:monospace;";
+  findStatusText.textContent = "Set Family / Dimension conditions and click Find All";
+
+  const findBtnsWrap = doc.createElement("div");
+  findBtnsWrap.style.cssText = "display:flex;align-items:center;gap:6px;";
+  const mkFindBtn = (id, label, primary = false) => {
+    const b = doc.createElement("button");
+    b.type = "button";
+    b.id = id;
+    b.textContent = label;
+    b.style.cssText = primary
+      ? "background:#0284c7;color:#f8fafc;border:none;border-radius:5px;padding:5px 12px;font-size:11.5px;font-weight:700;cursor:pointer;"
+      : "background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:5px 9px;font-size:11px;font-weight:600;cursor:pointer;";
+    return b;
+  };
+  const btnFindFirst = mkFindBtn("nw-btn-find-first", "Find First");
+  const btnFindNext = mkFindBtn("nw-btn-find-next", "Find Next");
+  const btnFindAll = mkFindBtn("nw-btn-find-all", "Find All", true);
+  const btnSaveSearchSet = mkFindBtn("nw-btn-save-search-set", "💾 Save Search Set");
+  appendAll(findBtnsWrap, btnFindFirst, btnFindNext, btnFindAll, btnSaveSearchSet);
+  appendAll(findFooter, findStatusText, findBtnsWrap);
+
+  appendAll(findDialog, findHeader, findSplit, findFooter);
+  mountRoot.appendChild(findDialog);
+
+  // Global drag / outside-click handlers
+  const onDocPointerMove = (e) => {
+    if (resizingTree) {
+      const vw = doc.defaultView?.innerWidth || 1280;
+      const rightEdge = treeDockedRight ? vw : vw - 14;
+      treeWidthPx = Math.max(260, Math.min(560, rightEdge - e.clientX));
+      applyTreePanelGeometry();
+    } else if (draggingFind) {
+      const vw = doc.defaultView?.innerWidth || 1280;
+      const vh = doc.defaultView?.innerHeight || 800;
+      const left = Math.max(8, Math.min(vw - 220, e.clientX - dragOffsetX));
+      const top = Math.max(8, Math.min(vh - 100, e.clientY - dragOffsetY));
+      findDialog.style.left = `${left}px`;
+      findDialog.style.top = `${top}px`;
+    }
+  };
+  const onDocPointerUp = () => {
+    resizingTree = false;
+    draggingFind = false;
+  };
+  const onDocPointerDownCapture = (e) => {
+    if (popupMenu.style.display !== "none" && !popupMenu.contains(e.target)) {
+      closePopupMenu();
+    }
+  };
+
+  const eventRoot = typeof doc.addEventListener === "function" ? doc : doc.body;
+  eventRoot?.addEventListener?.("pointermove", onDocPointerMove);
+  eventRoot?.addEventListener?.("pointerup", onDocPointerUp);
+  eventRoot?.addEventListener?.("pointerdown", onDocPointerDownCapture, true);
+
+  // ─────────────────────────────────────────────────────────────
+  // RENDERING & INTERACTION LOGIC
+  // ─────────────────────────────────────────────────────────────
+  function computeNodeSelectionState(elementKeys = []) {
+    if (!elementKeys.length || selectedKeySet.size === 0) return "none";
+    let hit = 0;
+    for (const k of elementKeys) {
+      if (selectedKeySet.has(k)) hit++;
+    }
+    if (hit === 0) return "none";
+    if (hit === elementKeys.length) return "all";
+    return "partial";
+  }
+
+  function autoSeedInitialExpansion(nodes) {
+    if (expandedTreeIds.size > 0) return;
+    for (const n of nodes) {
+      expandedTreeIds.add(n.id);
+      if (treeMode === "properties" && n.label === "Dimensions") {
+        for (const child of n.children || []) expandedTreeIds.add(child.id);
+      } else if ((n.children || []).length <= 4) {
+        for (const child of n.children || []) expandedTreeIds.add(child.id);
+      }
+    }
+  }
+
+  function renderSelectionTree() {
+    if (!treeOpen) return;
+    applyTreePanelGeometry();
+
+    const status = inspector.getStatus?.() || { indexing: false, indexedCount: 0 };
+    treeCountBadge.textContent = status.indexing
+      ? `Indexing ${status.indexedCount}…`
+      : `${status.indexedCount} items`;
+    btnSaveSelSet.style.display = treeMode === "sets" ? "inline-block" : "none";
+    treeSelSummary.textContent = `${selectedKeySet.size} selected`;
+
+    const nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+    autoSeedInitialExpansion(nodes);
+
+    treeBody.innerHTML = "";
+    if (nodes.length === 0) {
+      const empty = doc.createElement("div");
+      empty.style.cssText = "padding:18px 10px;text-align:center;color:#64748b;font-size:11.5px;";
+      empty.textContent =
+        treeMode === "sets"
+          ? "No saved Search Sets or Selection Sets yet. Save one from Find Items or '+ Set'."
+          : status.indexedCount === 0
+            ? "Load an IFC or .frag model to browse its Selection Tree."
+            : "No elements match the quick filter.";
+      treeBody.appendChild(empty);
+      return;
+    }
+
+    const forceExpand = treeFilter.trim().length > 0;
+    const renderNodes = (list, depth) => {
+      const cap =
+        depth >= 4 && !showAllLeavesForNode.has(list[0]?.id?.split("/").slice(0, -1).join("/"))
+          ? MAX_VISIBLE_LEAVES_DEFAULT
+          : list.length;
+      const slice = list.slice(0, cap);
+
+      for (const node of slice) {
+        const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+        const expanded = forceExpand || expandedTreeIds.has(node.id);
+        const selState = computeNodeSelectionState(node.elementKeys);
+
+        const row = doc.createElement("div");
+        row.setAttribute("data-tree-node-id", node.id);
+        row.style.cssText =
+          `display:flex;align-items:center;gap:5px;padding:3px 6px 3px ${6 + depth * 13}px;` +
+          "border-radius:4px;cursor:pointer;user-select:none;" +
+          (selState === "all"
+            ? "background:#0369a1;color:#f8fafc;"
+            : selState === "partial"
+              ? "background:rgba(2,132,199,0.22);border-left:2px solid #38bdf8;"
+              : "background:transparent;");
+
+        const caret = doc.createElement("span");
+        caret.textContent = hasChildren ? (expanded ? "▾" : "▸") : " ";
+        caret.style.cssText = "width:12px;text-align:center;color:#94a3b8;font-size:10px;flex-shrink:0;";
+        if (hasChildren) {
+          caret.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (expandedTreeIds.has(node.id)) expandedTreeIds.delete(node.id);
+            else expandedTreeIds.add(node.id);
+            renderSelectionTree();
+          });
+        }
+
+        const icon = doc.createElement("span");
+        icon.textContent = NODE_ICONS[node.kind] || "•";
+        icon.style.cssText = "font-size:11px;flex-shrink:0;";
+
+        const lbl = doc.createElement("span");
+        lbl.textContent = node.label;
+        lbl.title = `${node.label} (${node.count} elements)`;
+        lbl.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;";
+
+        appendAll(row, caret, icon, lbl);
+
+        if (node.kind !== "instance") {
+          const pill = doc.createElement("span");
+          pill.textContent = String(node.count);
+          pill.style.cssText =
+            "font-size:10px;padding:0 5px;border-radius:8px;font-family:monospace;flex-shrink:0;" +
+            (selState === "all" ? "background:rgba(15,23,42,0.5);color:#e0f2fe;" : "background:#1e293b;color:#94a3b8;");
+          row.appendChild(pill);
+        }
+
+        row.addEventListener("click", (e) => {
+          const toggle = e.ctrlKey || e.metaKey;
+          const additive = e.shiftKey;
+          void emitSelectionFromKeys(node.elementKeys, { toggle, additive });
+        });
+
+        row.addEventListener("dblclick", () => {
+          void emitSelectionFromKeys(node.elementKeys, { focus: true });
+        });
+
+        row.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          openTreeNodeContextMenu(e.clientX, e.clientY, node);
+        });
+
+        treeBody.appendChild(row);
+
+        if (hasChildren && expanded) {
+          renderNodes(node.children, depth + 1);
+        }
+      }
+
+      if (list.length > cap) {
+        const parentPrefix = list[0]?.id?.split("/").slice(0, -1).join("/") || "root";
+        const moreBtn = doc.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.textContent = `Show all ${list.length} items…`;
+        moreBtn.style.cssText =
+          `margin:2px 6px 4px ${18 + depth * 13}px;background:#1e293b;color:#38bdf8;` +
+          "border:1px solid #334155;border-radius:4px;padding:2px 8px;font-size:10.5px;cursor:pointer;align-self:flex-start;";
+        moreBtn.addEventListener("click", () => {
+          showAllLeavesForNode.add(parentPrefix);
+          renderSelectionTree();
+        });
+        treeBody.appendChild(moreBtn);
+      }
+    };
+
+    renderNodes(nodes, 0);
+  }
+
+  function openTreeNodeContextMenu(x, y, node) {
+    const items = [
+      {
+        label: `Select in 3D (${node.count})`,
+        onClick: () => void emitSelectionFromKeys(node.elementKeys),
+      },
+      {
+        label: "🔍 Find Items in This Scope…",
+        onClick: () => {
+          checkedScopeNodeIds.clear();
+          scopeNodeKeysLookup.set(node.id, node.elementKeys);
+          checkedScopeNodeIds.add(node.id);
+          if (node.kind === "family") {
+            findRules = [
+              { op: "AND", category: "Identity", property: "Family", condition: "=", value: node.label },
+              { op: "AND", category: "Dimensions", property: "Width", condition: "=", value: "" },
+            ];
+          }
+          openFind();
+        },
+      },
+      { divider: true },
+      {
+        label: "◈ Ghost Isolate",
+        onClick: async () => {
+          await emitSelectionFromKeys(node.elementKeys);
+          await onViewportAction?.(node.elementKeys, "ghost");
+        },
+      },
+      {
+        label: "◌ Hard Isolate",
+        onClick: async () => {
+          await emitSelectionFromKeys(node.elementKeys);
+          await onViewportAction?.(node.elementKeys, "isolate");
+        },
+      },
+      {
+        label: "🙈 Hide",
+        onClick: async () => {
+          await onViewportAction?.(node.elementKeys, "hide");
+        },
+      },
+      {
+        label: "◎ Focus Camera",
+        onClick: async () => {
+          await emitSelectionFromKeys(node.elementKeys, { focus: true });
+        },
+      },
+    ];
+
+    if (node.setId) {
+      items.push(
+        { divider: true },
+        {
+          label: `🗑 Delete Set "${node.label}"`,
+          danger: true,
+          onClick: () => {
+            inspector.deleteSavedSet?.(node.setId);
+            renderSelectionTree();
+          },
+        },
+      );
+    }
+
+    showPopupMenuAt(x, y, items);
+  }
+
+  async function emitSelectionFromKeys(keys = [], { toggle = false, additive = false, focus = false } = {}) {
+    let nextSet;
+    if (toggle) {
+      nextSet = new Set(selectedKeySet);
+      const allPresent = keys.every((k) => nextSet.has(k));
+      if (allPresent) keys.forEach((k) => nextSet.delete(k));
+      else keys.forEach((k) => nextSet.add(k));
+    } else if (additive) {
+      nextSet = new Set([...selectedKeySet, ...keys]);
+    } else {
+      nextSet = new Set(keys);
+    }
+
+    selectedKeySet = nextSet;
+    const arr = Array.from(nextSet);
+    renderSelectionTree();
+    await onSelectKeys?.(arr, { toggle, additive, focus });
+    if (focus) {
+      await onViewportAction?.(arr, "focus");
+    }
+  }
+
+  // ── FIND ITEMS RENDERING & EXECUTION ──
+  function computeActiveScopeKeys() {
+    if (checkedScopeNodeIds.size === 0) return null;
+    const union = new Set();
+    for (const nodeId of checkedScopeNodeIds) {
+      const keys = scopeNodeKeysLookup.get(nodeId) || [];
+      for (const k of keys) union.add(k);
+    }
+    return union;
+  }
+
+  function renderFindScopeTree() {
+    if (!findOpen) return;
+    const nodes = inspector.getTree?.(findScopeMode) || [];
+    if (expandedScopeIds.size === 0) {
+      for (const n of nodes) expandedScopeIds.add(n.id);
+    }
+
+    scopeTreeBody.innerHTML = "";
+    const registerLookup = (list) => {
+      for (const n of list) {
+        scopeNodeKeysLookup.set(n.id, n.elementKeys);
+        if (n.children?.length) registerLookup(n.children);
+      }
+    };
+    registerLookup(nodes);
+
+    if (checkedScopeNodeIds.size === 0) {
+      scopeHint.textContent = "Scope: All visible models";
+    } else {
+      const scopedCount = computeActiveScopeKeys()?.size || 0;
+      scopeHint.textContent = `Scope: ${checkedScopeNodeIds.size} branch(es) (${scopedCount} items)`;
+    }
+
+    const renderScopeNodes = (list, depth) => {
+      for (const node of list) {
+        if (node.kind === "instance") continue; // Scope tree stops at Type/Value level
+        const nonLeafChildren = (node.children || []).filter((c) => c.kind !== "instance");
+        const hasChildren = nonLeafChildren.length > 0;
+        const expanded = expandedScopeIds.has(node.id);
+
+        const row = doc.createElement("div");
+        row.style.cssText =
+          `display:flex;align-items:center;gap:4px;padding:2px 4px 2px ${4 + depth * 11}px;` +
+          "border-radius:3px;font-size:11px;user-select:none;";
+
+        const caret = doc.createElement("span");
+        caret.textContent = hasChildren ? (expanded ? "▾" : "▸") : " ";
+        caret.style.cssText = "width:11px;text-align:center;color:#94a3b8;cursor:pointer;font-size:10px;";
+        if (hasChildren) {
+          caret.addEventListener("click", () => {
+            if (expandedScopeIds.has(node.id)) expandedScopeIds.delete(node.id);
+            else expandedScopeIds.add(node.id);
+            renderFindScopeTree();
+          });
+        }
+
+        const chk = doc.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = checkedScopeNodeIds.has(node.id);
+        chk.addEventListener("change", () => {
+          if (chk.checked) checkedScopeNodeIds.add(node.id);
+          else checkedScopeNodeIds.delete(node.id);
+          renderFindScopeTree();
+        });
+
+        const lbl = doc.createElement("span");
+        lbl.textContent = `${node.label} (${node.count})`;
+        lbl.title = node.label;
+        lbl.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;";
+        lbl.addEventListener("click", () => {
+          chk.checked = !chk.checked;
+          if (chk.checked) checkedScopeNodeIds.add(node.id);
+          else checkedScopeNodeIds.delete(node.id);
+          renderFindScopeTree();
+        });
+
+        appendAll(row, caret, chk, lbl);
+        scopeTreeBody.appendChild(row);
+        if (hasChildren && expanded) renderScopeNodes(nonLeafChildren, depth + 1);
+      }
+    };
+    renderScopeNodes(nodes, 0);
+  }
+
+  function renderFindRulesTable() {
+    if (!findOpen) return;
+    const catalog = inspector.getPropertyCatalog?.() || {};
+    const catNames = Object.keys(catalog);
+    if (!catNames.includes("Identity")) catNames.unshift("Identity");
+    if (!catNames.includes("Dimensions")) catNames.splice(1, 0, "Dimensions");
+
+    rulesListWrap.innerHTML = "";
+    datalistContainer.innerHTML = "";
+
+    findRules.forEach((rule, idx) => {
+      const row = doc.createElement("div");
+      row.setAttribute("data-rule-index", String(idx));
+      row.style.cssText =
+        "display:grid;grid-template-columns:52px 1.1fr 1.1fr 78px 1.25fr 24px;gap:5px;align-items:center;";
+
+      const inputStyle =
+        "width:100%;min-width:0;background:#1e293b;color:#f8fafc;border:1px solid #475569;" +
+        "border-radius:4px;padding:4px 5px;font-size:11px;";
+
+      // 1. Operator (blank on first row, AND / OR on subsequent rows)
+      let opEl;
+      if (idx === 0) {
+        opEl = doc.createElement("span");
+        opEl.textContent = "WHERE";
+        opEl.style.cssText = "font-size:10px;color:#64748b;font-weight:700;text-align:center;";
+      } else {
+        opEl = doc.createElement("select");
+        opEl.style.cssText = inputStyle;
+        for (const op of ["AND", "OR"]) {
+          const o = doc.createElement("option");
+          o.value = op;
+          o.textContent = op;
+          if ((rule.op || "AND") === op) o.selected = true;
+          opEl.appendChild(o);
+        }
+        opEl.addEventListener("change", () => {
+          rule.op = opEl.value;
+        });
+      }
+
+      // 2. Category select
+      const catSel = doc.createElement("select");
+      catSel.style.cssText = inputStyle;
+      const effectiveCats = Array.from(new Set([...catNames, rule.category].filter(Boolean)));
+      for (const c of effectiveCats) {
+        const o = doc.createElement("option");
+        o.value = c;
+        o.textContent = c;
+        if (c === rule.category) o.selected = true;
+        catSel.appendChild(o);
+      }
+
+      // 3. Property select
+      const propSel = doc.createElement("select");
+      propSel.style.cssText = inputStyle;
+      const defaultPropsForCat =
+        rule.category === "Dimensions"
+          ? ["Width", "Height", "Length", "Diameter"]
+          : rule.category === "Identity"
+            ? ["Family", "Type", "IFC Class", "Storey", "Name", "Model"]
+            : [];
+      const catProps = Object.keys(catalog[rule.category] || {});
+      const effectiveProps = Array.from(
+        new Set([...defaultPropsForCat, ...catProps, rule.property].filter(Boolean)),
+      );
+      for (const p of effectiveProps) {
+        const o = doc.createElement("option");
+        o.value = p;
+        o.textContent = p;
+        if (p === rule.property) o.selected = true;
+        propSel.appendChild(o);
+      }
+
+      // 4. Condition select
+      const condSel = doc.createElement("select");
+      condSel.style.cssText = inputStyle;
+      for (const c of CONDITIONS) {
+        const o = doc.createElement("option");
+        o.value = c.value;
+        o.textContent = c.label;
+        if (c.value === (rule.condition || "=")) o.selected = true;
+        condSel.appendChild(o);
+      }
+
+      // 5. Value input with distinct-values autocomplete datalist
+      const listId = `nw-val-list-${idx}`;
+      const dList = doc.createElement("datalist");
+      dList.id = listId;
+      const distinctVals = catalog[rule.category]?.[rule.property] || [];
+      for (const v of distinctVals) {
+        const o = doc.createElement("option");
+        o.value = v;
+        dList.appendChild(o);
+      }
+      datalistContainer.appendChild(dList);
+
+      const valInput = doc.createElement("input");
+      valInput.type = "text";
+      valInput.setAttribute("list", listId);
+      valInput.value = rule.value ?? "";
+      valInput.disabled = rule.condition === "defined" || rule.condition === "undefined";
+      valInput.placeholder =
+        rule.category === "Dimensions" ? "e.g. 200 mm or 200" : "Select or type value…";
+      valInput.style.cssText = inputStyle;
+
+      // 6. Delete row button
+      const btnDel = doc.createElement("button");
+      btnDel.type = "button";
+      btnDel.textContent = "✕";
+      btnDel.title = "Remove condition";
+      btnDel.disabled = findRules.length <= 1;
+      btnDel.style.cssText =
+        "background:transparent;color:#94a3b8;border:none;cursor:pointer;font-size:12px;padding:2px;";
+
+      catSel.addEventListener("change", () => {
+        rule.category = catSel.value;
+        const nextProps = Object.keys(catalog[rule.category] || {});
+        rule.property =
+          nextProps[0] || (rule.category === "Dimensions" ? "Width" : "Family");
+        rule.value = "";
+        renderFindRulesTable();
+      });
+
+      propSel.addEventListener("change", () => {
+        rule.property = propSel.value;
+        renderFindRulesTable();
+      });
+
+      condSel.addEventListener("change", () => {
+        rule.condition = condSel.value;
+        valInput.disabled = rule.condition === "defined" || rule.condition === "undefined";
+      });
+
+      valInput.addEventListener("input", () => {
+        rule.value = valInput.value;
+      });
+      valInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          void runFindAll();
+        }
+      });
+
+      btnDel.addEventListener("click", () => {
+        if (findRules.length <= 1) return;
+        findRules.splice(idx, 1);
+        renderFindRulesTable();
+      });
+
+      appendAll(row, opEl, catSel, propSel, condSel, valInput, btnDel);
+      rulesListWrap.appendChild(row);
+    });
+  }
+
+  function executeFindQuery() {
+    const scopeKeys = computeActiveScopeKeys();
+    const tol = Math.max(0, Number(tolInput.value) || 0);
+    findToleranceMm = tol;
+    findMatchCase = Boolean(chkMatchCase.checked);
+
+    const matches =
+      inspector.findItems?.({
+        scopeKeys,
+        rules: findRules,
+        toleranceMm: findToleranceMm,
+        matchCase: findMatchCase,
+      }) || [];
+    lastFindMatches = matches;
+    return matches;
+  }
+
+  async function runFindAll() {
+    const matches = executeFindQuery();
+    findCycleIndex = matches.length > 0 ? 0 : -1;
+    findStatusText.textContent =
+      matches.length > 0
+        ? `Selected ${matches.length} matching element${matches.length === 1 ? "" : "s"} in 3D`
+        : "0 elements matched current conditions";
+    await emitSelectionFromKeys(matches.map((m) => m.key));
+    return matches;
+  }
+
+  async function runFindStep(resetFirst = false) {
+    const matches = executeFindQuery();
+    if (matches.length === 0) {
+      findCycleIndex = -1;
+      findStatusText.textContent = "0 elements matched current conditions";
+      await emitSelectionFromKeys([]);
+      return null;
+    }
+    if (resetFirst || findCycleIndex < 0 || findCycleIndex >= matches.length) {
+      findCycleIndex = 0;
+    } else {
+      findCycleIndex = (findCycleIndex + 1) % matches.length;
+    }
+    const target = matches[findCycleIndex];
+    findStatusText.textContent = `Match ${findCycleIndex + 1} of ${matches.length}: ${target.family} (${target.name})`;
+    await emitSelectionFromKeys([target.key], { focus: true });
+    return target;
+  }
+
+  function fillRulesFromActiveSelection() {
+    const currentKeys = getSelectedKeys?.() || Array.from(selectedKeySet);
+    const firstKey = currentKeys[0];
+    const rec = firstKey ? inspector.getRecordByKey?.(firstKey) : null;
+    if (!rec) {
+      findStatusText.textContent = "Select an element in 3D first to auto-fill its Family & Dimensions";
+      return false;
+    }
+    const nextRules = [
+      { op: "AND", category: "Identity", property: "Family", condition: "=", value: rec.family },
+    ];
+    if (rec.properties?.Dimensions?.Width) {
+      nextRules.push({
+        op: "AND",
+        category: "Dimensions",
+        property: "Width",
+        condition: "=",
+        value: rec.properties.Dimensions.Width,
+      });
+    } else if (rec.properties?.Dimensions?.Diameter) {
+      nextRules.push({
+        op: "AND",
+        category: "Dimensions",
+        property: "Diameter",
+        condition: "=",
+        value: rec.properties.Dimensions.Diameter,
+      });
+    } else if (rec.properties?.Dimensions?.Height) {
+      nextRules.push({
+        op: "AND",
+        category: "Dimensions",
+        property: "Height",
+        condition: "=",
+        value: rec.properties.Dimensions.Height,
+      });
+    } else {
+      nextRules.push({
+        op: "AND",
+        category: "Identity",
+        property: "Type",
+        condition: "=",
+        value: rec.typeName,
+      });
+    }
+    findRules = nextRules;
+    renderFindRulesTable();
+    const preview = executeFindQuery();
+    findStatusText.textContent = `Auto-filled from #${rec.localId} (${preview.length} matching in model)`;
+    return true;
+  }
+
+  // ── WIRE CONTROLS ──
+  modeSelect.addEventListener("change", () => {
+    treeMode = modeSelect.value;
+    expandedTreeIds.clear();
+    renderSelectionTree();
+  });
+
+  btnPinDock.addEventListener("click", () => {
+    treeDockedRight = !treeDockedRight;
+    btnPinDock.textContent = treeDockedRight ? "📌" : "❐";
+    applyTreePanelGeometry();
+  });
+
+  btnTreeClose.addEventListener("click", () => closeTree());
+
+  treeFilterInput.addEventListener("input", () => {
+    treeFilter = treeFilterInput.value;
+    renderSelectionTree();
+  });
+
+  btnExpandTop.addEventListener("click", () => {
+    const nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+    for (const n of nodes) {
+      expandedTreeIds.add(n.id);
+      for (const c of n.children || []) expandedTreeIds.add(c.id);
+    }
+    renderSelectionTree();
+  });
+
+  btnCollapseAll.addEventListener("click", () => {
+    expandedTreeIds.clear();
+    // Prevent autoSeed from immediately re-opening root by adding a sentinel
+    expandedTreeIds.add("__collapsed__");
+    renderSelectionTree();
+  });
+
+  btnSaveSelSet.addEventListener("click", () => {
+    const keys = Array.from(selectedKeySet);
+    if (keys.length === 0) return;
+    const defaultName = `Selection (${keys.length} items)`;
+    const win = doc.defaultView;
+    const name = typeof win?.prompt === "function" ? win.prompt("Selection Set name:", defaultName) : defaultName;
+    if (name === null) return;
+    inspector.saveSelectionSet?.({ name: name || defaultName, elementKeys: keys });
+    renderSelectionTree();
+  });
+
+  btnTreeFind.addEventListener("click", () => openFind());
+  btnTreeGhost.addEventListener("click", () => void onViewportAction?.(Array.from(selectedKeySet), "ghost"));
+  btnTreeIsolate.addEventListener("click", () => void onViewportAction?.(Array.from(selectedKeySet), "isolate"));
+  btnTreeHide.addEventListener("click", () => void onViewportAction?.(Array.from(selectedKeySet), "hide"));
+  btnTreeFocus.addEventListener("click", () => void onViewportAction?.(Array.from(selectedKeySet), "focus"));
+
+  // Find Items controls
+  btnFindClose.addEventListener("click", () => closeFind());
+  btnFillFromSelection.addEventListener("click", () => fillRulesFromActiveSelection());
+  scopeModeSelect.addEventListener("change", () => {
+    findScopeMode = scopeModeSelect.value;
+    expandedScopeIds.clear();
+    renderFindScopeTree();
+  });
+  btnClearScope.addEventListener("click", () => {
+    checkedScopeNodeIds.clear();
+    renderFindScopeTree();
+  });
+  btnAddRule.addEventListener("click", () => {
+    findRules.push({ op: "AND", category: "Dimensions", property: "Width", condition: "=", value: "" });
+    renderFindRulesTable();
+  });
+  btnPresetFamWidth.addEventListener("click", () => {
+    if (!fillRulesFromActiveSelection()) {
+      findRules = [
+        { op: "AND", category: "Identity", property: "Family", condition: "=", value: "" },
+        { op: "AND", category: "Dimensions", property: "Width", condition: "=", value: "" },
+      ];
+      renderFindRulesTable();
+    }
+  });
+  btnClearRules.addEventListener("click", () => {
+    findRules = [{ op: "AND", category: "Identity", property: "Family", condition: "=", value: "" }];
+    checkedScopeNodeIds.clear();
+    renderFindScopeTree();
+    renderFindRulesTable();
+    findStatusText.textContent = "Rules cleared";
+  });
+  btnFindFirst.addEventListener("click", () => void runFindStep(true));
+  btnFindNext.addEventListener("click", () => void runFindStep(false));
+  btnFindAll.addEventListener("click", () => void runFindAll());
+  btnSaveSearchSet.addEventListener("click", () => {
+    const matches = executeFindQuery();
+    const summary = findRules
+      .filter((r) => String(r.value || "").trim())
+      .map((r) => `${r.property}=${r.value}`)
+      .join(" & ");
+    const defaultName = summary || `Search Set (${matches.length})`;
+    const win = doc.defaultView;
+    const name = typeof win?.prompt === "function" ? win.prompt("Search Set name:", defaultName) : defaultName;
+    if (name === null) return;
+    inspector.saveSearchSet?.({
+      name: name || defaultName,
+      rules: findRules,
+      toleranceMm: Number(tolInput.value) || 1.0,
+      matchCase: Boolean(chkMatchCase.checked),
+    });
+    findStatusText.textContent = `Saved Search Set "${name || defaultName}" (${matches.length} matches)`;
+    if (treeOpen && treeMode === "sets") renderSelectionTree();
+  });
+
+  // Subscribe to live index updates
+  const unsubInspector = inspector.onChange?.(() => {
+    if (treeOpen) renderSelectionTree();
+    if (findOpen) {
+      renderFindScopeTree();
+      renderFindRulesTable();
+    }
+  });
+
+  // ── PUBLIC WORKSPACE API ──
+  function openTree() {
+    treeOpen = true;
+    applyTreePanelGeometry();
+    renderSelectionTree();
+    onOpenStateChange?.();
+  }
+
+  function closeTree() {
+    if (!treeOpen) return;
+    treeOpen = false;
+    applyTreePanelGeometry();
+    onOpenStateChange?.();
+  }
+
+  function toggleTree() {
+    if (treeOpen) closeTree();
+    else openTree();
+    return treeOpen;
+  }
+
+  function openFind({ prefillFromSelection = false } = {}) {
+    findOpen = true;
+    findDialog.style.display = "flex";
+    if (prefillFromSelection) {
+      fillRulesFromActiveSelection();
+    }
+    renderFindScopeTree();
+    renderFindRulesTable();
+    onOpenStateChange?.();
+  }
+
+  function closeFind() {
+    if (!findOpen) return;
+    findOpen = false;
+    findDialog.style.display = "none";
+    onOpenStateChange?.();
+  }
+
+  function toggleFind() {
+    if (findOpen) closeFind();
+    else openFind({ prefillFromSelection: true });
+    return findOpen;
+  }
+
+  function openSelectSameMenu({ anchorEl = null, clientX = null, clientY = null } = {}) {
+    let x = clientX;
+    let y = clientY;
+    if ((x == null || y == null) && anchorEl?.getBoundingClientRect) {
+      const r = anchorEl.getBoundingClientRect();
+      x = r.left;
+      y = r.bottom + 4;
+    }
+    if (x == null || y == null) {
+      x = 340;
+      y = resolveRibbonBottomPx(doc) + 6;
+    }
+
+    const keys = getSelectedKeys?.() || Array.from(selectedKeySet);
+    const firstKey = keys[0];
+    const parsed = firstKey ? inspector.getRecordByKey?.(firstKey) : null;
+
+    if (!parsed) {
+      showPopupMenuAt(x, y, [
+        { label: "Select an element in 3D to match Same…", disabled: true },
+        { divider: true },
+        { label: "🌳 Open Selection Tree", onClick: () => openTree() },
+        { label: "🔍 Open Find Items…", onClick: () => openFind() },
+      ]);
+      return;
+    }
+
+    const presets = inspector.getSelectSamePresets?.(parsed.modelId, parsed.localId) || [];
+    const menuItems = presets.map((p) => ({
+      label: `⚡ ${p.label}`,
+      badge: p.count,
+      onClick: () => void emitSelectionFromKeys(p.elementKeys),
+    }));
+
+    menuItems.push(
+      { divider: true },
+      {
+        label: "🔍 Custom Find Items from Selection…",
+        onClick: () => openFind({ prefillFromSelection: true }),
+      },
+    );
+
+    showPopupMenuAt(x, y, menuItems);
+  }
+
+  function syncSelection(keys = [], { reveal = false } = {}) {
+    selectedKeySet = new Set(keys);
+    if (!treeOpen) return;
+
+    if (reveal && keys.length === 1) {
+      // Auto-expand ancestor nodes containing the selected key
+      const nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+      const expandPath = (list) => {
+        for (const n of list) {
+          if (n.elementKeys?.includes(keys[0])) {
+            if (n.children?.length) {
+              expandedTreeIds.add(n.id);
+              expandPath(n.children);
+            }
+            return true;
+          }
+        }
+        return false;
+      };
+      expandedTreeIds.delete("__collapsed__");
+      expandPath(nodes);
+    }
+
+    renderSelectionTree();
+
+    if (reveal && keys.length === 1) {
+      const rows = treeBody.querySelectorAll?.("[data-tree-node-id]") || [];
+      for (const r of rows) {
+        if (String(r.getAttribute?.("data-tree-node-id") || "").endsWith(`/${keys[0]}`)) {
+          r.scrollIntoView?.({ block: "nearest" });
+          break;
+        }
+      }
+    }
+  }
+
+  function refresh() {
+    if (treeOpen) renderSelectionTree();
+    if (findOpen) {
+      renderFindScopeTree();
+      renderFindRulesTable();
+    }
+  }
+
+  function destroy() {
+    unsubInspector?.();
+    eventRoot?.removeEventListener?.("pointermove", onDocPointerMove);
+    eventRoot?.removeEventListener?.("pointerup", onDocPointerUp);
+    eventRoot?.removeEventListener?.("pointerdown", onDocPointerDownCapture, true);
+    treePanel.remove?.();
+    findDialog.remove?.();
+    popupMenu.remove?.();
+  }
+
+  applyTreePanelGeometry();
+
+  return {
+    isTreeOpen: () => treeOpen,
+    isFindOpen: () => findOpen,
+    isPopupOpen: () => popupMenu.style.display !== "none",
+    openTree,
+    closeTree,
+    toggleTree,
+    openFind,
+    closeFind,
+    toggleFind,
+    openSelectSameMenu,
+    closeSelectSameMenu: closePopupMenu,
+    syncSelection,
+    refresh,
+    destroy,
+  };
+}

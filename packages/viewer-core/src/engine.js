@@ -15,6 +15,7 @@ import {
   createCameraNavigationController,
   computeRobustCoreBoundingBox,
 } from "./camera-navigation.js";
+import { createModelPropertyIndex } from "./model-property-index.js";
 
 const WASM_PATH = "/covillaf/web-ifc/";
 
@@ -70,6 +71,7 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
     console.warn("[COVILLAF] Fragments worker setup failed, using the main thread:", error);
     fragments.init();
   }
+  const modelIndex = createModelPropertyIndex({ fragments });
   fragments.core.settings.graphicsQuality = 1;
   const defaultMaxUpdateRate = fragments.core.settings.maxUpdateRate;
   let defaultGraphicsQuality = 1;
@@ -736,6 +738,7 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
         }
       }
       await applyDynamicModelBounds(model);
+      void modelIndex.indexModel(model, { modelId: model?.modelId || model?.uuid || name, modelName: name || model?.name });
       return model;
     },
 
@@ -847,6 +850,7 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
         camera: world.camera.three,
       });
       await applyDynamicModelBounds(model);
+      void modelIndex.indexModel(model, { modelId: model?.modelId || name, modelName: name });
       const elapsedMs = performance.now() - t0;
       if (String(name).startsWith("chunk::")) {
         lastLoadStats.lastChunkMs = elapsedMs;
@@ -1027,9 +1031,12 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
       setMode(mode) { return applyLodMode(mode); },
     },
 
+    modelIndex,
+
     dispose() {
       world.camera?.controls?.removeEventListener?.("update", onLodCameraUpdate);
       clearTimeout(lodUpdateTimer);
+      modelIndex.dispose();
       cameraNav.dispose();
       ruler.dispose();
       section.dispose();

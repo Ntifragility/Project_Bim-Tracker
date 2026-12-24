@@ -15,8 +15,8 @@
 
 import * as OBC from '@thatopen/components';
 import * as THREE from 'three';
-import { createRibbon, createXyzTriad, createReviztoToolbar } from 'ribbon-chrome';
-import { mountChunkedBundlePanel, mountPerfHud, mountViewpointsPanel } from 'viewer-core';
+import { createRibbon, createXyzTriad, createReviztoToolbar, createNavisworksWorkspace } from 'ribbon-chrome';
+import { mountChunkedBundlePanel, mountPerfHud, mountViewpointsPanel, elementKeysToModelIdMap, makeElementKey } from 'viewer-core';
 import { createTrayRibbonDef } from './tray-adapter.js';
 
 /**
@@ -398,6 +398,82 @@ export function initViewerChrome(ctx, dom, api) {
       };
       window.addEventListener('keydown', onViewpointsKeyDown);
       api.disposeViewpointsShortcut = () => window.removeEventListener('keydown', onViewpointsKeyDown);
+    }
+
+    // Navisworks Selection Tree (Right-docked opposite Properties) + Find Items + Select Same
+    if (dom.container && ctx.engine?.modelIndex) {
+      ctx.engine.modelIndex.setOverlayPropertiesProvider((modelId, localId) => {
+        const key = `${modelId}:${Number(localId)}`;
+        const assigned = ctx.tagAssignments?.get?.(key);
+        const existing = ctx.loadedModels
+          ?.find((m) => m.model?.modelId === modelId || m.model?.uuid === modelId || m.uuid === modelId)
+          ?.existingProjectTags?.get?.(Number(localId));
+        if (assigned?.delete) return { CCP_TRAY_SYSTEM: {} };
+        const src = assigned || existing;
+        if (!src) return null;
+        return {
+          CCP_TRAY_SYSTEM: {
+            'UNIQUE TAG': src.elementTag || src.componentId || '',
+            'SYSTEM TAG': src.systemTag || '',
+            PLANO: src.plano || '',
+            SUB_TIPO: src.subTipo || '',
+            'ESC/ACC': src.escAcc || '',
+            TENSION: src.tension || '',
+          },
+        };
+      });
+
+      const modelIdMapToKeys = (map = {}) => {
+        const out = [];
+        for (const [mId, ids] of Object.entries(map || {})) {
+          const list = ids instanceof Set ? Array.from(ids) : Array.isArray(ids) ? ids : [];
+          for (const id of list) out.push(makeElementKey(mId, id));
+        }
+        return out;
+      };
+
+      const navisworks = createNavisworksWorkspace({
+        host: document.body,
+        inspector: ctx.engine.modelIndex,
+        getSelectedKeys: () => modelIdMapToKeys(api.getSelectedModelIdMap?.() || {}),
+        onSelectKeys: async (keys) => {
+          const map = elementKeysToModelIdMap(keys);
+          await api.applySelectionMap?.(map, { source: 'navisworks' });
+        },
+        onViewportAction: async (keys, action) => {
+          const map = elementKeysToModelIdMap(keys);
+          if (!Object.keys(map).length) return;
+          api.ensureModelObjectsVisible?.(map);
+          if (action === 'ghost') {
+            await ctx.engine.isolation?.ghostIsolate?.(map);
+          } else if (action === 'isolate') {
+            await ctx.engine.isolation?.hardIsolate?.(map);
+          } else if (action === 'hide') {
+            await ctx.engine.visibility?.hideSelection?.(map);
+          } else if (action === 'focus') {
+            await ctx.engine.focusOnSelection?.(map);
+          }
+        },
+        onOpenStateChange: () => api.refreshRibbon?.(),
+      });
+
+      api.navisworks = navisworks;
+
+      const onNavisworksKeyDown = (ev) => {
+        const t = ev.target;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) {
+          return;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === 'F12') {
+          ev.preventDefault();
+          navisworks.toggleTree();
+        } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'f') {
+          ev.preventDefault();
+          navisworks.toggleFind();
+        }
+      };
+      window.addEventListener('keydown', onNavisworksKeyDown);
+      api.disposeNavisworksShortcut = () => window.removeEventListener('keydown', onNavisworksKeyDown);
     }
   }
 

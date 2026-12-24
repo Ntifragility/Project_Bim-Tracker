@@ -7,6 +7,46 @@ import { computeSyncPlan, extractRegistryUpsertRows } from '../tagging/tag-sync.
 
 const STORAGE_KEY = 'covillaf:traySupabaseConfig';
 
+/**
+ * Canonical command descriptors shared across all UI surfaces:
+ * - Ribbon (`src/ui/tray-adapter.js`)
+ * - Auxiliary Sequence Tagging Bar (`src/ui/tagging-aux-bar.js`)
+ * - Supabase Settings Modal (`src/ui/supabase-sync.js`)
+ */
+export const SUPABASE_SYNC_COMMANDS = Object.freeze({
+  fromDb: Object.freeze({
+    id: 'tray.sync-supabase',
+    label: 'From DB',
+    icon: 'regen',
+    keytip: 'TSY',
+    tooltip: 'Pull SUB_TIPO, TENSION, and ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG',
+    auxTooltip:
+      'Pull SUB_TIPO, TENSION, and ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG (Right-click for DB Settings)',
+    enabled: (api) => !api?.supabaseSync?.isBusy?.(),
+    run: async (api, options) => api?.supabaseSync?.synchronize?.(options),
+  }),
+  toDb: Object.freeze({
+    id: 'tray.supabase-push',
+    label: 'To DB',
+    icon: 'export',
+    keytip: 'TSP',
+    tooltip: 'Send current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase DB',
+    auxTooltip:
+      'Send current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase DB (Right-click for DB Settings)',
+    enabled: (api) => !api?.supabaseSync?.isBusy?.(),
+    run: async (api, options) => api?.supabaseSync?.pushToRegistry?.(options),
+  }),
+  settings: Object.freeze({
+    id: 'tray.supabase-settings',
+    label: 'DB Settings',
+    icon: 'metadata',
+    keytip: 'TSD',
+    tooltip: 'Configure Supabase Project URL, Anon Key, Project Code, and conflict policy',
+    enabled: () => true,
+    run: (api) => api?.supabaseSync?.openDialog?.(),
+  }),
+});
+
 function readEnvDefaults() {
   const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
   return {
@@ -45,6 +85,21 @@ export function initSupabaseSync(ctx, api) {
   let projectInput = null;
   let conflictSelect = null;
   let deriveCheckbox = null;
+  let modalBtnPush = null;
+  let modalBtnSync = null;
+  let modalBtnTest = null;
+
+  function setBusy(nextBusy) {
+    busy = Boolean(nextBusy);
+    for (const btn of [modalBtnPush, modalBtnSync, modalBtnTest]) {
+      if (!btn) continue;
+      btn.disabled = busy;
+      btn.style.opacity = busy ? '0.55' : '1';
+      btn.style.cursor = busy ? 'wait' : 'pointer';
+    }
+    api.taggingAuxBar?.syncUi?.();
+    api.refreshRibbon?.();
+  }
 
   function getConfig() {
     const stored = readStoredSettings();
@@ -145,7 +200,7 @@ export function initSupabaseSync(ctx, api) {
       return { ok: false, reason: 'no-tags' };
     }
 
-    busy = true;
+    setBusy(true);
     reportStatus(
       `Querying Supabase registry [${normalized.config.projectCode}] for ${taggedElements.length} tagged element(s)...`,
       'info',
@@ -176,7 +231,7 @@ export function initSupabaseSync(ctx, api) {
       } else {
         summaryText =
           `0 of ${plan.summary.distinctTagsInModel} model UNIQUE TAG(s) found in Supabase project "${normalized.config.projectCode}" ` +
-          `(${registryRows.length} row(s) in DB). Use "To DB" to seed the registry.`;
+          `(${registryRows.length} row(s) in DB). Use "${SUPABASE_SYNC_COMMANDS.toDb.label}" to seed the registry.`;
       }
 
       api.applySyncedElementProperties?.(plan.updates, { summaryText });
@@ -191,7 +246,7 @@ export function initSupabaseSync(ctx, api) {
       reportStatus(msg, 'error');
       return { ok: false, reason: 'network', error: msg };
     } finally {
-      busy = false;
+      setBusy(false);
     }
   }
 
@@ -218,7 +273,7 @@ export function initSupabaseSync(ctx, api) {
       return { ok: false, reason: 'no-tags' };
     }
 
-    busy = true;
+    setBusy(true);
     reportStatus(
       `Pushing ${rows.length} distinct UNIQUE TAG record(s) to Supabase [${normalized.config.projectCode}]...`,
       'info',
@@ -238,7 +293,7 @@ export function initSupabaseSync(ctx, api) {
       reportStatus(msg, 'error');
       return { ok: false, reason: 'network', error: msg };
     } finally {
-      busy = false;
+      setBusy(false);
     }
   }
 
@@ -251,7 +306,7 @@ export function initSupabaseSync(ctx, api) {
       return;
     }
 
-    busy = true;
+    setBusy(true);
     reportStatus(`Testing connection to ${normalized.config.url}...`, 'info');
     try {
       const client = createSupabaseRegistryClient(normalized.config);
@@ -269,7 +324,7 @@ export function initSupabaseSync(ctx, api) {
         reportStatus(`Connection failed: ${res.error}.${hint}`, 'error');
       }
     } finally {
-      busy = false;
+      setBusy(false);
     }
   }
 
@@ -387,6 +442,7 @@ export function initSupabaseSync(ctx, api) {
     const leftBtns = document.createElement('div');
     leftBtns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
     const btnTest = document.createElement('button');
+    modalBtnTest = btnTest;
     btnTest.type = 'button';
     btnTest.textContent = 'Test Connection';
     btnTest.style.cssText =
@@ -415,23 +471,25 @@ export function initSupabaseSync(ctx, api) {
     rightBtns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
 
     const btnPush = document.createElement('button');
+    modalBtnPush = btnPush;
     btnPush.type = 'button';
-    btnPush.textContent = 'To DB';
-    btnPush.title = 'Send current model UNIQUE TAG properties (SUB_TIPO, TENSION, ESC/ACC) to Supabase DB';
+    btnPush.textContent = SUPABASE_SYNC_COMMANDS.toDb.label;
+    btnPush.title = SUPABASE_SYNC_COMMANDS.toDb.tooltip;
     btnPush.style.cssText =
       'background:#0f766e;color:#f0fdfa;border:none;border-radius:4px;padding:6px 10px;font-size:11px;font-weight:600;cursor:pointer;';
     btnPush.addEventListener('click', () => {
-      void pushToRegistry({ openSettingsIfMissing: false });
+      void SUPABASE_SYNC_COMMANDS.toDb.run(api, { openSettingsIfMissing: false });
     });
 
     const btnSync = document.createElement('button');
+    modalBtnSync = btnSync;
     btnSync.type = 'button';
-    btnSync.textContent = 'From DB';
-    btnSync.title = 'Pull SUB_TIPO, TENSION, ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG';
+    btnSync.textContent = SUPABASE_SYNC_COMMANDS.fromDb.label;
+    btnSync.title = SUPABASE_SYNC_COMMANDS.fromDb.tooltip;
     btnSync.style.cssText =
       'background:#0284c7;color:#f8fafc;border:none;border-radius:4px;padding:6px 12px;font-size:11px;font-weight:700;cursor:pointer;';
     btnSync.addEventListener('click', () => {
-      void synchronize({ openSettingsIfMissing: false });
+      void SUPABASE_SYNC_COMMANDS.fromDb.run(api, { openSettingsIfMissing: false });
     });
     rightBtns.append(btnPush, btnSync);
 
@@ -497,6 +555,8 @@ export function initSupabaseSync(ctx, api) {
   }
 
   const syncApi = {
+    commands: SUPABASE_SYNC_COMMANDS,
+    isBusy: () => busy,
     isConfigured,
     getConfig,
     saveConfig,
