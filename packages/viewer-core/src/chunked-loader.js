@@ -18,12 +18,12 @@ function decodeChunk(bytes, chunk) {
     };
     worker.onerror = (event) => {
       worker.terminate();
-      reject(new Error(event.message || "P5 decoder worker failed"));
+      reject(new Error(event.message || "Compact decoder worker failed"));
     };
     try {
       // Cache transports may still own the input buffer.
       const copy = bytes.slice();
-      worker.postMessage({ bytes: copy, expected: chunk.uncompressedBytes }, [copy.buffer]);
+      worker.postMessage({ bytes: copy, encoding: chunk.encoding, expected: chunk.uncompressedBytes }, [copy.buffer]);
     } catch (error) {
       worker.terminate();
       reject(error);
@@ -647,10 +647,12 @@ export function createChunkedModelManager({
     notify();
     try {
       const bundle = activeManifest;
-      const compact = chunk.encoding === "P5T1";
-      if (compact !== chunk.file.endsWith(".p5frag")) throw new Error("Unsupported P5 encoding");
+      const encoding = chunk.file.endsWith(".p6frag") ? "P6T1"
+        : chunk.file.endsWith(".p5frag") ? "P5T1" : undefined;
+      if ((chunk.encoding ?? undefined) !== encoding) throw new Error("Unsupported fragment encoding");
+      const compact = !!encoding;
       const bytes = await activeTransport.readChunkBytes(chunk.file);
-      if (compact && bytes.byteLength !== chunk.compressedBytes) throw new Error("P5 chunk size mismatch");
+      if (compact && bytes.byteLength !== chunk.compressedBytes) throw new Error("Compact chunk size mismatch");
       const payload = compact ? await decodeChunk(bytes, chunk) : bytes;
       if (activeManifest !== bundle) return null;
       const modelId = `chunk::${bundle.sourceName || "bundle"}::${chunk.id}`;

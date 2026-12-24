@@ -5,8 +5,10 @@ import { basename, join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { decodeCompact } from "../../packages/viewer-core/src/compact-fragment.js";
 
-const [control, candidate] = process.argv.slice(2);
-if (!control || !candidate) throw new Error("Usage: node verify-p5.mjs <control-folder> <P5-folder> [--semantic]");
+const [control, candidate, ...flags] = process.argv.slice(2);
+const p6 = flags.includes("--p6");
+assert.ok(flags.every(f => f === "--p6" || f === "--semantic"));
+if (!control || !candidate) throw new Error("Usage: node verify-p5.mjs <control-folder> <candidate-folder> [--p6] [--semantic]");
 
 async function manifest(folder) {
   const data = await readFile(join(folder, "manifest.json"));
@@ -27,9 +29,9 @@ async function decode(folder, { file, encoding, compressedBytes, uncompressedByt
   assert.ok(Number.isSafeInteger(uncompressedBytes) && uncompressedBytes > 0 && uncompressedBytes <= 512 * 1024 ** 2,
     "Outside bounded verification size. Report as unverified.");
   const bytes = await readFile(path);
-  if (encoding === "P5T1") {
-    assert.ok(file.endsWith(".p5frag"));
-    return decodeCompact(bytes, uncompressedBytes);
+  if (encoding === "P5T1" || encoding === "P6T1") {
+    assert.ok(file.endsWith(encoding === "P6T1" ? ".p6frag" : ".p5frag"));
+    return decodeCompact(bytes, uncompressedBytes, encoding);
   }
   assert.ok(!encoding && file.endsWith(".frag"));
   const raw = inflateSync(bytes, { maxOutputLength: uncompressedBytes });
@@ -38,13 +40,16 @@ async function decode(folder, { file, encoding, compressedBytes, uncompressedByt
 }
 
 const a = await manifest(control), b = await manifest(candidate);
-if (process.argv[4] === "--semantic") {
+const target = p6 ? "P6T1" : "P5T1";
+assert.ok(a.chunks.every(c => !c.encoding || (p6 && c.encoding === "P5T1")));
+assert.ok(b.chunks.every(c => !c.encoding || c.encoding === target));
+assert.ok(b.chunks.some(c => c.encoding === target), "Expected compact encoding " + target);
+if (flags.includes("--semantic")) {
   const { Model } = await import("@thatopen/fragments");
   const { ByteBuffer } = await import("flatbuffers");
   const { owners, compareOwners } = await import("./p5-owners.mjs");
   const common = ({ totalUncompressedBytes, ...meta }) => meta;
   assert.deepEqual(common(a.meta), common(b.meta));
-  assert.ok(a.chunks.every(c => !c.encoding) && b.chunks.some(c => c.encoding === "P5T1"));
   async function* batches(dir, chunks, label) {
     let n = 0;
     for (const c of chunks) {
@@ -57,7 +62,7 @@ if (process.argv[4] === "--semantic") {
       if (++n % 200 === 0) console.log(label, n);
     }
   }
-  const matched = await compareOwners(batches(control, a.chunks, "P4"), batches(candidate, b.chunks, "P5"));
+  const matched = await compareOwners(batches(control, a.chunks, "control"), batches(candidate, b.chunks, "candidate"));
   assert.equal(matched, a.meta.totalElements);
   console.log({ matched, controlChunks: a.chunks.length, candidateChunks: b.chunks.length });
   // The fragments package starts background timers on import.
@@ -70,10 +75,9 @@ let compact = 0;
 for (let i = 0; i < a.chunks.length; i++) {
   const x = a.chunks[i], y = b.chunks[i];
   assert.deepEqual(logical(x), logical(y), "Chunk metadata differs at " + i);
-  assert.ok(!x.encoding, "Use a legacy control");
   const actual = await decode(candidate, y);
   const expected = await decode(control, x);
-  assert.ok(expected.equals(actual), "Raw bytes differ at " + x.id);
+  assert.ok(Buffer.from(expected.buffer, expected.byteOffset, expected.byteLength).equals(actual), "Raw bytes differ at " + x.id);
   if (y.encoding) compact++;
   if ((i + 1) % 100 === 0) console.log("Verified", i + 1, "chunks");
 }

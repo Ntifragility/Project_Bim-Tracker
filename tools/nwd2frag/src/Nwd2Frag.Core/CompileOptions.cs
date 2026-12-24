@@ -35,6 +35,7 @@ public sealed class CompileOptions
         set => _zlibLevel = value;
     }
     public bool CompactTriangles { get; set; }
+    public bool DeltaTriangles { get; set; }
     public bool ShareShells { get; set; }
     public int MaxParallelChunks { get; set; } = 3;
     public long MaxDecompressedStreamBytes { get; set; } = 1024L * 1024 * 1024; // 1 GiB

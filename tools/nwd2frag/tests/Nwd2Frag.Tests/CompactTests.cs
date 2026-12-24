@@ -10,9 +10,11 @@ namespace Nwd2Frag.Tests;
 public class CompactTests
 {
     [Theory]
-    [InlineData(64)]
-    [InlineData(65540)]
-    public void PackedChunkMatchesOriginal(int vertices)
+    [InlineData(64, false)]
+    [InlineData(65540, false)]
+    [InlineData(64, true)]
+    [InlineData(65540, true)]
+    public void PackedChunkMatchesOriginal(int vertices, bool delta)
     {
         var scene = new NormalizedScene { SourceFileName = "synthetic.nwd", MaxLocalId = 2 };
         scene.Elements.Add(new() { LocalId = 1, Name = "Panel", PartitionName = "", Category = "Panel" });
@@ -32,8 +34,8 @@ public class CompactTests
             {
                 var (chunk, _) = FragBundleWriter.PackChunkToFile(scene, bucket,
                     FragBundleWriter.BuildSamplesByElement(scene), Path.Combine(folder.FullName, name),
-                    name, 0, 1, default, compact);
-                Assert.Equal(compact, chunk.File.EndsWith(".p5frag", StringComparison.Ordinal));
+                    name, 0, 1, default, compact, compact && delta);
+                Assert.Equal(compact, chunk.File.EndsWith(delta ? ".p6frag" : ".p5frag", StringComparison.Ordinal));
                 return File.ReadAllBytes(Path.Combine(folder.FullName, chunk.File));
             }
             byte[] standard = Pack("original.frag", false), file = Pack("candidate.frag", true);
@@ -41,7 +43,7 @@ public class CompactTests
             using var src = new ZLibStream(new MemoryStream(standard), CompressionMode.Decompress);
             using var raw = new MemoryStream();
             src.CopyTo(raw);
-            Assert.Equal("P5T1"u8.ToArray(), file[..4]);
+            Assert.Equal(delta ? "P6T1"u8.ToArray() : "P5T1"u8.ToArray(), file[..4]);
             Assert.Equal(raw.Length, BitConverter.ToInt32(file, 4));
             Assert.Equal(SHA256.HashData(raw.ToArray()), file[8..40]);
             using var z = new ZLibStream(new MemoryStream(file, 40, file.Length - 40), CompressionMode.Decompress);
@@ -56,12 +58,20 @@ public class CompactTests
                 int offset = commands.ReadInt32(), displacement = commands.ReadInt32();
                 for (int i = 0; i < count; i++) writer.Write(offset - i * (tag + 4));
                 writer.Write(commands.ReadBytes(offset - 4 - (count - 1) * (tag + 4)));
+                uint[] previous = new uint[3];
                 for (int i = 0; i < count; i++)
                 {
                     writer.Write(displacement + i * tag);
                     writer.Write(4);
                     writer.Write(3);
-                    writer.Write(commands.ReadBytes(tag == 20 ? 6 : 12));
+                    for (int corner = 0; corner < 3; corner++)
+                    {
+                        uint value = tag == 20 ? commands.ReadUInt16() : commands.ReadUInt32();
+                        if (delta) value = unchecked(previous[corner] + value);
+                        previous[corner] = value;
+                        if (tag == 20) writer.Write(unchecked((ushort)value));
+                        else writer.Write(value);
+                    }
                     if (tag == 20) writer.Write((ushort)0);
                 }
             }

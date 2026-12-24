@@ -239,3 +239,12 @@ fails. Avoid simultaneous writers to the same destination.
 A power loss or forced launcher exit can leave a .nwd2frag-* directory.
 Check its backup subfolder before removing anything, especially if an existing
 bundle was being updated. Updating an existing folder is not atomic.
+
+## P6 delta triangles (CLI preview)
+
+Use `nwd2frag.exe model.nwd --streaming --share-shells --delta-triangles --out-dir new.fragbundle`.
+This opt-in flag implies compact encoding. P6T1 stores differences between
+corresponding triangle indices with exact unsigned wraparound. It keeps
+the P5 fallback and digest checks. The updated viewer reads legacy, P5 and
+P6 chunks on localhost or HTTPS. Older viewers need the previous output
+flags. See [P6 validation](P6_VALIDATION.md) before deployment.
