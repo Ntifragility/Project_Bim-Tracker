@@ -1,7 +1,7 @@
 name: Windows compiler
 on:
   pull_request:
-    branches: [main, 'infra/nwd-*']
+    branches: [main, 'infra/nwd-*', 'fix/desktop-compiler-profiles']
     paths:
       - 'tools/nwd2frag/**'
       - '.github/workflows/nwd2frag.yml'
@@ -24,3 +24,31 @@ jobs:
           global-json-file: tools/nwd2frag/global.json
       - run: dotnet build nwd2frag.slnx -c Release -m:1 -p:UseSharedCompilation=false
       - run: dotnet test nwd2frag.slnx -c Release --no-build -m:1
+      - name: Publish self-contained compiler and check worker startup
+        shell: pwsh
+        run: |
+          $build = Join-Path $env:RUNNER_TEMP 'publish'
+          $single = Join-Path $env:RUNNER_TEMP 'standalone'
+          New-Item -ItemType Directory -Path $single | Out-Null
+          dotnet publish src/Nwd2Frag.Cli/Nwd2Frag.Cli.csproj -c Release -r win-x64 -p:PublishProfile=Standalone -o $build
+          if ($LASTEXITCODE) { throw 'Publish failed' }
+          $exe = Join-Path $single 'nwd2frag.exe'
+          Copy-Item -LiteralPath (Join-Path $build 'nwd2frag.exe') -Destination $exe
+          $help = & $exe --help | Out-String
+          if ($LASTEXITCODE -or $help -notmatch '--brotli-triangles') { throw 'Unexpected executable' }
+          $bad = Join-Path $env:RUNNER_TEMP 'invalid.nwd'
+          $out = Join-Path $env:RUNNER_TEMP 'invalid.fragbundle'
+          Set-Content -LiteralPath $bad -Value 'invalid'
+          $log = & $exe $bad --streaming --share-shells --brotli-triangles --unit ft --out-dir $out 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 1 -or $log -notmatch 'worker exit 1,' -or $log -notmatch 'missing.*LcUStream' -or (Test-Path $out)) {
+            throw "Expected safe worker rejection. $log"
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash
+          "$hash  nwd2frag.exe" | Set-Content -Encoding ascii (Join-Path $single 'SHA256SUMS.txt')
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nwd2frag-win-x64
+          path: ${{ runner.temp }}/standalone/
+          if-no-files-found: error
+          retention-days: 7
