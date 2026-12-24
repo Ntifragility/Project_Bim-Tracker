@@ -82,6 +82,22 @@ Their sum is `unavailable`. The `thicknessHint` count is a subset of planar
 cases, including explicit zero or text values. The completion summary
 reports planar occurrences and how many have a property to inspect.
 
+## P5 compact triangles (CLI preview)
+
+Use a **new output folder** with the updated web viewer on localhost or HTTPS.
+Run `nwd2frag.exe model.nwd --streaming --share-shells --compact-triangles --out-dir new.fragbundle`.
+The two preview flags are independent. Omitting `--compact-triangles` preserves
+the previous output format. The desktop dialog still uses the legacy encoding.
+Older viewers cannot load P5 chunks. Keep the entire bundle together.
+
+Eligible chunks use `.p5frag` files. Each is restored on demand in a browser
+worker and checked against the original uncompressed fragment's SHA-256.
+The checksum detects corruption, not malicious replacement. The loader requires
+Web Crypto and DecompressionStream. Chunks over 256 MiB raw or lacking a
+recognized run remain ordinary `.frag` files. Each requested compact fragment
+temporarily needs space for both the command stream and its reconstructed bytes.
+Decoding is serialized. See P5_VALIDATION.md before deployment.
+
 ## P4 exact shell sharing (CLI preview)
 
 Run `nwd2frag.exe model.nwd --streaming --share-shells --out-dir new.fragbundle`.

@@ -70,6 +70,9 @@ internal static class Program
                         _ => limits with { MaxOutputBytes = value * 1048576L },
                     };
                     break;
+                case "--compact-triangles":
+                    baseOpts.CompactTriangles = true;
+                    break;
                 case "--share-shells":
                     baseOpts.ShareShells = true;
                     break;
@@ -171,9 +174,9 @@ internal static class Program
             return 1;
         }
 
-        if (baseOpts.ShareShells && baseOpts.SplitMode != SplitMode.Streaming)
+        if ((baseOpts.CompactTriangles || baseOpts.ShareShells) && baseOpts.SplitMode != SplitMode.Streaming)
         {
-            Console.Error.WriteLine("--share-shells requires --streaming.");
+            Console.Error.WriteLine("--compact-triangles and --share-shells require --streaming.");
             return 1;
         }
 
@@ -325,6 +328,7 @@ internal static class Program
             MinElementSizeMm = src.MinElementSizeMm,
             UnitOverride = src.UnitOverride,
             ZlibLevel = src.ZlibLevel,
+            CompactTriangles = src.CompactTriangles,
             ShareShells = src.ShareShells,
             MaxParallelChunks = src.MaxParallelChunks,
             MaxDecompressedStreamBytes = src.MaxDecompressedStreamBytes,
@@ -388,6 +392,7 @@ internal static class Program
               --max-ram-gb <N>         Windows worker commit limit in GiB (default: 6)
               --min-free-gb <N>        Reserve on system and output volumes in GiB (default reserve: 10 GB)
               --max-output-mb <N>      Maximum published output per model in MiB (optional)
+              --compact-triangles      Write P5 chunks for compatible viewers (streaming only)
               --share-shells           Reuse exact meshes across adjacent streaming batches
               --streaming              Experimental owner-batched DbCache bundle
               --bundle                 Output SVF2-Lite .fragbundle/ (auto: 1 chunk <50 MB, spatial >=50 MB) [default]

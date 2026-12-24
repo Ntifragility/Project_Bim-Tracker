@@ -1,0 +1,71 @@
+// Restore the original FlatBuffer, including padding, before That Open reads it.
+export async function decodeCompact(bytes, expected) {
+  if (!Number.isSafeInteger(expected) || expected < 8 || expected > 256 * 1024 * 1024 ||
+      bytes.length <= 40 || String.fromCharCode(...bytes.subarray(0, 4)) !== "P5T1" ||
+      new DataView(bytes.buffer, bytes.byteOffset, 8).getUint32(4, true) !== expected) {
+    throw new Error("Invalid P5 header or size");
+  }
+  if (!globalThis.crypto?.subtle || typeof DecompressionStream === "undefined") {
+    throw new Error("P5 requires HTTPS or localhost and browser deflate support");
+  }
+  // Each run saves more than its framing overhead. Bound inflation even for
+  // a malformed compressed stream, before reading any commands.
+  const commands = new Uint8Array(expected);
+  const reader = new Blob([bytes.subarray(40)]).stream()
+    .pipeThrough(new DecompressionStream("deflate")).getReader();
+  let length = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (length + value.length > expected) {
+      await reader.cancel();
+      throw new Error("Oversized P5 command stream");
+    }
+    commands.set(value, length);
+    length += value.length;
+  }
+  const src = new DataView(commands.buffer, 0, length);
+  const out = new Uint8Array(expected);
+  const dst = new DataView(out.buffer);
+  let pos = 0, cursor = 0;
+  function read() {
+    const n = src.getUint32(pos, true);
+    pos += 4;
+    return n;
+  }
+  function copy(n) {
+    if (pos + n > length || cursor + n > expected) throw new Error("Invalid P5 literal");
+    out.set(commands.subarray(pos, pos + n), cursor);
+    pos += n;
+    cursor += n;
+  }
+  while (pos < length) {
+    const stride = src.getUint8(pos++);
+    const count = read();
+    if (!count) throw new Error("Empty P5 command");
+    if (stride === 0) {
+      copy(count);
+      continue;
+    }
+    if (stride !== 20 && stride !== 24) throw new Error("Unknown P5 command");
+    const offset = read(), displacement = read();
+    const gap = offset - 4 - (count - 1) * (stride + 4);
+    const size = stride === 20 ? 6 : 12;
+    if (gap < 0 || gap > 8 || cursor + gap + count * (stride + 4) > expected ||
+        pos + gap + count * size > length) throw new Error("Invalid P5 triangle run");
+    for (let i = 0; i < count; i++, cursor += 4) {
+      dst.setUint32(cursor, offset - i * (stride + 4), true);
+    }
+    copy(gap);
+    for (let i = 0; i < count; i++, cursor += stride) {
+      dst.setUint32(cursor, displacement + i * stride, true);
+      dst.setUint32(cursor + 4, 4, true);
+      dst.setUint32(cursor + 8, 3, true);
+      for (let j = 0; j < size; j++) out[cursor + 12 + j] = commands[pos++];
+    }
+  }
+  if (cursor !== expected) throw new Error("Incomplete P5 output");
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", out));
+  if (!digest.every((v, i) => bytes[8 + i] === v)) throw new Error("P5 digest mismatch");
+  return out;
+}
