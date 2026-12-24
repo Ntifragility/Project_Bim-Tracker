@@ -1,0 +1,9 @@
+[
+  ["Auto", "AutoBundle", ".fragbundle", false, false, false, false],
+  ["Partition", "ByPartition", ".fragbundle", false, false, false, false],
+  ["Streaming", "Streaming", ".streaming.fragbundle", false, false, false, false],
+  ["P4", "Streaming", ".p4.fragbundle", true, false, false, false],
+  ["P5", "Streaming", ".p5.fragbundle", true, true, false, false],
+  ["P6", "Streaming", ".p6.fragbundle", true, true, true, false],
+  ["P7", "Streaming", ".p7.fragbundle", true, true, true, true]
+]

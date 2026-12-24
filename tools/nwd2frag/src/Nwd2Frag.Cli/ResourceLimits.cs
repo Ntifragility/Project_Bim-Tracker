@@ -38,9 +38,9 @@ internal sealed record ResourceLimits(int MaxRamGiB = 6, int? ReserveGiB = null,
     internal static void CheckMemory(ulong physical, ulong commit)
     {
         if (physical < 2 * GiB || commit < 3 * GiB)
-            throw new IOException($"Low system memory ({physical / (double)GiB:F2} GiB RAM available, " +
-                $"{commit / (double)GiB:F2} GiB commit available). Close other applications and retry. " +
-                "At least 2 GiB RAM and 3 GiB commit must remain available.");
+            throw new IOException($"Low system memory ({physical / (double)GB:F2} GB physical RAM available, " +
+                $"{commit / (double)GB:F2} GB Windows commit available). Close other applications and retry. " +
+                $"Keep {2 * GiB / (double)GB:F2} GB of RAM and {3 * GiB / (double)GB:F2} GB of commit available.");
     }
 
     private void CheckDisk(string directory)
@@ -57,7 +57,7 @@ internal sealed record ResourceLimits(int MaxRamGiB = 6, int? ReserveGiB = null,
         // Leave commit headroom even if a single allocation outruns the monitor.
         cap = Math.Min(MaxRamGiB * GiB, (long)ReadMemory().AvailableCommit - 3 * GiB);
         if (cap < GiB)
-            throw new IOException("Less than 1 GiB is available for conversion after reserving system commit. Close applications and retry.");
+            throw new IOException($"Only {Math.Max(0, cap) / (double)GB:F2} GB is available to the worker after reserving system commit. Close unused applications and retry.");
         var job = CreateJobObject(IntPtr.Zero, null);
         if (job.IsInvalid) throw new Win32Exception();
         const uint processMemory = 0x100, killOnClose = 0x2000;
