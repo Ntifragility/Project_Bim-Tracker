@@ -138,7 +138,7 @@ internal static class StreamingCompiler
             {
                 var packed = FragBundleWriter.PackChunkToFile(scene, bucket,
                     FragBundleWriter.BuildSamplesByElement(scene), Path.Combine(directory, file), file,
-                    index, options.ZlibLevel, options.CancellationToken, options.CompactTriangles);
+                    index, options.ZlibLevel, options.CancellationToken, options.CompactTriangles, options.DeltaTriangles);
                 if (packed.Summary.Elements != scene.Elements.Count || packed.Summary.Samples != scene.Samples.Count)
                     throw new InvalidDataException("Incomplete geometry batch.");
                 return packed;

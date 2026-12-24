@@ -70,6 +70,9 @@ internal static class Program
                         _ => limits with { MaxOutputBytes = value * 1048576L },
                     };
                     break;
+                case "--delta-triangles":
+                    baseOpts.DeltaTriangles = true;
+                    goto case "--compact-triangles";
                 case "--compact-triangles":
                     baseOpts.CompactTriangles = true;
                     break;
@@ -176,7 +179,7 @@ internal static class Program
 
         if ((baseOpts.CompactTriangles || baseOpts.ShareShells) && baseOpts.SplitMode != SplitMode.Streaming)
         {
-            Console.Error.WriteLine("--compact-triangles and --share-shells require --streaming.");
+            Console.Error.WriteLine("--compact-triangles, --delta-triangles and --share-shells require --streaming.");
             return 1;
         }
 
@@ -329,6 +332,7 @@ internal static class Program
             UnitOverride = src.UnitOverride,
             ZlibLevel = src.ZlibLevel,
             CompactTriangles = src.CompactTriangles,
+            DeltaTriangles = src.DeltaTriangles,
             ShareShells = src.ShareShells,
             MaxParallelChunks = src.MaxParallelChunks,
             MaxDecompressedStreamBytes = src.MaxDecompressedStreamBytes,
@@ -392,6 +396,7 @@ internal static class Program
               --max-ram-gb <N>         Windows worker commit limit in GiB (default: 6)
               --min-free-gb <N>        Reserve on system and output volumes in GiB (default reserve: 10 GB)
               --max-output-mb <N>      Maximum published output per model in MiB (optional)
+              --delta-triangles        Write P6 delta chunks (implies compact, streaming only)
               --compact-triangles      Write P5 chunks for compatible viewers (streaming only)
               --share-shells           Reuse exact meshes across adjacent streaming batches
               --streaming              Experimental owner-batched DbCache bundle

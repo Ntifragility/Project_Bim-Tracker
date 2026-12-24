@@ -35,7 +35,7 @@ internal static class CompactTriangles
     }
 
     internal static bool TryWrite(ReadOnlySpan<byte> raw, List<Vector> vectors, string path,
-        CompressionLevel level, CancellationToken token)
+        CompressionLevel level, CancellationToken token, bool delta = false)
     {
         if (raw.Length > MaxRaw || vectors.Count == 0) return false;
         int cursor = 0;
@@ -51,7 +51,7 @@ internal static class CompactTriangles
                 if (writer == null)
                 {
                     token.ThrowIfCancellationRequested();
-                    writer = Open(path, level, raw);
+                    writer = Open(path, level, raw, delta);
                 }
                 Literal(writer, raw[cursor..start]);
                 int rows = start + 4 * count + gap;
@@ -63,7 +63,9 @@ internal static class CompactTriangles
                 for (int j = 0; j < count; j++)
                 {
                     if ((j & 8191) == 0) token.ThrowIfCancellationRequested();
-                    writer.Write(raw.Slice(rows + j * stride + 12, stride == 20 ? 6 : 12));
+                    int at = rows + j * stride + 12;
+                    if (!delta || j == 0) writer.Write(raw.Slice(at, stride == 20 ? 6 : 12));
+                    else WriteDelta(writer, raw, at, stride);
                 }
                 cursor = rows + count * stride;
             }
@@ -74,12 +76,31 @@ internal static class CompactTriangles
         finally { writer?.Dispose(); }
     }
 
-    private static BinaryWriter Open(string path, CompressionLevel level, ReadOnlySpan<byte> raw)
+    // Subtract each corner independently, wrapping at its original unsigned width.
+    private static void WriteDelta(BinaryWriter writer, ReadOnlySpan<byte> raw, int at, int stride)
+    {
+        Span<byte> encoded = stackalloc byte[12];
+        int width = stride == 20 ? 2 : 4;
+        for (int k = 0; k < 3 * width; k += width)
+        {
+            int p = at + k;
+            if (width == 2)
+            {
+                int diff = BinaryPrimitives.ReadUInt16LittleEndian(raw[p..])
+                    - BinaryPrimitives.ReadUInt16LittleEndian(raw[(p - stride)..]);
+                BinaryPrimitives.WriteUInt16LittleEndian(encoded[k..], unchecked((ushort)diff));
+            }
+            else BinaryPrimitives.WriteInt32LittleEndian(encoded[k..], unchecked(Read(raw, p) - Read(raw, p - stride)));
+        }
+        writer.Write(encoded[..(3 * width)]);
+    }
+
+    private static BinaryWriter Open(string path, CompressionLevel level, ReadOnlySpan<byte> raw, bool delta)
     {
         var file = File.Create(path);
         try
         {
-            file.Write("P5T1"u8);
+            file.Write(delta ? "P6T1"u8 : "P5T1"u8);
             Span<byte> length = stackalloc byte[4];
             BinaryPrimitives.WriteInt32LittleEndian(length, raw.Length);
             file.Write(length);
