@@ -38,9 +38,20 @@ if ($LASTEXITCODE) { throw 'Parity not verified' }
 The verifier reads one pair at a time and compares every restored byte, including
 geometry, winding, owners, materials, transforms, property values and relations.
 It checks manifest metadata, requires actual compact chunks and reports savings.
-A different adaptive batch split can invalidate exact pairing. If that happens,
-report unverified. If space permits, run a fresh control in a new folder with
-identical flags except --compact-triangles and retry. Never relax comparisons.
+When the manifests confirm different batch splits, report exact pairing as
+unavailable. Compare the two existing runs without recompiling:
+
+~~~powershell
+node --test p5-owners.test.mjs
+if ($LASTEXITCODE) { throw 'Verifier tests failed' }
+node --max-old-space-size=1536 verify-p5.mjs $baseline $out --semantic
+if ($LASTEXITCODE) { throw 'Semantic parity failed' }
+~~~
+
+This mode checks every compact SHA-256 against its original raw payload and
+compares all resolved owners across batches. Only a complete match qualifies
+as semantic parity. Never dismiss a decoder error, matching-layout byte
+mismatch or owner mismatch. Keep the exact and semantic results separate.
 Do not compare the legacy small subset directly as the full-model control.
 
 ## Browser checks
