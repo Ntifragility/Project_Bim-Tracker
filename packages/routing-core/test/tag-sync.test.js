@@ -119,15 +119,18 @@ describe('tray/tag-sync golden vectors (spec/vectors/tray/supabase-sync.json)', 
     const { setupMockDom } = await import('../../ribbon-chrome/test/dom-mock.js');
     setupMockDom();
     const { createTrayRibbonDef } = await import('../../../src/ui/tray-adapter.js');
+    const { SUPABASE_SYNC_COMMANDS } = await import('../../../src/ui/supabase-sync.js');
 
     let scheduleExportCalls = 0;
     let dialogOpened = 0;
+    let busy = false;
     const mockApi = {
       getEffectiveTaggedElements: () => [{ modelId: 'm1', localId: 10, elementTag: 'CT01.01.01' }],
       exportTrayScheduleExcel: async () => {
         scheduleExportCalls += 1;
       },
       supabaseSync: {
+        isBusy: () => busy,
         openDialog: () => {
           dialogOpened += 1;
         },
@@ -150,8 +153,14 @@ describe('tray/tag-sync golden vectors (spec/vectors/tray/supabase-sync.json)', 
     const tagCommands = tagTab.groups.flatMap((g) => (g.columns || g.items || []).flat());
     const syncCmd = tagCommands.find((it) => it.id === 'tray.sync-supabase');
     const pushCmd = tagCommands.find((it) => it.id === 'tray.supabase-push');
-    assert.equal(syncCmd.label, 'From DB');
-    assert.equal(pushCmd.label, 'To DB');
+    assert.equal(syncCmd.label, SUPABASE_SYNC_COMMANDS.fromDb.label);
+    assert.equal(pushCmd.label, SUPABASE_SYNC_COMMANDS.toDb.label);
+    assert.equal(syncCmd.enabled(), true);
+    assert.equal(pushCmd.enabled(), true);
+    busy = true;
+    assert.equal(syncCmd.enabled(), false, 'Shared command descriptor disables button while sync is busy');
+    assert.equal(pushCmd.enabled(), false, 'Shared command descriptor disables push while sync is busy');
+    busy = false;
 
     const systemsTab = def.tabs.find((t) => t.id === 'systems');
     const exportCmd = systemsTab.groups

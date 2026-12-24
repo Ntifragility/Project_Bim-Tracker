@@ -1,17 +1,33 @@
 # Improvements — December
 
-## To-Do
+## Completed (Low-Risk / Zero-Feature-Loss Batch)
 
-### 1. Centralize Supabase Sync UI Command Descriptors (Command Pattern)
-- **Problem:** Three UI surfaces (`src/ui/tray-adapter.js`, `src/ui/tagging-aux-bar.js`, `src/ui/supabase-sync.js`) each hardcode their own button labels, tooltips, and click bindings for the same Supabase sync actions (`From DB`, `To DB`, `DB Settings`), causing label drift and multi-file edits for simple renames.
-- **Target design:**
-  - Export a single canonical command descriptor map (e.g. `SUPABASE_SYNC_COMMANDS`) from `src/ui/supabase-sync.js` (or a shared command registry) defining `{ id, label, tooltip, run }` once per action.
-  - Have the Ribbon (`src/ui/tray-adapter.js`), Sequence Tagging Bar (`src/ui/tagging-aux-bar.js`), and Supabase Settings Modal (`src/ui/supabase-sync.js`) all consume those descriptors directly.
-  - Optionally propagate shared `busy`/disabled state across all 3 surfaces while a sync or push is in flight.
-- **Done criteria:** Renaming a Supabase action label or tooltip requires editing 1 file only, and all 3 UI surfaces stay automatically in sync.
+- [x] **1. Centralize Supabase Sync UI Command Descriptors (Command Pattern)**
+  - Exported `SUPABASE_SYNC_COMMANDS` (`fromDb`, `toDb`, `settings`) from `src/ui/supabase-sync.js`.
+  - Wired Ribbon (`src/ui/tray-adapter.js`), Sequence Tagging Bar (`src/ui/tagging-aux-bar.js`), and Supabase Settings Modal (`src/ui/supabase-sync.js`) to consume those single descriptors, including shared `isBusy()` button disabling while network requests are in flight.
+- [x] **2. Parameterized Shared `Model` Ribbon Tab (`createSharedModelTab`)**
+  - Extracted `packages/ribbon-chrome/src/shared-model-tab.js` so Cable Tray and Conduit Takeoff share one visual `Model` tab definition (`Source`, `Views`, `Visibility`) while preserving every existing `tray.*` and `conduit.*` command ID, group ID, keytip, and handler 1:1.
+- [x] **3. Lazy-Load `excel-io` on Demand in Cable Tray**
+  - Switched `src/ui/excel-panel.js`, `src/ui/tagging-aux-bar.js`, and `src/ui/tagging-panel.js` to dynamic `await import('excel-io')` on click/upload, splitting SheetJS out of Cable Tray's initial startup bundle without touching `three` / `@thatopen` / WebWorker chunking.
+- [x] **4. Git Ignore `scratch/`**
+  - Added `scratch/` to `.gitignore` so working trees stay clean.
 
-### 2. Evaluate Consolidating the Two IFC → `.frag` Compilers
-- **Current state:** The repo currently maintains two separate IFC → `.frag` converters:
-  1. `scripts/convert-ifc-to-frag.mjs` (Node.js + `web-ifc` WASM): older local dev-server helper invoked by `packages/viewer-core/src/vite-plugin.js` (`/covillaf/convert-frag/*`) to produce a single `.frag` file. Requires Node.js and still hits WASM's ~2–4 GB heap ceiling.
-  2. `tools/ifc2frag-cpp/` (`tools/ifc2frag-cpp/build/ifc2frag.exe`, native 64-bit C++): standalone Windows desktop compiler with no Node.js dependency, no WASM RAM cap, and `.fragbundle` spatial/category chunking (`--split-by-storey` / `--split-by-category`) for 60 FPS streaming.
-- **Decision to revisit:** Check whether it is worth keeping both or retiring `scripts/convert-ifc-to-frag.mjs` (e.g., having `vite-plugin.js` shell out to `ifc2frag.exe` when present or relying strictly on in-browser `< 200 MB` + `ifc2frag.exe` `>= 200 MB`) to reduce maintenance and parity drift.
+---
+
+## Deferred / Guarded Backlog (With Risk Notes)
+
+### 1. Evaluate Consolidating the Two IFC → `.frag` Compilers (Do NOT delete blindly)
+- **Current state:**
+  1. `scripts/convert-ifc-to-frag.mjs` (Node.js + `web-ifc` WASM): invoked by `packages/viewer-core/src/vite-plugin.js` (`/covillaf/convert-frag/*`), which is still called by `engine.convertAndLoadLargeIfc` and `#convert-frag-input` in both apps during local dev.
+  2. `tools/ifc2frag-cpp/` (`tools/ifc2frag-cpp/build/ifc2frag.exe`, native 64-bit C++): standalone Windows desktop compiler with `.fragbundle` spatial/category chunking (`--split-by-storey` / `--split-by-category`) for 60 FPS streaming.
+- **Safety guard:** Never delete `scripts/convert-ifc-to-frag.mjs` unless `vite-plugin.js` is first updated to invoke `ifc2frag.exe` behind `/covillaf/convert-frag/*`.
+
+### 2. Add a Lightweight Browser Smoke Test (Playwright)
+- Add one read-only E2E smoke spec that opens Cable Tray and Conduit Takeoff, clicks each Ribbon tab, and asserts zero console/page errors.
+
+### 3. Extract Pure Math Helpers Only from Large Controllers
+- `conduit-takeoff/src/drawing-tool.js` (1,600+ lines) and `packages/viewer-core/src/section-controller.js` (1,600+ lines) hold tight stateful closures. Only extract stateless pure math helpers when refactoring; do not split live pointer/closure state without dedicated integration tests.
+
+### 4. Stale Worktree & Remote Branch Cleanup (Owner Action)
+- Desktop worktrees `wt-conduit`, `wt-tray`, and `wt-viewer` are clean (`0` uncommitted files); `wt-svf2-lite` has an untracked `migration.md` — inspect before removing.
+- Enable GitHub **Settings → General → Automatically delete head branches** to prevent merged PR branches from accumulating.
