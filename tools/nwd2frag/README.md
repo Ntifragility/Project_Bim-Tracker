@@ -248,3 +248,12 @@ corresponding triangle indices with exact unsigned wraparound. It keeps
 the P5 fallback and digest checks. The updated viewer reads legacy, P5 and
 P6 chunks on localhost or HTTPS. Older viewers need the previous output
 flags. See [P6 validation](P6_VALIDATION.md) before deployment.
+
+## P7 lossless compression (CLI preview)
+
+Use `nwd2frag.exe model.nwd --streaming --share-shells --brotli-triangles --out-dir new.fragbundle`.
+P7 uses the P6 triangle representation and Brotli compression in .p7frag
+chunks. The Brotli setting is fixed. The zlib level still applies to
+standard fallback chunks. Use a new output folder and the updated viewer
+with its bundled WebAssembly file on HTTPS or localhost. Older viewers
+need their original output flags. See [P7 validation](P7_VALIDATION.md).

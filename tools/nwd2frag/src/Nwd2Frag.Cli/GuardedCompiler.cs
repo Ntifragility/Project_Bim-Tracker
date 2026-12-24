@@ -123,7 +123,8 @@ internal static class GuardedCompiler
                     new DirectoryInfo(output.DirectoryPath).EnumerateFiles()
                         .Where(f => f.Extension.Equals(".frag", StringComparison.OrdinalIgnoreCase)
                             || f.Extension.Equals(".p5frag", StringComparison.OrdinalIgnoreCase)
-                            || f.Extension.Equals(".p6frag", StringComparison.OrdinalIgnoreCase) || f.Name == "manifest.json")
+                            || f.Extension.Equals(".p6frag", StringComparison.OrdinalIgnoreCase)
+                            || f.Extension.Equals(".p7frag", StringComparison.OrdinalIgnoreCase) || f.Name == "manifest.json")
                         .Sum(f => f.Length) > max)
                     throw new IOException($"Output exceeds the configured {max / 1048576.0:F2} MiB limit.");
             }

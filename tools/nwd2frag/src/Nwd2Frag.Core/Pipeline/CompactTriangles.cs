@@ -35,9 +35,10 @@ internal static class CompactTriangles
     }
 
     internal static bool TryWrite(ReadOnlySpan<byte> raw, List<Vector> vectors, string path,
-        CompressionLevel level, CancellationToken token, bool delta = false)
+        CompressionLevel level, CancellationToken token, bool delta = false, bool brotli = false)
     {
         if (raw.Length > MaxRaw || vectors.Count == 0) return false;
+        delta |= brotli;
         int cursor = 0;
         BinaryWriter? writer = null;
         try
@@ -51,7 +52,7 @@ internal static class CompactTriangles
                 if (writer == null)
                 {
                     token.ThrowIfCancellationRequested();
-                    writer = Open(path, level, raw, delta);
+                    writer = Open(path, level, raw, delta, brotli);
                 }
                 Literal(writer, raw[cursor..start]);
                 int rows = start + 4 * count + gap;
@@ -95,17 +96,19 @@ internal static class CompactTriangles
         writer.Write(encoded[..(3 * width)]);
     }
 
-    private static BinaryWriter Open(string path, CompressionLevel level, ReadOnlySpan<byte> raw, bool delta)
+    private static BinaryWriter Open(string path, CompressionLevel level, ReadOnlySpan<byte> raw, bool delta, bool brotli)
     {
         var file = File.Create(path);
         try
         {
-            file.Write(delta ? "P6T1"u8 : "P5T1"u8);
+            file.Write(brotli ? "P7T1"u8 : delta ? "P6T1"u8 : "P5T1"u8);
             Span<byte> length = stackalloc byte[4];
             BinaryPrimitives.WriteInt32LittleEndian(length, raw.Length);
             file.Write(length);
             file.Write(SHA256.HashData(raw));
-            return new BinaryWriter(new BufferedStream(new ZLibStream(file, level), 65536));
+            Stream codec = brotli ? new BrotliStream(file, CompressionLevel.Optimal)
+                : new ZLibStream(file, level);
+            return new BinaryWriter(new BufferedStream(codec, 65536));
         }
         catch { file.Dispose(); throw; }
     }

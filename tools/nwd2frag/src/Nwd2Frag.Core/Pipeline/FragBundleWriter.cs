@@ -154,7 +154,7 @@ public static class FragBundleWriter
         int chunkIndex,
         int zlibLevel,
         CancellationToken cancellationToken,
-        bool compactTriangles = false, bool deltaTriangles = false)
+        bool compactTriangles = false, bool deltaTriangles = false, bool brotliTriangles = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -293,7 +293,7 @@ public static class FragBundleWriter
         var builder = new FlatBufferBuilder((int)est);
 
         // 1. Build Shells
-        List<CompactTriangles.Vector>? vectors = compactTriangles || deltaTriangles ? [] : null;
+        List<CompactTriangles.Vector>? vectors = compactTriangles || deltaTriangles || brotliTriangles ? [] : null;
         var shellOffsets = new Offset<Shell>[cShellOrigIndices.Count];
         for (int i = 0; i < cShellOrigIndices.Count; i++)
         {
@@ -549,11 +549,11 @@ public static class FragBundleWriter
         // 6. Zlib-compress FlatBuffer directly to file
         var rawSegment = builder.DataBuffer.ToArraySegment(builder.DataBuffer.Position, builder.Offset);
         ulong rawBytes = (ulong)rawSegment.Count;
-        string suffix = deltaTriangles ? ".p6frag" : ".p5frag";
+        string suffix = brotliTriangles ? ".p7frag" : deltaTriangles ? ".p6frag" : ".p5frag";
         string compactPath = Path.ChangeExtension(outputPath, suffix);
         ulong compBytes;
         if (vectors != null && CompactTriangles.TryWrite(rawSegment.AsSpan(), vectors, compactPath,
-            Compression(zlibLevel), cancellationToken, deltaTriangles))
+            Compression(zlibLevel), cancellationToken, deltaTriangles, brotliTriangles))
         {
             fileName = Path.ChangeExtension(fileName, suffix);
             compBytes = (ulong)new FileInfo(compactPath).Length;
@@ -645,7 +645,9 @@ public static class FragBundleWriter
             sb.AppendLine($"      \"id\": \"{PropertyProjector.JsonEscape(ch.Id)}\",");
             sb.AppendLine($"      \"name\": \"{PropertyProjector.JsonEscape(ch.Name)}\",");
             sb.AppendLine($"      \"file\": \"{PropertyProjector.JsonEscape(ch.File)}\",");
-            if (ch.File.EndsWith(".p6frag", StringComparison.Ordinal))
+            if (ch.File.EndsWith(".p7frag", StringComparison.Ordinal))
+                sb.AppendLine("      \"encoding\": \"P7T1\",");
+            else if (ch.File.EndsWith(".p6frag", StringComparison.Ordinal))
                 sb.AppendLine("      \"encoding\": \"P6T1\",");
             else if (ch.File.EndsWith(".p5frag", StringComparison.Ordinal))
                 sb.AppendLine("      \"encoding\": \"P5T1\",");

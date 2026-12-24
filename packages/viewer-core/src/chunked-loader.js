@@ -647,7 +647,8 @@ export function createChunkedModelManager({
     notify();
     try {
       const bundle = activeManifest;
-      const encoding = chunk.file.endsWith(".p6frag") ? "P6T1"
+      const encoding = chunk.file.endsWith(".p7frag") ? "P7T1"
+        : chunk.file.endsWith(".p6frag") ? "P6T1"
         : chunk.file.endsWith(".p5frag") ? "P5T1" : undefined;
       if ((chunk.encoding ?? undefined) !== encoding) throw new Error("Unsupported fragment encoding");
       const compact = !!encoding;

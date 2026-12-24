@@ -14,7 +14,9 @@ public class CompactTests
     [InlineData(65540, false)]
     [InlineData(64, true)]
     [InlineData(65540, true)]
-    public void PackedChunkMatchesOriginal(int vertices, bool delta)
+    [InlineData(64, true, true)]
+    [InlineData(65540, true, true)]
+    public void PackedChunkMatchesOriginal(int vertices, bool delta, bool brotli = false)
     {
         var scene = new NormalizedScene { SourceFileName = "synthetic.nwd", MaxLocalId = 2 };
         scene.Elements.Add(new() { LocalId = 1, Name = "Panel", PartitionName = "", Category = "Panel" });
@@ -34,8 +36,8 @@ public class CompactTests
             {
                 var (chunk, _) = FragBundleWriter.PackChunkToFile(scene, bucket,
                     FragBundleWriter.BuildSamplesByElement(scene), Path.Combine(folder.FullName, name),
-                    name, 0, 1, default, compact, compact && delta);
-                Assert.Equal(compact, chunk.File.EndsWith(delta ? ".p6frag" : ".p5frag", StringComparison.Ordinal));
+                    name, 0, 1, default, compact, compact && delta, compact && brotli);
+                Assert.Equal(compact, chunk.File.EndsWith(brotli ? ".p7frag" : delta ? ".p6frag" : ".p5frag", StringComparison.Ordinal));
                 return File.ReadAllBytes(Path.Combine(folder.FullName, chunk.File));
             }
             byte[] standard = Pack("original.frag", false), file = Pack("candidate.frag", true);
@@ -43,10 +45,12 @@ public class CompactTests
             using var src = new ZLibStream(new MemoryStream(standard), CompressionMode.Decompress);
             using var raw = new MemoryStream();
             src.CopyTo(raw);
-            Assert.Equal(delta ? "P6T1"u8.ToArray() : "P5T1"u8.ToArray(), file[..4]);
+            Assert.Equal(brotli ? "P7T1"u8.ToArray() : delta ? "P6T1"u8.ToArray() : "P5T1"u8.ToArray(), file[..4]);
             Assert.Equal(raw.Length, BitConverter.ToInt32(file, 4));
             Assert.Equal(SHA256.HashData(raw.ToArray()), file[8..40]);
-            using var z = new ZLibStream(new MemoryStream(file, 40, file.Length - 40), CompressionMode.Decompress);
+            using var payload = new MemoryStream(file, 40, file.Length - 40);
+            using Stream z = brotli ? new BrotliStream(payload, CompressionMode.Decompress)
+                : new ZLibStream(payload, CompressionMode.Decompress);
             using var commands = new BinaryReader(z);
             using var output = new MemoryStream();
             using var writer = new BinaryWriter(output);
