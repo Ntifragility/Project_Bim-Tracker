@@ -15,8 +15,7 @@ import {
   normalizeUniqueTagKey,
 } from '../tagging/tag-sync.js';
 
-const STORAGE_KEY = 'covillaf:traySupabaseConfig';
-const SESSION_STORAGE_KEY = 'covillaf:trayCentralSession';
+const LEGACY_STORAGE_KEY = 'covillaf:traySupabaseConfig';
 
 /**
  * Canonical command descriptors shared across all UI surfaces:
@@ -66,42 +65,13 @@ function readEnvDefaults() {
   };
 }
 
-function readStoredSettings() {
+function readLegacyStoredSettings() {
   if (typeof localStorage === 'undefined') return {};
   try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    const parsed = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY) || '{}');
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
     return {};
-  }
-}
-
-function writeStoredSettings(settings) {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-  } catch {
-    /* noop */
-  }
-}
-
-function readStoredSession() {
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const parsed = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || 'null');
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredSession(session) {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    if (!session) localStorage.removeItem(SESSION_STORAGE_KEY);
-    else localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-  } catch {
-    /* noop */
   }
 }
 
@@ -126,10 +96,13 @@ export function initSupabaseSync(
   let busy = false;
   let activeAbort = null;
   let cancelledByUser = false;
-  let sessionState = readStoredSession();
+  const legacyInitial = readLegacyStoredSettings();
+  let conflictModePref = legacyInitial.conflictMode === 'fill-empty' ? 'fill-empty' : 'prefer-remote';
+  let deriveEscAccPref = legacyInitial.deriveEscAccWhenBlank !== false;
+  let sessionState = null;
   let authorizedConnections = [];
-  let activeConnectionId = sessionState?.confirmedConnectionId || '';
-  let confirmedBrowserConnectionId = sessionState?.confirmedConnectionId || '';
+  let activeConnectionId = '';
+  let confirmedBrowserConnectionId = '';
   let pendingActionAfterAuth = null; // { kind: 'pull' | 'push' | 'test', allowReplay: boolean }
   const knownSessionTags = new Map();
 
@@ -184,32 +157,31 @@ export function initSupabaseSync(
   }
 
   function hasLegacyCredentials() {
-    const stored = readStoredSettings();
+    const stored = readLegacyStoredSettings();
     return Boolean(stored.url || stored.anonKey);
   }
 
   function clearLegacyCredentials() {
-    const stored = readStoredSettings();
-    if (!stored || typeof stored !== 'object') return false;
-    const cleaned = {
-      conflictMode: stored.conflictMode === 'fill-empty' ? 'fill-empty' : 'prefer-remote',
-      deriveEscAccWhenBlank: stored.deriveEscAccWhenBlank !== false,
-    };
-    writeStoredSettings(cleaned);
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+      } catch {
+        /* noop */
+      }
+    }
     if (legacyNoticeEl) legacyNoticeEl.style.display = 'none';
     return true;
   }
 
   function getConfig() {
-    const stored = readStoredSettings();
     const activeConn = getActiveConnection();
     return {
       centralUrl: resolvedCentral.centralUrl,
       publishableKey: resolvedCentral.publishableKey,
       connectionId: activeConnectionId,
       projectCode: activeConn?.projectCode || '',
-      conflictMode: stored.conflictMode === 'fill-empty' ? 'fill-empty' : 'prefer-remote',
-      deriveEscAccWhenBlank: stored.deriveEscAccWhenBlank !== false,
+      conflictMode: conflictModePref,
+      deriveEscAccWhenBlank: deriveEscAccPref,
     };
   }
 
@@ -229,6 +201,7 @@ export function initSupabaseSync(
   }
 
   function persistSession(nextSession, confirmedId = confirmedBrowserConnectionId) {
+    // Session lives strictly in memory; nothing is ever written to localStorage.
     sessionState = nextSession
       ? {
           accessToken: nextSession.accessToken,
@@ -238,33 +211,22 @@ export function initSupabaseSync(
           confirmedConnectionId: confirmedId || '',
         }
       : null;
-    writeStoredSession(sessionState);
   }
 
   function saveConfig(next = {}) {
-    const current = getConfig();
-    const merged = {
-      conflictMode:
-        (next.conflictMode ?? current.conflictMode) === 'fill-empty' ? 'fill-empty' : 'prefer-remote',
-      deriveEscAccWhenBlank:
-        next.deriveEscAccWhenBlank !== undefined
-          ? Boolean(next.deriveEscAccWhenBlank)
-          : current.deriveEscAccWhenBlank,
-    };
-    writeStoredSettings(merged);
+    if (next.conflictMode !== undefined) {
+      conflictModePref = next.conflictMode === 'fill-empty' ? 'fill-empty' : 'prefer-remote';
+    }
+    if (next.deriveEscAccWhenBlank !== undefined) {
+      deriveEscAccPref = Boolean(next.deriveEscAccWhenBlank);
+    }
     api.taggingAuxBar?.syncUi?.();
     api.refreshRibbon?.();
     return getConfig();
   }
 
   function clearConfig() {
-    if (typeof localStorage !== 'undefined') {
-      try {
-        localStorage.removeItem(STORAGE_KEY);
-      } catch {
-        /* noop */
-      }
-    }
+    clearLegacyCredentials();
     api.taggingAuxBar?.syncUi?.();
     api.refreshRibbon?.();
   }

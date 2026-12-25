@@ -278,9 +278,16 @@ describe('supabase-sync Stage 1 feedback & toast wrapper', () => {
     assert.equal(unauth.reason, 'auth-required');
 
     // Sign in -> preselects c-ro from preferences, requires first-use confirmation
+    let writeCalls = 0;
+    const origSetItem = globalThis.localStorage.setItem;
+    globalThis.localStorage.setItem = (...args) => {
+      writeCalls += 1;
+      return origSetItem(...args);
+    };
     await sync.signIn('eng@example.com', 'secret');
     assert.equal(sync.isSignedIn(), true);
     assert.equal(sync.getActiveConnection().id, 'c-ro');
+    assert.equal(writeCalls, 0, 'Nothing must be written to localStorage');
 
     const needsConfirm = await sync.synchronize({ openSettingsIfMissing: false });
     assert.equal(needsConfirm.reason, 'confirmation-required');
