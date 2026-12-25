@@ -591,6 +591,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       return false;
     }
 
+    if (api.rejectTagConflict?.(result.assignments)) return false;
     if (clearRedo) redoStack.length = 0;
 
     const snapshotEntries = [];
@@ -803,14 +804,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       return unassignElements(elements);
     }
 
-    const effective = api.getEffectiveTaggedElements?.() || [];
-    const peerWithSameTag = effective.find(
-      (item) =>
-        String(item.elementTag || item.componentId || '')
-          .trim()
-          .toUpperCase() === cleanTag.toUpperCase(),
-    );
-
+    if (api.rejectTagConflict?.(elements.map(el => ({...el, elementTag: cleanTag})))) return false;
     const snapshotEntries = [];
     for (const element of elements) {
       if (!element?.modelId || element.localId === undefined) continue;
@@ -821,7 +815,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         ? String(systemTag ?? '').trim()
         : String(systemTag ?? '').trim() ||
           base?.systemTag ||
-          peerWithSameTag?.systemTag ||
+
           cleanTag.replace(/[.\-_]?\d+$/, '').replace(/[.\-_]+$/, '') ||
           cleanTag;
       const seqMatch = cleanTag.match(/(\d+)$/);
@@ -842,9 +836,9 @@ export function initTaggingAuxBar(ctx, dom, api) {
         sequenceNumber: derivedSeq,
         plano: base?.plano || '',
         rev: base?.rev || '',
-        subTipo: base?.subTipo || peerWithSameTag?.subTipo || '',
-        escAcc: base?.escAcc || peerWithSameTag?.escAcc || autoEscAcc || '',
-        tension: base?.tension || peerWithSameTag?.tension || '',
+        subTipo: base?.subTipo || '',
+        escAcc: base?.escAcc || autoEscAcc || '',
+        tension: base?.tension || '',
         tipoMaterial: base?.tipoMaterial || '',
         source: 'pending',
         delete: false,
@@ -875,7 +869,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     statusText =
       snapshotEntries.length === 1
         ? `Updated tag on #${snapshotEntries[0].localId} → ${cleanTag}`
-        : `Assigned shared UNIQUE TAG ${cleanTag} to ${snapshotEntries.length} elements`;
+        : `Assigned UNIQUE TAG ${cleanTag} to ${snapshotEntries.length} elements`;
     commitProjection({ tone: 'success' });
     return true;
   }
@@ -954,6 +948,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       entries.push({ key, modelId: el.modelId, localId: Number(el.localId), previous, applied, clearedTag });
     }
     if (!entries.length) return false;
+    if (patch.elementTag !== undefined && api.rejectTagConflict?.(entries.map(e => e.applied))) return false;
     for (const {key, applied, clearedTag} of entries) {
       if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);

@@ -1,16 +1,16 @@
-# Antigravity QA · Round 3 — BIM Tracker Cable Tray Viewer
+# Antigravity QA · Round 4 — BIM Tracker Cable Tray Viewer
 
-**Release gate** — Run the five checks in 3A first, then repeat the original regression scenarios below them. Run the full 15-case matrix afterward. Treat every earlier result as a baseline. Any wrong-target write, ghost selection or lost property blocks release.
+**Release gate** — Run 3A first, then 3B and 3C. Run the full 15-case matrix afterward. Treat every earlier result as a baseline. Any wrong-target write, ghost selection or lost property blocks release.
 
 **Assignment** — Test the current local changes, reproduce any remaining bugs, and return a report with evidence. Keep the implementation unchanged. Prioritize wrong-target edits, missing trays in PLANO results and unintended property changes. Run the actual browser workflow even if every automated test passes.
 
 ## 1. Test the right build
 
 - Windows project folder — `C:\Users\Marco Villafuerte\Desktop\Project_Bim_Tracker`
-- Expected branch — `app/tray-family-sync` based on `5000776`. **The implementation includes uncommitted and untracked files.** A clean GitHub clone or checkout of main does not contain this work. If testing elsewhere, obtain a full working-tree snapshot including new source files, specs and tests. Exclude credentials.
+- Expected branch — `app/tray-tag-integrity` based on `05f2e5f`. **The implementation includes uncommitted and untracked files.** A clean GitHub clone or checkout of main does not contain this work. If testing elsewhere, obtain a full working-tree snapshot including new source files, specs and tests. Exclude credentials.
 - Use the tray web app from source. No DLL required. Do not pull, reset, clean, stash, commit or push. Record any differences from this baseline.
-- Use an isolated browser profile and disposable IFC copies. Allow local IndexedDB session storage. Keep external sync, remote database writes and Excel bridge services disconnected. Do not overwrite original models, credentials or existing user sessions.
-- Read `Improvement Christmas.md`, `docs/specs/tray/christmas-reliability.md` and `docs/specs/tray/family-sync.md`. Put the report and evidence outside the working tree. If a dependency, browser, model or tool is missing, record the blocked cases and continue independent checks.
+- Use an isolated browser profile and disposable IFC copies. Allow local IndexedDB session storage. Keep external services disconnected except for the authorized staging checks in DB1–DB2. Do not overwrite original models, credentials or existing user sessions.
+- Read `docs/specs/tray/tag-integrity.md`, `Improvement Christmas.md`, `docs/specs/tray/christmas-reliability.md` and `docs/specs/tray/family-sync.md`. Put the report and evidence outside the working tree. If a dependency, browser, model or tool is missing, record the blocked cases and continue independent checks.
 
 ## 2. Automated checks and launch
 
@@ -22,7 +22,7 @@ git status -sb
 git rev-parse HEAD
 node --version
 npm --version
-node --test --test-force-exit packages/routing-core/test/selection-concurrency.test.js packages/routing-core/test/christmas-reliability.test.js packages/routing-core/test/tray-family.test.js packages/routing-core/test/tag-finder-context-menu.test.js
+node --test --test-force-exit packages/routing-core/test/tag-integrity.test.js packages/routing-core/test/selection-concurrency.test.js packages/routing-core/test/christmas-reliability.test.js packages/routing-core/test/tray-family.test.js packages/routing-core/test/tag-finder-context-menu.test.js
 npm test
 py -3.11 scripts/check-boundaries.py
 git diff --check
@@ -30,7 +30,7 @@ $qaBuild = Join-Path $env:TEMP ('tray-qa-' + [guid]::NewGuid())
 npm run build:tray -- --outDir "$qaBuild"
 ```
 
-The previous local run passed 269 JavaScript tests (20 targeted), the tray production build and the boundary check. Cargo and the optional tray WASM binding were unavailable. Record the actual backend and any warnings. Do not infer browser results from the Node suite.
+The previous local run passed 278 JavaScript tests, the tray production build and the boundary check. Cargo and the optional tray WASM binding were unavailable. Record the actual backend and any warnings. Do not infer browser results from the Node suite.
 
 Start the tray server from the project root in a separate terminal. Use the installed Vite binary to avoid rebuilding unrelated WASM assets.
 
@@ -55,7 +55,7 @@ node scripts/tray-selection-qa.mjs
 $LASTEXITCODE
 ```
 
-Set `TRAY_PORT` to the server's actual port. Save the log and exit code. The script creates two synthetic models from the survey fixture, runs in its own headless Chrome session and closes that session. It also creates a 100-tray cohort for same-profile IndexedDB recovery. It checks first Escape, delayed pick cancellation, redo protection, pending Family Sync, 100 clear cycles, edits, navigation, tag restoration, export counts and canvas clicks. A zero exit code covers only its assertions. Continue in a separate visible Chrome session with independent fixtures. If Chrome automation is blocked, record the reason and proceed with manual tests.
+Set `TRAY_PORT` to the server's actual port. Save the log and exit code. The script creates two synthetic models from the survey fixture, runs in its own headless Chrome session and closes that session. It also creates a 100-tray cohort for same-profile IndexedDB recovery. It checks first Escape, delayed pick cancellation, redo protection, pending Family Sync, 100 clear cycles, edits, navigation, tag restoration, export counts and canvas clicks. It also checks duplicate rejection and Locate after reload. A zero exit code covers only its assertions. Continue in a separate visible Chrome session with independent fixtures. If Chrome automation is blocked, record the reason and proceed with manual tests.
 
 ## 3. Prepare fixtures
 
@@ -65,7 +65,28 @@ Record the starting values for each sample using model plus local ID, and Global
 
 Start with Click-to-Tag, Highlight Tagged, Hide Tagged, isolation, ruler and section tools off. Clear search text and dropdown filters. Enable each setting separately when requested. Reset to the original fixture between independent cases.
 
-## 3A. Round 3 priority retests
+## 3A. Round 4 release checks — tag integrity, export and keyboard
+
+Use a disposable copy of `Desktop/P22114 - AREA HUMEDA (INGENIERIA)_edited.ifc` for real-model checks if available. Keep it local. Use separately prepared synthetic fixtures for deliberate collisions and all database tests. Record evidence per ID. Never carry over a prior PASS.
+
+| ID | Action and acceptance criteria |
+|---|---|
+| K1 | In visible Chrome, physically type an email using the affected keyboard layout and AltGr combination. Continue typing, backspace and tab to password. Repeat in Properties and filters. No swallowed characters or KeyTips. Verify Alt and Escape still work outside editors. Record layout. Automated events alone leave physical testing BLOCKED. |
+| U1 | Give tray A the tag QA-01. On B in the same IFC try QA-01 and a padded lowercase variant through Properties and manual tagging. Try a shared tag on a multi-selection. Reject the entire conflicting edit without changing other fields, sequence or undo history. Reapplying A’s own tag and sharing System Tag remain legal. |
+| U2 | Exercise Click-to-Tag, sequential and batch tagging, system rename and regeneration against occupied IDs. Require unique results or atomic rejection. Clear a tag, reuse it, then undo and redo. Check saved versus pending ownership after reload. |
+| V1 | Open a copy with a pre-existing duplicate. Validate Tags and attempt unified export independently. Both must show a visible report with the tag and each model/local ID. Export must produce no file. Use Locate on each entry to verify selection, zoom and Properties. Clear or retag one, revalidate, then export and reopen in a clean profile. Verify correction by GlobalId. Repeat with the real model and record its actual findings. |
+| V2 | With a disposable local spreadsheet and system-tag column selected, test duplicate and blank Excel rows. Require correct row numbers and a visible error. Remove the cause and confirm the report clears. Distinguish warnings from blocking errors. |
+| X2 | Export one IFC containing both tagged and blank UNIQUE TAGs, then an entirely untagged IFC with a PLANO edit. Include a previously saved tag cleared in Properties. Reopen each download without session restore. Blank tags stay blank, unaffected System Tag, PLANO, REV and SUB_TIPO survive. Blank tags alone never block unified IFC export. |
+| M1 | Load two IFCs sharing a local ID and a normalized UNIQUE TAG. Each independently valid IFC must remain exportable. Verify Locate distinguishes models. A shared registry must reject ambiguous sync in both directions. |
+
+### Live Supabase checks
+
+Only use an explicitly authorized, disposable staging project with synthetic tags and a dedicated account. Verify destination before either operation. Never use production, expose credentials, approve unrelated deletions or change policies. If unavailable, mark live checks BLOCKED and continue offline. Report mocked results separately.
+
+- **DB1** — With one unique tag, push known SUB_TIPO, TENSION and ESC/ACC values. Verify the exact staging row. Change the synthetic baseline, pull and verify only the intended tray changes. Check undo and success feedback.
+- **DB2** — Repeat both directions with a legacy duplicate and the M1 pair. Require visible rejection, no registry data request or deletion, no merged row and no local change. Compare before/after snapshots and sanitized network evidence. Resolve the collision and retry. Restore only authorized disposable test data.
+
+## 3B. Previous priority regressions
 
 Start with a fresh visible Chrome profile. Run every case again. A previous PASS or a scripted result alone cannot establish an interactive PASS. Capture model ID, local ID, GlobalId, console errors and before/after values.
 
@@ -75,7 +96,7 @@ Start with a fresh visible Chrome profile. Run every case again. A previous PASS
 4. **S3 · Family Sync** — Select matches, type a new SUB_TIPO, then start a delayed replacement selection. Attempt Sync before it settles. Neither group may change. Reselect matches and sync deliberately. Only the intended SUB_TIPO values may change. Check undo and redo.
 5. **P2 · Session** — Follow P1 and P2 below. Wait for autosave and verify the IndexedDB entry. Reload the same origin and profile, reopening the same IFC if needed. Compare all 100 identities individually against the expected 85 A, 10 B and 5 blank. Keep the fresh-profile X1 export test separate.
 
-## 3B. Original regression scenarios
+## 3C. Original regression scenarios
 
 Recreate the original two models if available. Otherwise build two disposable tray IFCs with distinct GlobalIds, overlapping local ID 100, at least five selectable trays in total, and a mix of tagged and untagged trays. Record the real runtime IDs. Use a fresh session for export isolation. Repeat export after S3 to check for unintended pending records.
 
@@ -140,10 +161,10 @@ function traySnapshot() {
 
 For a missing tray, locate the first disagreement among saved IFC value, pending edit, effective record, filtered matches, requested selection, actual highlight and displayed Properties. Record the active filters, tool state, exact click order and elapsed time. For intermittent failures, report failures per attempt. Do not change source to make a test pass.
 
-Return a Markdown report named `Antigravity QA Results - Round 3.md` with the following sections.
+Return a Markdown report named `Antigravity QA Results - Round 4.md` with the following sections.
 
 1. **Verdict** — ready, blocked, or changes required. Wrong-target edits, lost data and unexpected retagging block release.
-   Include a five-row comparison of S3, S4, E2, X1 and T1 with the original symptom, new evidence and verdict. Mark a defect partially verified if only the script passed. Preserve both earlier reports. Include separate evidence for each 3A check.
+   Include a five-row comparison of S3, S4, E2, X1 and T1 with the original symptom, new evidence and verdict. Mark a defect partially verified if only the script passed. Preserve prior reports. Include separate evidence for K1, U1, U2, V1, V2, X2, M1, DB1 and DB2. Identify the tested revision and any differences from the PR. Separate functional readiness from pending PR CI.
 2. **Environment** — branch, commit, working-tree status, runtime, browser, backend, fixture description and commands run.
 3. **Results** — one row per ID with PASS, FAIL, BLOCKED or NOT RUN, expected versus observed behavior, and evidence. Separate automated from interactive coverage.
 4. **Defects** — severity, minimum reproduction, affected keys, before/after values, frequency, logs or screenshots, and suspected code location if supported.

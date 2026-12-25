@@ -627,6 +627,10 @@ export function initSupabaseSync(
       { openSettingsIfMissing },
       async ({ cfg, client, signal, requestEpoch }) => {
         const taggedElements = api.getEffectiveTaggedElements?.() || [];
+        if (api.rejectTagConflict?.([], true)) {
+          return { tone: 'error', toastMessage: 'Duplicate UNIQUE TAG', detailMessage: 'Resolve duplicate tags before sync.',
+            result: { ok: false, reason: 'duplicate-tag' } };
+        }
         if (taggedElements.length === 0) {
           return {
             tone: 'warning',
@@ -697,6 +701,10 @@ export function initSupabaseSync(
       async ({ cfg, client, signal }) => {
         captureKnownTags();
         const taggedElements = api.getEffectiveTaggedElements?.() || [];
+        if (api.rejectTagConflict?.([], true)) {
+          return { tone: 'error', toastMessage: 'Duplicate UNIQUE TAG', detailMessage: 'Resolve duplicate tags before sync.',
+            result: { ok: false, reason: 'duplicate-tag' } };
+        }
         const rows = extractRegistryUpsertRows(taggedElements, {
           deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
         });

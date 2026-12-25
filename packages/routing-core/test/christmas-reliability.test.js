@@ -135,3 +135,10 @@ test('system lookup skips revision-only records and respects pending overrides',
   const manager = initSystemManager(ctx, {}, {});
   assert.deepEqual(manager.findSystemMembers('QA').map(item => item.localId), [3]);
 });
+
+test('untagged IFC tray exports with independent annotations', () => {
+  const row = read(write(fixture, [{localId:1, elementTag:'', plano:'P3', subTipo:'900'}]).bytes).get(1);
+  assert.equal(row.plano, 'P3');
+  assert.equal(row.subTipo, '900');
+  assert.ok(!row.elementTag);
+});

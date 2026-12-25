@@ -19,7 +19,7 @@ try {
   p.on('console', (msg) => {
     if (msg.text().includes('[Unified IFC Export] Error')) errors.push(msg.text());
   });
-  await p.goto(origin);
+  await p.goto(origin, { waitUntil: 'domcontentloaded', timeout: 45000 });
   await p.waitForFunction(() => window.__TRAY_API__?.loadModel);
   const fixture = readFileSync('public/fixtures/survey-box.ifc', 'utf8')
     .replaceAll('IFCBUILDINGELEMENTPROXY', 'IFCCABLECARRIERSEGMENT')
@@ -280,6 +280,16 @@ try {
     ...Array(planoA).fill('A'),
   ]);
   console.log('IndexedDB reload restored 100 exact PLANO assignments');
+  await p.evaluate(() => {
+    const api = window.__TRAY_API__;
+    const [first, second] = [200, 201].map(localId => ({ modelId: 'Session.ifc', localId }));
+    if (!api.setElementsProperties([first], { elementTag: 'TEST-01' })) throw Error('First tag rejected');
+    if (api.setElementsProperties([second], { elementTag: ' test-01 ' })) throw Error('Duplicate accepted');
+    if (api.getEffectiveElementRecord(second.modelId, second.localId).elementTag) throw Error('Partial edit');
+  });
+  await p.locator('#tag-validation-issues button').first().waitFor();
+  await p.locator('#tag-validation-issues button').first().click();
+  await p.waitForFunction(() => window.__TRAY_API__.getSelectedModelIdMap()['Session.ifc']?.has(200));
   assert.deepEqual(errors, []);
   console.log('Viewport replacement and Ctrl+click passed');
 } finally {

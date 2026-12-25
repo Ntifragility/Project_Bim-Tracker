@@ -147,12 +147,12 @@ export function initEditing(ctx, dom, api) {
 
     const taggedCount = (api.getEffectiveTaggedElements?.() || []).length;
     const validation = taggedCount > 0
-      ? (api.runTagValidation?.() || { valid: true, counts: { errors: 0 } })
+      ? (api.runTagValidation?.({ open: false }) || { valid: true, counts: { errors: 0 } })
       : { valid: true, counts: { errors: 0 } };
     if (taggedCount > 0 && !validation.valid) {
-      const msg = `Export blocked: resolve ${validation.counts.errors} tag validation error${validation.counts.errors === 1 ? '' : 's'} in the Tagging Workbench first.`;
+      const msg = `Export blocked: resolve ${validation.counts.errors} tag validation error${validation.counts.errors === 1 ? '' : 's'} in Tag Validation.`;
       api.updateTagAssignmentUi?.(msg, 'warning');
-      alert(msg);
+      api.runTagValidation?.();
       return;
     }
 

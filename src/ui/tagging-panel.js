@@ -1,3 +1,4 @@
+import { tagConflicts } from '../tagging/tag-integrity.js';
 import { retainedProperties } from '../tagging/property-patch.js';
 // Tagging workbench for the tray viewer.
 //
@@ -479,13 +480,69 @@ export function initTaggingPanel(ctx, dom, api) {
     }));
   }
 
-  function runTagValidation() {
+  function showReport() {
+    const panel = dom.tagValidationReport;
+    if (!panel.classList.contains('tray-validation-drawer')) {
+      panel.classList.add('tray-validation-drawer');
+      const close = document.createElement('button');
+      close.textContent = 'Close';
+      close.onclick = () => { panel.hidden = true; };
+      const check = document.createElement('button');
+      check.textContent = 'Revalidate';
+      check.onclick = () => runTagValidation();
+      panel.prepend('Tag Validation ', close, check);
+      document.body.append(panel);
+    }
+    panel.hidden = false;
+  }
+
+  function addIssue(issue) {
+    const li = document.createElement('li');
+    li.className = 'validation-' + issue.level;
+    li.textContent = issue.message;
+    for (const row of issue.items || []) {
+      if (row.rowNumber != null) {
+        li.append(' · Excel row ' + row.rowNumber);
+      } else if (row.modelId && row.localId != null) {
+        const locate = document.createElement('button');
+        locate.textContent = 'Locate · ' + (row.modelName || row.modelId) + ' #' + row.localId;
+        locate.onclick = () => api.applySelectionMap({[row.modelId]: new Set([Number(row.localId)])},
+          {source:'validation', zoom:true});
+        li.append(locate);
+      }
+    }
+    dom.tagValidationIssues.append(li);
+  }
+
+  api.rejectTagConflict = (edits, registry = false) => {
+    if (!registry && !edits.length) return false;
+    const conflicts = tagConflicts(getEffectiveTaggedElements(), edits, registry);
+    if (!conflicts.length) return false;
+    showReport();
+    dom.tagValidationBadge.textContent = registry ? 'Sync blocked' : 'Edit rejected';
+    dom.tagValidationReport.dataset.tone = 'error';
+    dom.tagValidationCounts.textContent = registry ? 'Registry requires distinct tags across models.' : 'No tags changed.';
+    dom.tagValidationIssues.replaceChildren();
+    for (const items of conflicts) addIssue({level:'error', items,
+      message:'Duplicate UNIQUE TAG · ' + (items[0].elementTag || items[0].componentId)});
+    return true;
+  };
+
+  function runTagValidation({open = true} = {}) {
     const result = validateTagIntegrity({
       elements: getEffectiveTaggedElements(),
       excelTags: getExcelTagsForValidation(),
     });
 
-    dom.tagValidationReport.hidden = false;
+    // Backends may group equal IDs across independent IFCs. Scope collisions here.
+    result.errors = result.errors.filter(e => e.code !== 'duplicate-component-id');
+    for (const items of tagConflicts(getEffectiveTaggedElements())) {
+      const tag = items[0].elementTag || items[0].componentId;
+      result.errors.push({code:'duplicate-component-id', tag, items, message:'Duplicate UNIQUE TAG · ' + tag});
+    }
+    result.counts.errors = result.errors.length;
+    result.valid = !result.errors.length;
+    if (open) showReport();
     const tone = !result.valid ? 'error' : result.warnings.length ? 'warning' : 'success';
     dom.tagValidationReport.dataset.tone = tone;
     dom.tagValidationBadge.textContent = !result.valid ? 'Blocked' : result.warnings.length ? 'Warnings' : 'Ready';
@@ -497,17 +554,12 @@ export function initTaggingPanel(ctx, dom, api) {
       ...result.warnings.map((issue) => ({ ...issue, level: 'warning' })),
     ];
     if (!issues.length) issues.push({ level: 'success', message: 'No tag integrity problems found.' });
-    for (const issue of issues) {
-      const item = document.createElement('li');
-      item.className = `validation-${issue.level}`;
-      item.textContent = issue.message;
-      dom.tagValidationIssues.appendChild(item);
-    }
+    for (const issue of issues) addIssue(issue);
     return result;
   }
 
   function refreshValidationReportIfOpen() {
-    if (!dom.tagValidationReport.hidden) runTagValidation();
+    if (!dom.tagValidationReport.hidden && dom.tagValidationReport.classList.contains('tray-validation-drawer')) runTagValidation();
   }
 
   function refreshSystemTagSuggestions() {
@@ -592,6 +644,7 @@ export function initTaggingPanel(ctx, dom, api) {
       .filter(Number.isFinite);
     let nextSequence = usedSequences.length ? Math.max(...usedSequences) + 1 : 1;
 
+    const proposed = [];
     for (const element of selectedElements) {
       const key = getAssignmentKey(element.modelId, element.localId);
       const existingAssignment = getAssignmentForElement(element);
@@ -600,7 +653,7 @@ export function initTaggingPanel(ctx, dom, api) {
       const sequenceNumber = keepSequence
         ? existingAssignment?.sequenceNumber || sourceAssignment?.sequenceNumber
         : String(nextSequence++).padStart(3, '0');
-      ctx.tagAssignments.set(key, {
+      proposed.push({
         ...element,
         ...retainedProperties(getEffectiveElementRecord(element)),
         systemTag: normalizedSystemTag,
@@ -609,6 +662,10 @@ export function initTaggingPanel(ctx, dom, api) {
         sequenceNumber,
         excelRowIndex: ctx.selectedExcelRowIndex,
       });
+    }
+    if (api.rejectTagConflict?.(proposed)) return false;
+    for (const element of proposed) {
+      ctx.tagAssignments.set(getAssignmentKey(element.modelId, element.localId), element);
       if (ctx.selectedIfcElement?.modelId === element.modelId && Number(ctx.selectedIfcElement.localId) === Number(element.localId)) {
         api.syncProjectTagPropertyGroup(api.findLoadedModelEntry(element.modelId)?.model || ctx.activeModel, element.localId);
       }
@@ -671,6 +728,7 @@ export function initTaggingPanel(ctx, dom, api) {
         return;
       }
 
+      if (api.rejectTagConflict(ctx.batchPreviewAssignments)) return;
       ctx.lastBatchSnapshot = ctx.batchPreviewAssignments.map((assignment) => {
         const key = getAssignmentKey(assignment.modelId, assignment.localId);
         return {
