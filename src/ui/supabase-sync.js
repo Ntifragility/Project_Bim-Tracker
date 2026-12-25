@@ -138,6 +138,8 @@ export function initSupabaseSync(
   let confirmDestBtn = null;
   let signOutBtn = null;
   let legacyNoticeEl = null;
+  let optionsDetails = null;
+  let modalFooter = null;
   let conflictSelect = null;
   let deriveCheckbox = null;
   let modalBtnPush = null;
@@ -786,26 +788,22 @@ export function initSupabaseSync(
 
     const panel = document.createElement('div');
     panel.style.cssText =
-      'width:min(500px,calc(100vw - 24px));background:#0f172a;color:#e2e8f0;border:1px solid #38bdf8;' +
-      'border-radius:8px;padding:16px;box-shadow:0 20px 48px rgba(0,0,0,0.65);display:flex;flex-direction:column;gap:12px;';
+      'width:min(360px,calc(100vw - 24px));background:#0f172a;color:#e2e8f0;border:1px solid #334155;' +
+      'border-radius:8px;padding:14px;box-shadow:0 20px 48px rgba(0,0,0,0.65);display:flex;flex-direction:column;gap:10px;';
 
     const header = document.createElement('div');
-    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #1e293b;padding-bottom:8px;';
+    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:4px;';
     const title = document.createElement('div');
-    title.textContent = 'Supabase Engineering Tag Registry (Compare & Update)';
+    title.textContent = 'Supabase Registry';
     title.style.cssText = 'font-size:13px;font-weight:700;color:#f8fafc;letter-spacing:0.01em;';
     const btnClose = document.createElement('button');
     btnClose.type = 'button';
-    btnClose.textContent = 'Close';
+    btnClose.textContent = '×';
+    btnClose.setAttribute('aria-label', 'Close');
     btnClose.style.cssText =
-      'background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:4px;padding:3px 8px;font-size:11px;cursor:pointer;';
+      'background:transparent;color:#94a3b8;border:none;border-radius:4px;padding:2px 6px;font-size:15px;line-height:1;cursor:pointer;';
     btnClose.addEventListener('click', closeDialog);
     header.append(title, btnClose);
-
-    const desc = document.createElement('div');
-    desc.textContent =
-      'Synchronizes SUB_TIPO, TENSION, and ESC/ACC across all 3D elements sharing each UNIQUE TAG in public.tray_tag_registry.';
-    desc.style.cssText = 'font-size:11px;color:#94a3b8;';
 
     const mkField = (labelText, inputEl) => {
       const wrap = document.createElement('label');
@@ -834,11 +832,20 @@ export function initSupabaseSync(
     btnSignIn.type = 'button';
     btnSignIn.textContent = 'Sign in';
     btnSignIn.style.cssText =
-      'background:#0284c7;color:#f8fafc;border:none;border-radius:4px;padding:6px 12px;font-size:11px;font-weight:700;cursor:pointer;align-self:flex-start;';
-    btnSignIn.addEventListener('click', async () => {
+      'width:100%;background:#0284c7;color:#f8fafc;border:none;border-radius:4px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;margin-top:2px;';
+    const submitSignIn = async () => {
       const res = await signIn(emailInput.value, passwordInput.value);
       if (res.ok && pendingActionAfterAuth && authorizedConnections.length === 1) {
         await selectConnection(authorizedConnections[0].id, { confirm: true });
+      }
+    };
+    btnSignIn.addEventListener('click', () => {
+      void submitSignIn();
+    });
+    passwordInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void submitSignIn();
       }
     });
 
@@ -921,16 +928,15 @@ export function initSupabaseSync(
     statusBox.textContent = 'Ready.';
 
     const footer = document.createElement('div');
-    footer.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:4px;';
+    modalFooter = footer;
+    footer.style.cssText = 'display:none;align-items:center;justify-content:flex-end;gap:6px;padding-top:4px;';
 
-    const leftBtns = document.createElement('div');
-    leftBtns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
     const btnTest = document.createElement('button');
     modalBtnTest = btnTest;
     btnTest.type = 'button';
     btnTest.textContent = 'Test Connection';
     btnTest.style.cssText =
-      'background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:6px 10px;font-size:11px;font-weight:600;cursor:pointer;';
+      'background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:5px 8px;font-size:11px;font-weight:600;cursor:pointer;';
     btnTest.addEventListener('click', () => {
       void testCurrentConnection();
     });
@@ -939,15 +945,11 @@ export function initSupabaseSync(
     btnSave.type = 'button';
     btnSave.textContent = 'Save Preferences';
     btnSave.style.cssText =
-      'background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:4px;padding:6px 10px;font-size:11px;font-weight:600;cursor:pointer;';
+      'background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:4px;padding:5px 8px;font-size:11px;font-weight:600;cursor:pointer;';
     btnSave.addEventListener('click', () => {
       readFormIntoConfig();
       reportStatus('Saved synchronization preferences.', 'success', { showToastNotice: false });
     });
-    leftBtns.append(btnTest, btnSave);
-
-    const rightBtns = document.createElement('div');
-    rightBtns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
 
     const btnPush = document.createElement('button');
     modalBtnPush = btnPush;
@@ -955,7 +957,7 @@ export function initSupabaseSync(
     btnPush.textContent = SUPABASE_SYNC_COMMANDS.toDb.label;
     btnPush.title = SUPABASE_SYNC_COMMANDS.toDb.tooltip;
     btnPush.style.cssText =
-      'background:#0f766e;color:#f0fdfa;border:none;border-radius:4px;padding:6px 10px;font-size:11px;font-weight:600;cursor:pointer;';
+      'background:#0f766e;color:#f0fdfa;border:none;border-radius:4px;padding:6px 12px;font-size:11px;font-weight:600;cursor:pointer;';
     btnPush.addEventListener('click', () => {
       void SUPABASE_SYNC_COMMANDS.toDb.run(api, { openSettingsIfMissing: false });
     });
@@ -970,18 +972,27 @@ export function initSupabaseSync(
     btnSync.addEventListener('click', () => {
       void SUPABASE_SYNC_COMMANDS.fromDb.run(api, { openSettingsIfMissing: false });
     });
-    rightBtns.append(btnPush, btnSync);
+    footer.append(btnPush, btnSync);
 
-    footer.append(leftBtns, rightBtns);
+    optionsDetails = document.createElement('details');
+    optionsDetails.style.cssText = 'display:none;font-size:11px;color:#94a3b8;';
+    const optionsSummary = document.createElement('summary');
+    optionsSummary.textContent = 'Sync options';
+    optionsSummary.style.cssText = 'cursor:pointer;user-select:none;padding:2px 0;color:#cbd5e1;font-weight:600;';
+    const optionsBody = document.createElement('div');
+    optionsBody.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding-top:8px;';
+    const optBtns = document.createElement('div');
+    optBtns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
+    optBtns.append(btnTest, btnSave);
+    optionsBody.append(mkField('Conflict Mode', conflictSelect), checkLabel, optBtns);
+    optionsDetails.append(optionsSummary, optionsBody);
 
     panel.append(
       header,
-      desc,
       legacyNoticeEl,
       authSection,
       destSection,
-      mkField('Conflict Mode', conflictSelect),
-      checkLabel,
+      optionsDetails,
       statusBox,
       footer,
     );
@@ -1009,6 +1020,8 @@ export function initSupabaseSync(
     const signedIn = Boolean(sessionState?.accessToken);
     authSection.style.display = signedIn ? 'none' : 'flex';
     destSection.style.display = signedIn ? 'flex' : 'none';
+    if (optionsDetails) optionsDetails.style.display = signedIn ? 'block' : 'none';
+    if (modalFooter) modalFooter.style.display = signedIn ? 'flex' : 'none';
     if (legacyNoticeEl) {
       legacyNoticeEl.style.display = hasLegacyCredentials() ? 'flex' : 'none';
     }
