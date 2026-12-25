@@ -44,23 +44,28 @@ export function exportUnifiedIfc({
 
     try {
       let currentBytes = modelEntry.sourceIfcBytes;
+      let appliedInModel = 0;
 
       // 1. Apply property & appearance edits
       if (hasEdits) {
         const editResult = applySafeIfcEdits(currentBytes, { propertyEdits, colorEdits });
         currentBytes = editResult.bytes;
+        appliedInModel += editResult.applied.length;
         appliedEditsCount += editResult.applied.length;
         skippedCount += editResult.skipped.length;
       }
 
       // 2. Apply tag assignments
       if (hasTags) {
-        const tagResult = addTraySystemAssignmentsToIfc(currentBytes, assignments);
+        const tagResult = addTraySystemAssignmentsToIfc(currentBytes, assignments, { allowEmpty: true });
         currentBytes = tagResult.bytes;
+        appliedInModel += tagResult.applied.length;
         appliedTagsCount += tagResult.applied.length;
         skippedCount += tagResult.skipped.length;
       }
 
+      // Rejected assignments count as skipped, never download an unchanged model.
+      if (!appliedInModel) continue;
       // 3. Trigger browser download
       const blob = new Blob([currentBytes], { type: 'application/x-step' });
       const url = URL.createObjectURL(blob);

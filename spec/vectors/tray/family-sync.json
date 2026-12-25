@@ -1,0 +1,1 @@
+{"reference":{"family":"Ladder","typeName":"A","ifcClassUpper":"IFCCABLECARRIERSEGMENT","modelId":"M","localId":1},"same":{"localId":2,"family":" ladder ","typeName":"a"},"other":{"localId":3,"typeName":"B"},"fitting":{"localId":4,"ifcClassUpper":"IFCCABLECARRIERFITTING"},"expected":[1,2]}

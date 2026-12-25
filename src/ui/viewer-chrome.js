@@ -1,3 +1,4 @@
+import { bindPickingPolicy } from './picking-policy.js';
 // Viewer chrome for the tray viewer.
 //
 // Owns the app-shell controls: sidebar tabs/collapse, viewer settings panel,
@@ -51,19 +52,8 @@ export function initViewerChrome(ctx, dom, api) {
     for (const eventName of ['pointerdown', 'pointerup', 'click', 'dblclick']) {
       ribbon.addEventListener(eventName, (event) => event.stopPropagation());
     }
-    ribbon.addEventListener('pointerdown', () => {
-      ctx.highlighter.config.selectEnabled = false;
-    });
-    const restoreViewportPicking = () => {
-      window.setTimeout(() => {
-        ctx.highlighter.config.selectEnabled = true;
-      }, 0);
-    };
-    ribbon.addEventListener('pointerup', restoreViewportPicking);
-    ribbon.addEventListener('pointercancel', restoreViewportPicking);
   }
 
-  // Set up Sidebar Tabs navigation
   function setupSidebarTabs() {
     const tabButtons = document.querySelectorAll('.sidebar-tab-btn');
     const panels = document.querySelectorAll('section.control-group[data-sidebar-panel]');
@@ -114,6 +104,8 @@ export function initViewerChrome(ctx, dom, api) {
   }
 
   function wireChromeControls() {
+    const picking = bindPickingPolicy(window, ctx);
+    api.disposePickingPolicy = picking.dispose;
     // ──────────────────────────────────────────────
     //  AUTO-ORBIT CAMERA ROTATION (delegated to viewer-core)
     // ──────────────────────────────────────────────
@@ -174,14 +166,8 @@ export function initViewerChrome(ctx, dom, api) {
         onVisibilityChange: () => api.refreshRibbon?.(),
       });
 
-      const syncSelectPolicy = () => {
-        if (!ctx.highlighter?.config) return;
-        const secState = ctx.engine.section?.getState?.() || {};
-        const rulActive = Boolean(ctx.engine.ruler?.active);
-        const dragActive = Boolean(ctx.engine.section?.isDraggingHandle?.());
-        ctx.highlighter.config.selectEnabled = !(rulActive || secState.surfacePickPending || dragActive);
-      };
-
+      const syncSelectPolicy = picking.sync;
+      syncSelectPolicy();
       ctx.engine.section?.onChange?.(syncSelectPolicy);
       ctx.engine.ruler?.onChange?.(syncSelectPolicy);
       ctx.highlighter?.events?.select?.onHighlight?.add?.(() => ctx.engine.visibility?.notifySelectionChange?.());
@@ -313,19 +299,7 @@ export function initViewerChrome(ctx, dom, api) {
     const ribbonEl = document.getElementById('ribbon');
     for (const overlay of [ribbonEl, dom.sidebar, dom.excelPanel, dom.viewerSettingsPanel, dom.viewerContextMenu, reviztoToolbar?.element]) {
       if (!overlay) continue;
-      overlay.addEventListener('pointerdown', () => {
-        ctx.highlighter.config.selectEnabled = false;
-      });
-      const restoreViewportPicking = () => {
-        window.setTimeout(() => {
-          const secState = ctx.engine?.section?.getState?.() || {};
-          const rulActive = Boolean(ctx.engine?.ruler?.active);
-          const dragActive = Boolean(ctx.engine?.section?.isDraggingHandle?.());
-          ctx.highlighter.config.selectEnabled = !(rulActive || secState.surfacePickPending || dragActive);
-        }, 0);
-      };
-      overlay.addEventListener('pointerup', restoreViewportPicking);
-      overlay.addEventListener('pointercancel', restoreViewportPicking);
+      picking.guard(overlay);
     }
 
     // Re-home existing controls into the ribbon AFTER every feature module
@@ -343,31 +317,38 @@ export function initViewerChrome(ctx, dom, api) {
         if (raycaster && typeof raycaster.castRay === 'function') {
           const originalCastRay = raycaster.castRay.bind(raycaster);
           const canvas = ctx.world.renderer.three.domElement;
-          // The highlighter casts synchronously from canvas mouseup. Scope
-          // tolerance to that dispatch, never hover, measurement or snapping.
-          let selectionClick = null;
-          canvas.addEventListener('mouseup', event => {
-            if (event.button !== 0 || !ctx.highlighter.config.selectEnabled) return;
-            const rect = canvas.getBoundingClientRect();
-            selectionClick = new THREE.Vector2(
-              2 * (event.clientX - rect.left) / rect.width - 1,
-              1 - 2 * (event.clientY - rect.top) / rect.height
-            );
+          // Send physical picks through the same serialized writer as UI selections.
+          ctx.highlighter.config.autoHighlightOnClick = false;
+          let press;
+          canvas.addEventListener('pointerdown', e => {
+            if (e.button === 0 && e.isPrimary) press = ctx.highlighter.config.selectEnabled ? e : null;
           }, true);
-          canvas.addEventListener('mouseup', () => { selectionClick = null; });
-          raycaster.castRay = async (...args) => {
-            const ndc = args.length === 0 && selectionClick;
-            if (ndc) selectionClick = null;
-            const restore = api.excludeHiddenModelsFromPicker();
-            let hit;
-            try {
-              hit = ndc ? await originalCastRay({ position: ndc }) : await originalCastRay(...args);
-            } finally {
-              restore();
-            }
-            if (hit || !ndc) return hit;
-            return ctx.engine.pickSelectionDetail(ndc);
-          };
+          const moved = e => Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY)
+            > (ctx.highlighter.mouseMoveThreshold ?? 10);
+          canvas.addEventListener('pointermove', e => {
+            if (press?.pointerId === e.pointerId && moved(e)) press = null;
+          }, true);
+          canvas.addEventListener('pointercancel', () => { press = null; });
+          canvas.addEventListener('pointerup', e => {
+            if (e.button !== 0 || press?.pointerId !== e.pointerId) return;
+            const dragged = moved(e);
+            press = null;
+            if (dragged || !ctx.highlighter.enabled || !ctx.highlighter.config.selectEnabled ||
+                ctx.engine.section?.isDraggingHandle?.()) return;
+            const rect = canvas.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const ndc = new THREE.Vector2(
+              2 * (e.clientX - rect.left) / rect.width - 1,
+              1 - 2 * (e.clientY - rect.top) / rect.height
+            );
+            void api.pickViewport(async () => {
+              const restore = api.excludeHiddenModelsFromPicker();
+              try {
+                const hit = await originalCastRay({ position: ndc });
+                return hit || await ctx.engine.pickSelectionDetail(ndc);
+              } finally { restore(); }
+            }, Boolean(e[ctx.highlighter.multiple]));
+          }, true);
         }
       }
     } catch (error) {
@@ -402,21 +383,24 @@ export function initViewerChrome(ctx, dom, api) {
 
     // Navisworks Selection Tree (Right-docked opposite Properties) + Find Items + Select Same
     if (dom.container && ctx.engine?.modelIndex) {
+      const projected = new Set();
+      ctx.tagAssignments.onChange = () => {
+        ctx.engine.modelIndex.refreshOverlayProperties();
+        api.tagFinder?.refresh?.();
+      };
       ctx.engine.modelIndex.setOverlayPropertiesProvider((modelId, localId) => {
-        const key = `${modelId}:${Number(localId)}`;
-        const assigned = ctx.tagAssignments?.get?.(key);
-        const existing = ctx.loadedModels
-          ?.find((m) => m.model?.modelId === modelId || m.model?.uuid === modelId || m.uuid === modelId)
-          ?.existingProjectTags?.get?.(Number(localId));
-        if (assigned?.delete) return { CCP_TRAY_SYSTEM: {} };
-        const src = assigned || existing;
-        if (!src) return null;
+        const key = makeElementKey(modelId, localId);
+        const src = api.getEffectiveElementRecord(modelId, localId);
+        if (!src) return projected.delete(key) ? { CCP_TRAY_SYSTEM: {} } : null;
+        projected.add(key);
         return {
           CCP_TRAY_SYSTEM: {
             'UNIQUE TAG': src.elementTag || src.componentId || '',
             'SYSTEM TAG': src.systemTag || '',
             PLANO: src.plano || '',
             SUB_TIPO: src.subTipo || '',
+            REV: src.rev || '',
+            'TIPO DE MATERIAL': src.tipoMaterial || '',
             'ESC/ACC': src.escAcc || '',
             TENSION: src.tension || '',
           },

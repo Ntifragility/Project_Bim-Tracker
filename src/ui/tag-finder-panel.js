@@ -1,3 +1,4 @@
+import { createFamilyPanel } from './family-panel.js';
 // src/ui/tag-finder-panel.js
 // Revizto / Navisworks-style Buscador de TAGs + Classification Tree Map for Cable Tray Viewer.
 //
@@ -79,7 +80,8 @@ export function initTagFinderPanel(ctx, dom, api) {
   };
   const btnModeTree = mkModeBtn('Tree');
   const btnModeSearch = mkModeBtn('Search');
-  modeSeg.append(btnModeTree, btnModeSearch);
+  const btnFamily = mkModeBtn('Family');
+  modeSeg.append(btnModeTree, btnModeSearch, btnFamily);
 
   const btnClose = document.createElement('button');
   btnClose.type = 'button';
@@ -180,7 +182,8 @@ export function initTagFinderPanel(ctx, dom, api) {
   const footerHint = document.createElement('div');
   footerHint.style.cssText = 'font-size:10px;color:#64748b;text-align:center;padding-top:2px;';
 
-  panel.append(header, searchWrap, groupByRow, filterRow, actionRow, listHeader, listEl, footerHint);
+  const family = createFamilyPanel(ctx, api, mkActionBtn, countBadge);
+  panel.append(header, family.root, searchWrap, groupByRow, filterRow, actionRow, listHeader, listEl, footerHint);
   (document.getElementById('app') || document.body).appendChild(panel);
 
   window.addEventListener('resize', () => {
@@ -529,8 +532,19 @@ export function initTagFinderPanel(ctx, dom, api) {
 
   function render() {
     panel.style.display = isOpen ? 'flex' : 'none';
+    const isFamily = viewMode === 'family';
+    family.root.style.display = isOpen && isFamily ? 'flex' : 'none';
     if (!isOpen) return;
     positionBelowRibbon();
+    btnFamily.style.background = isFamily ? '#0284c7' : 'transparent';
+    for (const el of [searchWrap,actionRow,listEl]) el.style.display = isFamily ? 'none' : 'flex';
+    footerHint.style.display = isFamily ? 'none' : '';
+    if (isFamily) {
+      for (const el of [groupByRow,filterRow,listHeader]) el.style.display = 'none';
+      btnModeSearch.style.background = btnModeTree.style.background = 'transparent';
+      family.render();
+      return;
+    }
 
     // Update mode toggle pills
     const isTree = viewMode === 'tree';
@@ -587,6 +601,11 @@ export function initTagFinderPanel(ctx, dom, api) {
   }
 
   // Event wiring
+  btnFamily.onclick = () => {
+    viewMode = 'family';
+    family.capture();
+    render();
+  };
   btnModeTree.addEventListener('click', () => { viewMode = 'tree'; render(); });
   btnModeSearch.addEventListener('click', () => { viewMode = 'search'; render(); });
   for (const b of [btnGroupPlano, btnGroupSystem, btnGroupSubTipo]) {
@@ -661,6 +680,7 @@ export function initTagFinderPanel(ctx, dom, api) {
       if (mode === 'tree' || mode === 'search') viewMode = mode;
       isOpen = true;
       render();
+      if (viewMode === 'family') return;
       searchInput.focus();
       searchInput.select();
     },

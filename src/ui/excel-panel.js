@@ -292,19 +292,13 @@ export function initExcelPanel(ctx, dom, api) {
             api.refreshLoadedModelsList();
           }
 
-          ctx.highlighter.isProgrammaticSelect = true;
           try {
             const fragmentMap = {};
             for (const member of rowMembers) {
               if (!fragmentMap[member.modelId]) fragmentMap[member.modelId] = new Set();
               fragmentMap[member.modelId].add(Number(member.localId));
             }
-            await ctx.highlighter.highlightByID('select', fragmentMap, true, true);
-            ctx.currentSelectionMap = api.cloneModelIdMap(fragmentMap);
-            ctx.activeModel = modelEntry.model;
-            await api.displayElementProperties(modelEntry.model, rowAssignment.localId, modelEntry.name);
-            ctx.selectedIfcElement = await api.readElementIdentity(modelEntry.model, rowAssignment.localId, modelEntry.name);
-            ctx.routingController.setSelectedElement(modelEntry.model, rowAssignment.localId);
+            if (!await api.applySelectionMap(fragmentMap, {source:'excel', zoom:true})) return;
             api.updateTagAssignmentUi(
               api.isComponentIdColumn()
                 ? `Highlighted component “${rowAssignment.componentId}” (element #${rowAssignment.localId}).`
@@ -313,8 +307,6 @@ export function initExcelPanel(ctx, dom, api) {
           } catch (error) {
             console.warn('[Excel Linkage] Assigned element highlight failed:', error);
             api.updateTagAssignmentUi(`Warning: element #${rowAssignment.localId} could not be highlighted.`, 'warning');
-          } finally {
-            ctx.highlighter.isProgrammaticSelect = false;
           }
         }
       });

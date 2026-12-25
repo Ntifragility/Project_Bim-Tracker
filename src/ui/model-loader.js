@@ -129,7 +129,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
         // If we hid the active model, clear select highlighter highlight
         if (!modelEntry.visible) {
           try {
-            ctx.highlighter.clear('select');
+            void api.applySelectionMap({}, { source: 'model' });
           } catch (err) {
             console.warn(err);
           }
@@ -176,7 +176,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
             dom.orbitIndicator.style.display = 'none';
           }
           try {
-            ctx.highlighter.clear('select');
+            void api.applySelectionMap({}, { source: 'model' });
           } catch (err) {
             console.warn(err);
           }
@@ -196,14 +196,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
         if (modelEntry.model.expressIDToFragmentMap) {
           const allExpressIds = Object.keys(modelEntry.model.expressIDToFragmentMap).map(Number);
           const selectedFragmentMap = modelEntry.model.getFragmentMap(allExpressIds);
-          ctx.highlighter.isProgrammaticSelect = true;
-          try {
-            await ctx.highlighter.highlightByID('select', selectedFragmentMap, true);
-          } catch (err) {
-            console.warn('[Highlighter] Failed to select all elements of model:', err);
-          } finally {
-            ctx.highlighter.isProgrammaticSelect = false;
-          }
+          await api.applySelectionMap(selectedFragmentMap, {source:'model'});
         }
 
         // 2. Zoom to the selected model
@@ -454,6 +447,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
       console.warn('Error disposing model in FragmentsManager:', e);
     }
 
+    api.invalidateSelection?.();
     // Remove from loadedModels
     hooks.invalidateBatchUndo();
     for (const [key, assignment] of ctx.tagAssignments) {
@@ -478,7 +472,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
 
     // Clear highlights on unload to prevent stale highlight references
     try {
-      ctx.highlighter.clear('select');
+      void api.applySelectionMap({}, { source: 'model' });
     } catch (err) {
       console.warn(err);
     }

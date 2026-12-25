@@ -50,23 +50,20 @@ export function initSelection(ctx, dom, api) {
   }
 
   function getSelectedModelIdMap() {
-    if (countModelIdMapItems(ctx.currentSelectionMap)) return cloneModelIdMap(ctx.currentSelectionMap);
-    const selectedElements = (ctx.multiSelectionElements.length >= 2 && ctx.multiSelectionIndex === -1)
-      ? ctx.multiSelectionElements
-      : (ctx.multiSelectionIndex >= 0 && ctx.multiSelectionElements[ctx.multiSelectionIndex])
-        ? [ctx.multiSelectionElements[ctx.multiSelectionIndex]]
-        : [];
-    if (selectedElements.length) {
-      const selection = {};
-      for (const element of selectedElements) {
-        if (!element?.modelId || !Number.isFinite(Number(element.localId))) continue;
-        if (!selection[element.modelId]) selection[element.modelId] = new Set();
-        selection[element.modelId].add(Number(element.localId));
-      }
-      if (countModelIdMapItems(selection)) return selection;
-    }
-    if (!ctx.selectedIfcElement) return {};
-    return { [ctx.selectedIfcElement.modelId]: new Set([Number(ctx.selectedIfcElement.localId)]) };
+    return cloneModelIdMap(ctx.currentSelectionMap);
+  }
+
+  function invalidateSelection() {
+    ctx.selectionRevision = (ctx.selectionRevision || 0) + 1;
+    ctx.pendingOrbitTarget = null;
+    ctx.selectedIfcElement = null;
+    ctx.multiSelectionElements = [];
+    ctx.multiSelectionIndex = -1;
+    ctx._lastRevitPaletteArgs = null;
+    ctx.traySelection.clear();
+    if (dom.multiSelectHeader) dom.multiSelectHeader.style.display = 'none';
+    ctx.currentSelectionMap = {};
+    return ctx.selectionRevision;
   }
 
   function addModelIdMapItems(target, source) {
@@ -125,9 +122,13 @@ export function initSelection(ctx, dom, api) {
   }
 
   async function getCurrentSelectionElements() {
+    if (!selectionConfirmed()) return [];
+    const revision = ctx.selectionRevision;
     const selection = getSelectedModelIdMap();
-    if (countModelIdMapItems(selection) > 0) return getElementsFromModelIdMap(selection);
-    return ctx.selectedIfcElement ? [{ ...ctx.selectedIfcElement }] : [];
+    const rows = await getElementsFromModelIdMap(selection);
+    if (!selectionConfirmed() || revision !== ctx.selectionRevision || !areModelIdMapsEqual(selection, getSelectedModelIdMap()) ||
+        rows.length !== countModelIdMapItems(selection)) return [];
+    return rows;
   }
 
   // Make an IFC element the pivot for the next left-mouse orbit gesture.
@@ -178,12 +179,14 @@ export function initSelection(ctx, dom, api) {
 
   async function setOrbitTargetToElement(model, expressId) {
     if (!model) return;
+    const revision = ctx.selectionRevision;
     ensurePendingOrbitListener();
     const bboxer = ctx.components.get(OBC.BoundingBoxer);
     try {
       bboxer.list.clear();
       const modelId = model.modelId || model.uuid;
       await bboxer.addFromModelIdMap({ [modelId]: new Set([Number(expressId)]) });
+      if (revision !== ctx.selectionRevision) return;
       const box = bboxer.get();
       if (box && !box.isEmpty()) {
         const center = new THREE.Vector3();
@@ -195,7 +198,7 @@ export function initSelection(ctx, dom, api) {
     } catch (error) {
       console.warn('[Camera Orbit] Could not store the selected element as pivot:', error);
     } finally {
-      bboxer.list.clear();
+      if (revision === ctx.selectionRevision) bboxer.list.clear();
     }
   }
 
@@ -254,23 +257,9 @@ export function initSelection(ctx, dom, api) {
     }
     api.refreshLoadedModelsList();
 
-    ctx.highlighter.isProgrammaticSelect = true;
-    try {
-      await ctx.highlighter.highlightByID('select', fragmentMap, true, true);
-      ctx.currentSelectionMap = cloneModelIdMap(fragmentMap);
-      ctx.activeModel = firstModelEntry.model;
-      await api.displayElementProperties(firstModelEntry.model, firstMember.localId, firstModelEntry.name);
-      ctx.selectedIfcElement = await readElementIdentity(firstModelEntry.model, firstMember.localId, firstModelEntry.name);
-      ctx.routingController.setSelectedElement(firstModelEntry.model, firstMember.localId);
-      api.updateTagAssignmentUi(message);
-      return true;
-    } catch (error) {
-      console.warn('[Tray Systems] Member highlight failed:', error);
-      api.updateTagAssignmentUi('Warning: the tray-system elements could not be highlighted.', 'warning');
-      return false;
-    } finally {
-      ctx.highlighter.isProgrammaticSelect = false;
-    }
+    const ok = await applySelectionMap(fragmentMap, { source: 'system', zoom: true });
+    if (ok) api.updateTagAssignmentUi(message);
+    return ok;
   }
 
   async function isolateTrayMembers(members, message) {
@@ -285,7 +274,6 @@ export function initSelection(ctx, dom, api) {
       api.ensureModelObjectsVisible(fragmentMap);
       await ctx.hider.isolate(fragmentMap);
       ctx.isolationActive = true;
-      ctx.currentSelectionMap = cloneModelIdMap(fragmentMap);
       ctx.lastIsolatedSelectionMap = cloneModelIdMap(fragmentMap);
       api.updateTagAssignmentUi(message || `Isolated ${members.length} tray-system component${members.length === 1 ? '' : 's'}.`, 'success');
       return true;
@@ -302,220 +290,255 @@ export function initSelection(ctx, dom, api) {
     const expressId = Number(localId);
     if (!Number.isInteger(expressId)) return false;
 
-    const nextMap = additive ? cloneModelIdMap(getSelectedModelIdMap()) : {};
-    if (!nextMap[modelId]) nextMap[modelId] = new Set();
-    if (additive && nextMap[modelId].has(expressId) && nextMap[modelId].size > 1) {
-      nextMap[modelId].delete(expressId);
-    } else {
-      nextMap[modelId].add(expressId);
-    }
+    modelId = modelEntry.model.modelId || modelEntry.model.uuid || modelId;
+    const ok = await enqueueSelection(() => ({ [modelId]: new Set([expressId]) }), { source, additive });
+    if (ok && zoom) await zoomToElementInModel(modelEntry.model, expressId);
+    return ok;
+  }
 
-    ctx.pendingSelectionSource = source;
-    try {
-      // Do NOT set isProgrammaticSelect = true so the single canonical onHighlight pipeline
-      // updates Properties, multi-select, Aux Bar, and visibility-controller (Hide/Isolate).
-      await ctx.highlighter.highlightByID('select', nextMap, !additive, false);
-      if (zoom) {
-        await zoomToElementInModel(modelEntry.model, expressId);
+  // Highlighter.highlightByID clears asynchronously before merging into a live
+  // map. Never overlap writers or publish the intermediate clear/merge events.
+  let tail = Promise.resolve();
+  let latest = 0;
+  let replacement = 0;
+  let desired = {};
+  let writing = false;
+  function selectionConfirmed() {
+    return !ctx.selectionPending && areModelIdMapsEqual(ctx.currentSelectionMap,
+      ctx.highlighter.selection?.select ?? ctx.currentSelectionMap);
+  }
+
+  function enqueueSelection(resolveMap, {source = 'ui', zoom = false, additive = false, toggle = false} = {}) {
+    const id = ++latest;
+    if (!additive) replacement = id;
+    // Retain the requested map for queued Ctrl additions, even when a skipped
+    // replacement never needed to paint an intermediate highlight.
+    if (!ctx.selectionPending) desired = getSelectedModelIdMap();
+    ctx.selectionPending = true;
+    ctx.selectionRevision = (ctx.selectionRevision || 0) + 1;
+    ctx.pendingOrbitTarget = null;
+    const run = async () => {
+      if (id < replacement) return false;
+      try {
+        const incoming = await resolveMap();
+        if (id < replacement) return false;
+        const next = additive ? cloneModelIdMap(desired) : {};
+        for (const [key, ids] of Object.entries(incoming)) {
+          const entry = findLoadedModelEntry(key);
+          if (!entry?.visible) throw new Error('Model unavailable for selection');
+          const modelId = entry.model.modelId || entry.model.uuid || key;
+          const set = next[modelId] ??= new Set();
+          for (const localId of ids) {
+            if (!Number.isInteger(localId)) throw new Error('Invalid local ID');
+            if (additive && set.has(localId)) set.delete(localId);
+            else set.add(localId);
+          }
+          if (!set.size) delete next[modelId];
+        }
+        desired = toggle && !additive && areModelIdMapsEqual(next, desired) ? {} : next;
+        if (id !== latest) return false;
+        writing = true;
+        if (countModelIdMapItems(desired)) {
+          await ctx.highlighter.highlightByID('select', cloneModelIdMap(desired), true, zoom);
+        } else await ctx.highlighter.clear('select');
+        if (id !== latest) return false;
+        const actual = ctx.highlighter.selection?.select;
+        if (!actual || !areModelIdMapsEqual(desired, actual) ||
+            Object.keys(desired).some(key => !findLoadedModelEntry(key)?.visible)) {
+          throw new Error('Highlight did not match requested selection');
+        }
+        ctx.selectionPending = false;
+        if (countModelIdMapItems(desired)) void publishSelection(desired, source);
+        else publishClear();
+        return true;
+      } catch (err) {
+        if (id === latest) {
+          writing = true;
+          try { await ctx.highlighter.clear('select'); } catch { /* edits remain guarded */ }
+          if (id === latest) {
+            ctx.selectionPending = false;
+            publishClear();
+            api.updateTagAssignmentUi('Selection failed. Select again.', 'warning');
+          }
+        }
+        console.warn('[Selection] Request failed:', err);
+        return false;
+      } finally {
+        writing = false;
       }
-      return true;
-    } catch (err) {
-      console.warn('[Selection] selectElementFromUi failed:', err);
-      return false;
-    } finally {
-      ctx.pendingSelectionSource = null;
+    };
+    const result = tail.then(run);
+    tail = result.catch(() => false);
+    return result;
+  }
+
+  function applySelectionMap(modelIdMap = {}, options = {}) {
+    const snapshot = cloneModelIdMap(modelIdMap);
+    return enqueueSelection(() => snapshot, options);
+  }
+
+  api.selectionConfirmed = selectionConfirmed;
+  api.pickViewport = (pick, additive) => enqueueSelection(async () => {
+    const hit = await pick();
+    if (hit?.localId == null || !hit.fragments?.modelId) return {};
+    return { [hit.fragments.modelId]: new Set([Number(hit.localId)]) };
+  }, {source:'viewport', additive, toggle:true});
+
+  async function publishSelection(fragmentMap, selectionSource) {
+    try {
+      const revision = invalidateSelection();
+      const current = () => revision === ctx.selectionRevision;
+      const visibleSelectionMap = {};
+      for (const [key, ids] of Object.entries(fragmentMap || {})) {
+        const entry = findLoadedModelEntry(key);
+        if (!entry?.visible) continue;
+        const modelId = entry.model?.modelId || entry.model?.uuid || key;
+        const target = visibleSelectionMap[modelId] ??= new Set();
+        for (const id of ids || []) if (Number.isInteger(Number(id))) target.add(Number(id));
+      }
+      ctx.currentSelectionMap = cloneModelIdMap(visibleSelectionMap);
+      if (ctx.batchPreviewAssignments.length) api.clearBatchPreview('Selection changed. Preview the current selection again.');
+      api.reconcileSelectionOrder(ctx.currentSelectionMap);
+      const viewportSelection = Object.entries(visibleSelectionMap).flatMap(([modelId, ids]) =>
+        Array.from(ids, localId => ({ modelId, localId })));
+      const selectedModelId = viewportSelection[0]?.modelId;
+      const selectedExpressId = viewportSelection[0]?.localId ?? null;
+
+      if (viewportSelection.length > 0) {
+        const identities = [];
+        for (const selected of viewportSelection) {
+          const modelEntry = findLoadedModelEntry(selected.modelId);
+          if (!modelEntry || !modelEntry.model) continue;
+          try {
+            const identity = await readElementIdentity(modelEntry.model, selected.localId, modelEntry.name);
+            if (!current() || findLoadedModelEntry(selected.modelId)?.model !== modelEntry.model) return;
+            identities.push(identity);
+          } catch (err) {
+            console.warn('[onHighlight] Identity read failed for', selected.localId, err);
+          }
+        }
+        if (!current()) return;
+        if (identities.length !== viewportSelection.length) {
+          api.clearElementProperties();
+          api.updateTagAssignmentUi('Could not read selection. Select again to retry.', 'warning');
+          return;
+        }
+        ctx.multiSelectionElements = identities;
+        if (viewportSelection.length > 1) {
+          ctx.traySelection.clear();
+          identities.forEach((identity) => ctx.traySelection.set(getAssignmentKey(identity.modelId, identity.localId), identity));
+        }
+      } else {
+        api.clearElementProperties();
+        ctx.routingController.setSelectedElement(null, null);
+        api.tagFinder?.refresh?.();
+      }
+
+      if (selectedExpressId !== null) {
+        const expressIdNum = Number(selectedExpressId);
+
+        // Sync viewport selection back to active model state and Loaded Models sidebar list
+        const foundModelEntry = findLoadedModelEntry(selectedModelId);
+
+        if (foundModelEntry && !foundModelEntry.visible) {
+          console.debug(`[Selection] Discarded pick on hidden model "${foundModelEntry.name}" (element #${expressIdNum}).`);
+          return;
+        }
+
+        if (foundModelEntry) {
+          ctx.activeModel = foundModelEntry.model;
+          ctx.routingController.setSelectedElement(foundModelEntry.model, expressIdNum);
+
+          // Set selectedIfcElement immediately and fire fast Click-to-Tag (<15 ms)
+          // before heavy async orbit bounding-box and IFC Pset tree queries.
+          ctx.selectedIfcElement = ctx.multiSelectionElements[0];
+          api.onElementSelectedForTagging?.(ctx.selectedIfcElement, ctx.multiSelectionElements, {
+            source: selectionSource,
+          });
+
+          try {
+            await setOrbitTargetToElement(foundModelEntry.model, expressIdNum);
+          } catch (err) {
+            console.warn('[onHighlight] setOrbitTargetToElement failed:', err);
+          }
+
+          if (!current() || findLoadedModelEntry(selectedModelId)?.model !== foundModelEntry.model) return;
+          // Display properties asynchronously without blocking Click-to-Tag
+          if (ctx.multiSelectionElements.length > 1) {
+            ctx.multiSelectionIndex = -1; // Combined View
+            await api.displayCombinedProperties(ctx.multiSelectionElements);
+          } else {
+            ctx.multiSelectionIndex = -1;
+            if (dom.multiSelectHeader) dom.multiSelectHeader.style.display = 'none';
+            await api.displayElementProperties(foundModelEntry.model, expressIdNum, foundModelEntry.name);
+          }
+
+          if (!current()) return;
+          api.updateTagAssignmentUi();
+          api.taggingAuxBar?.syncUi?.();
+          api.tagFinder?.refresh?.();
+          api.navisworks?.syncSelection?.(
+            viewportSelection.map((s) => `${s.modelId}:${s.localId}`),
+            { reveal: selectionSource === 'viewport' },
+          );
+          api.refreshLoadedModelsList();
+        }
+      }
+    } catch (handlerErr) {
+      console.error('[onHighlight] Selection handler failed:', handlerErr);
     }
   }
 
-  async function applySelectionMap(modelIdMap = {}, { source = 'ui' } = {}) {
-    const cleaned = cloneModelIdMap(modelIdMap);
-    const hasItems = countModelIdMapItems(cleaned) > 0;
-    ctx.pendingSelectionSource = source;
-    try {
-      if (!hasItems) {
-        await ctx.highlighter.clear('select');
-      } else {
-        await ctx.highlighter.highlightByID('select', cleaned, true, false);
-      }
-      return true;
-    } catch (err) {
-      console.warn('[Selection] applySelectionMap failed:', err);
-      return false;
-    } finally {
-      ctx.pendingSelectionSource = null;
+  function publishClear() {
+    invalidateSelection();
+    ctx.activeModel = null;
+    ctx.selectionOrderKeys = [];
+    api.reconcileSelectionOrder({});
+    api.clearBatchPreview('Select one or more IFC elements to begin.');
+    ctx.routingController.setSelectedElement(null, null);
+    api.updateTagAssignmentUi();
+    api.taggingAuxBar?.syncUi?.();
+    api.tagFinder?.refresh?.();
+    api.navisworks?.syncSelection?.([]);
+    ctx.autoRotateActive = false;
+    if (dom.orbitIndicator) {
+      dom.orbitIndicator.style.display = 'none';
     }
+
+    // Reset element properties panel
+    api.clearElementProperties();
+
+    api.refreshLoadedModelsList();
   }
 
   function wireSelectionEvents() {
-    // Bidirectional highlighting: 3D Selection -> Excel Selection & Loaded Models Sync
-    ctx.highlighter.events.select.onHighlight.add(async (fragmentMap) => {
-      try {
-        if (ctx.highlighter.isProgrammaticSelect) return;
-        const selectionSource = ctx.pendingSelectionSource || 'viewport';
-        ctx.pendingSelectionSource = null;
-
-        const visibleSelectionMap = Object.fromEntries(
-          Object.entries(fragmentMap || {}).filter(([modelId]) => findLoadedModelEntry(modelId)?.visible)
-        );
-        ctx.currentSelectionMap = cloneModelIdMap(visibleSelectionMap);
-        if (ctx.batchPreviewAssignments.length) api.clearBatchPreview('Selection changed. Preview the current selection again.');
-        api.reconcileSelectionOrder(ctx.currentSelectionMap);
-        let selectedModelId = null;
-        let selectedExpressId = null;
-        const viewportSelection = [];
-        if (Object.keys(visibleSelectionMap).length > 0) {
-          for (const modelId in visibleSelectionMap) {
-            const ids = visibleSelectionMap[modelId];
-            if (ids && ids.size > 0) {
-              for (const id of ids) viewportSelection.push({ modelId, localId: Number(id) });
-            } else if (Array.isArray(ids) && ids.length > 0) {
-              for (const id of ids) viewportSelection.push({ modelId, localId: Number(id) });
-            }
-          }
-          selectedModelId = viewportSelection[0]?.modelId ?? null;
-          selectedExpressId = viewportSelection[0]?.localId ?? null;
-        }
-
-        if (viewportSelection.length > 0) {
-          const identities = [];
-          for (const selected of viewportSelection) {
-            const modelEntry = findLoadedModelEntry(selected.modelId);
-            if (!modelEntry || !modelEntry.model) continue;
-            try {
-              const identity = await readElementIdentity(modelEntry.model, selected.localId, modelEntry.name);
-              identities.push(identity);
-            } catch (err) {
-              console.warn('[onHighlight] Identity read failed for', selected.localId, err);
-            }
-          }
-          ctx.multiSelectionElements = identities;
-          if (viewportSelection.length > 1) {
-            ctx.traySelection.clear();
-            identities.forEach((identity) => ctx.traySelection.set(getAssignmentKey(identity.modelId, identity.localId), identity));
-          }
-        } else {
-          ctx.multiSelectionElements = [];
-        }
-
-        if (selectedExpressId !== null) {
-          const expressIdNum = Number(selectedExpressId);
-
-          // Sync viewport selection back to active model state and Loaded Models sidebar list
-          const foundModelEntry = findLoadedModelEntry(selectedModelId);
-
-          if (foundModelEntry && !foundModelEntry.visible) {
-            console.debug(`[Selection] Discarded pick on hidden model "${foundModelEntry.name}" (element #${expressIdNum}).`);
-            return;
-          }
-
-          if (foundModelEntry) {
-            ctx.activeModel = foundModelEntry.model;
-            ctx.routingController.setSelectedElement(foundModelEntry.model, expressIdNum);
-
-            // Set selectedIfcElement immediately and fire fast Click-to-Tag (<15 ms)
-            // before heavy async orbit bounding-box and IFC Pset tree queries.
-            const matchedIdentity = ctx.multiSelectionElements.find((identity) => identity.localId === expressIdNum);
-            if (matchedIdentity) {
-              ctx.selectedIfcElement = matchedIdentity;
-            } else {
-              ctx.selectedIfcElement = await readElementIdentity(foundModelEntry.model, expressIdNum, foundModelEntry.name);
-            }
-            api.onElementSelectedForTagging?.(ctx.selectedIfcElement, ctx.multiSelectionElements, {
-              source: selectionSource,
-            });
-
-            try {
-              await setOrbitTargetToElement(foundModelEntry.model, expressIdNum);
-            } catch (err) {
-              console.warn('[onHighlight] setOrbitTargetToElement failed:', err);
-            }
-
-            // Display properties asynchronously without blocking Click-to-Tag
-            if (ctx.multiSelectionElements.length > 1) {
-              ctx.multiSelectionIndex = -1; // Combined View
-              await api.displayCombinedProperties(ctx.multiSelectionElements);
-            } else {
-              ctx.multiSelectionIndex = -1;
-              if (dom.multiSelectHeader) dom.multiSelectHeader.style.display = 'none';
-              await api.displayElementProperties(foundModelEntry.model, expressIdNum, foundModelEntry.name);
-            }
-
-            api.updateTagAssignmentUi();
-            api.taggingAuxBar?.syncUi?.();
-            api.tagFinder?.refresh?.();
-            api.navisworks?.syncSelection?.(
-              viewportSelection.map((s) => `${s.modelId}:${s.localId}`),
-              { reveal: selectionSource === 'viewport' },
-            );
-            api.refreshLoadedModelsList();
-          }
-        }
-      } catch (handlerErr) {
-        console.error('[onHighlight] Selection handler failed:', handlerErr);
-      }
+    ctx.highlighter.events.select.onHighlight.add(map => {
+      if (!writing && !ctx.selectionPending) return publishSelection(map, ctx.highlighter.isProgrammaticSelect ? 'bridge' : 'viewport');
     });
-
-    if (dom.btnMultiCombined) {
-      dom.btnMultiCombined.addEventListener('click', async () => {
-        if (ctx.multiSelectionElements.length < 2) return;
-        ctx.multiSelectionIndex = -1;
-        await api.displayCombinedProperties(ctx.multiSelectionElements);
-      });
-    }
-
-    if (dom.btnMultiPrev) {
-      dom.btnMultiPrev.addEventListener('click', async () => {
-        if (ctx.multiSelectionElements.length < 2 || ctx.multiSelectionIndex <= 0) return;
-        ctx.multiSelectionIndex -= 1;
-        const targetElem = ctx.multiSelectionElements[ctx.multiSelectionIndex];
-        const modelEntry = ctx.loadedModels.find((e) => e.model?.modelId === targetElem.modelId || e.model?.uuid === targetElem.modelId || e.uuid === targetElem.modelId);
-        if (modelEntry) {
-          api.renderMultiSelectHeader();
-          await api.displayElementProperties(modelEntry.model, targetElem.localId, modelEntry.name);
-        }
-      });
-    }
-
-    if (dom.btnMultiNext) {
-      dom.btnMultiNext.addEventListener('click', async () => {
-        if (ctx.multiSelectionElements.length < 2 || ctx.multiSelectionIndex >= ctx.multiSelectionElements.length - 1) return;
-        ctx.multiSelectionIndex += 1;
-        const targetElem = ctx.multiSelectionElements[ctx.multiSelectionIndex];
-        const modelEntry = ctx.loadedModels.find((e) => e.model?.modelId === targetElem.modelId || e.model?.uuid === targetElem.modelId || e.uuid === targetElem.modelId);
-        if (modelEntry) {
-          api.renderMultiSelectHeader();
-          await api.displayElementProperties(modelEntry.model, targetElem.localId, modelEntry.name);
-        }
-      });
-    }
-
     ctx.highlighter.events.select.onClear.add(() => {
-      if (ctx.highlighter.isProgrammaticSelect) return;
-
-      ctx.activeModel = null;
-      ctx.selectedIfcElement = null;
-      ctx.currentSelectionMap = {};
-      ctx.selectionOrderKeys = [];
-      api.reconcileSelectionOrder({});
-      api.clearBatchPreview('Select one or more IFC elements to begin.');
-      ctx.traySelection.clear();
-      ctx.routingController.setSelectedElement(null, null);
-      api.updateTagAssignmentUi();
-      api.taggingAuxBar?.syncUi?.();
-      api.tagFinder?.refresh?.();
-      api.navisworks?.syncSelection?.([]);
-      ctx.autoRotateActive = false;
-      if (dom.orbitIndicator) {
-        dom.orbitIndicator.style.display = 'none';
-      }
-
-      // Reset element properties panel
-      api.clearElementProperties();
-
-      api.refreshLoadedModelsList();
+      if (!writing && !ctx.selectionPending) publishClear();
     });
+    async function showPage(index) {
+      const rows = ctx.multiSelectionElements;
+      if (!selectionConfirmed() || rows.length < 2 || index < -1 || index >= rows.length) return;
+      const target = rows[Math.max(0,index)];
+      const entry = findLoadedModelEntry(target.modelId);
+      if (!entry?.visible) return;
+      ctx.selectionRevision++;
+      ctx.multiSelectionIndex = index;
+      ctx.selectedIfcElement = target;
+      ctx.activeModel = entry.model;
+      ctx.routingController.setSelectedElement(entry.model, target.localId);
+      api.renderMultiSelectHeader();
+      if (index === -1) await api.displayCombinedProperties(rows);
+      else await api.displayElementProperties(entry.model, target.localId, entry.name);
+    }
+    dom.btnMultiCombined?.addEventListener('click', () => showPage(-1));
+    dom.btnMultiNext?.addEventListener('click', () => showPage(ctx.multiSelectionIndex + 1));
+    dom.btnMultiPrev?.addEventListener('click', () => showPage(ctx.multiSelectionIndex - 1));
   }
 
+  api.invalidateSelection = invalidateSelection;
   api.cloneModelIdMap = cloneModelIdMap;
   api.countModelIdMapItems = countModelIdMapItems;
   api.areModelIdMapsEqual = areModelIdMapsEqual;

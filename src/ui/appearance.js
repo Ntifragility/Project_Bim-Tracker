@@ -27,16 +27,11 @@ export function initAppearance(ctx, dom, api) {
     const selection = api.getSelectedModelIdMap();
     if (api.countModelIdMapItems(selection) === 0) return;
 
-    ctx.highlighter.isProgrammaticSelect = true;
     try {
-      await ctx.highlighter.clear('select');
-      await ctx.highlighter.highlightByID('select', selection, false, false);
-      ctx.currentSelectionMap = api.cloneModelIdMap(selection);
+      await ctx.highlighter.updateColors();
     } catch (error) {
       console.warn('[Selection Highlight] Could not refresh selected element color:', error);
       api.updateTagAssignmentUi('Warning: selected element highlight color could not be refreshed.', 'warning');
-    } finally {
-      ctx.highlighter.isProgrammaticSelect = false;
     }
   }
 
@@ -47,7 +42,6 @@ export function initAppearance(ctx, dom, api) {
   async function applyAppearanceColorToCurrentSelection() {
     const selection = api.getSelectedModelIdMap();
     if (api.countModelIdMapItems(selection) === 0) return;
-    ctx.highlighter.isProgrammaticSelect = true;
     try {
       for (const [, modelIdMap] of ctx.appearanceColorMaps) {
         api.removeModelIdMapItems(modelIdMap, selection);
@@ -57,15 +51,13 @@ export function initAppearance(ctx, dom, api) {
       }
       api.addModelIdMapItems(ctx.appearanceColorMaps.get(ctx.selectedAppearanceColor), selection);
       await reapplyAppearanceColors();
-      ctx.currentSelectionMap = api.cloneModelIdMap(selection);
+      if (!api.areModelIdMapsEqual(selection, api.getSelectedModelIdMap())) return;
       const transparency = Math.min(100, Math.max(0, Number(dom.ifcEditTransparency?.value) || 0)) / 100;
       if (dom.ifcEditColor) dom.ifcEditColor.value = ctx.selectedAppearanceColor;
       api.stageColorForSelection(ctx.selectedAppearanceColor, transparency);
     } catch (error) {
       console.warn('[Appearance Color] Could not color selected elements:', error);
       api.updateTagAssignmentUi('Warning: selected elements could not be colored.', 'warning');
-    } finally {
-      ctx.highlighter.isProgrammaticSelect = false;
     }
   }
 
@@ -78,7 +70,6 @@ export function initAppearance(ctx, dom, api) {
 
   async function applyContinuityGroupHighlights(groups = []) {
     await clearContinuityGroupHighlights();
-    ctx.highlighter.isProgrammaticSelect = true;
     try {
       for (let index = 0; index < groups.length; index += 1) {
         const group = groups[index];
@@ -101,8 +92,6 @@ export function initAppearance(ctx, dom, api) {
     } catch (error) {
       console.warn('[Tray Systems] Continuity group highlight failed:', error);
       api.updateTagAssignmentUi('Warning: continuity groups could not be colored in the viewer.', 'warning');
-    } finally {
-      ctx.highlighter.isProgrammaticSelect = false;
     }
   }
 
@@ -110,7 +99,27 @@ export function initAppearance(ctx, dom, api) {
   //  TAGGED TRAY SYSTEM AUTOMATIC HIGHLIGHTING
   // ──────────────────────────────────────────────
 
-  async function refreshTaggedTrayHighlights() {
+  let rendering;
+  let requested = false;
+  function refreshTaggedTrayHighlights() {
+    requested = true;
+    if (!rendering) {
+      rendering = Promise.resolve().then(async () => {
+        try {
+          while (requested) {
+            requested = false;
+            try { await renderTaggedTrays(); }
+            catch (error) { console.warn('[Tagged Tray Highlight] Refresh failed:', error); }
+          }
+        } finally {
+          rendering = null;
+        }
+      });
+    }
+    return rendering;
+  }
+
+  async function renderTaggedTrays() {
     const taggedElements = typeof api.getEffectiveTaggedElements === 'function' ? api.getEffectiveTaggedElements() : [];
     const count = taggedElements.length;
 
@@ -130,7 +139,8 @@ export function initAppearance(ctx, dom, api) {
       dom.taggedHighlightHexInput.value = ctx.taggedHighlightColor.toUpperCase();
     }
 
-    await refreshFloatingLabels();
+    try { await refreshFloatingLabels(); }
+    catch (error) { console.warn('[Tagged Tray Highlight] Labels failed:', error); }
 
     if (!ctx.isTaggedHighlightActive) {
       try {
@@ -148,7 +158,6 @@ export function initAppearance(ctx, dom, api) {
       fragmentMap[elem.modelId].add(Number(elem.localId));
     }
 
-    ctx.highlighter.isProgrammaticSelect = true;
     try {
       await ctx.highlighter.clear(ctx.taggedTrayHighlightStyle);
       if (api.countModelIdMapItems(fragmentMap) > 0) {
@@ -161,8 +170,6 @@ export function initAppearance(ctx, dom, api) {
       }
     } catch (error) {
       console.warn('[Tagged Tray Highlight] Highlight failed:', error);
-    } finally {
-      ctx.highlighter.isProgrammaticSelect = false;
     }
   }
 

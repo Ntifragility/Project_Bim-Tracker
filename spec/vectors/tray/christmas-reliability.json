@@ -1,0 +1,1 @@
+{"plano":"P1","trays":[{"modelId":"M","localId":1,"elementTag":"A","systemTag":"S"},{"modelId":"M","localId":2,"elementTag":"B","systemTag":"S"},{"modelId":"N","localId":1,"elementTag":"","systemTag":""}],"expectedUnique":["A","B",""],"picks":[1,2],"latest":2}

@@ -406,26 +406,13 @@ export function initContextMenu(ctx, dom, api) {
       }
 
       const modelId = modelEntry.model.modelId || modelEntry.model.uuid || element.modelId;
-      ctx.highlighter.isProgrammaticSelect = true;
       try {
-        await ctx.highlighter.highlightByID(
-          'select',
-          { [modelId]: new Set([Number(element.localId)]) },
-          true,
-          true,
-        );
-        ctx.currentSelectionMap = { [modelId]: new Set([Number(element.localId)]) };
-        ctx.activeModel = modelEntry.model;
-        await api.displayElementProperties?.(modelEntry.model, element.localId, modelEntry.name);
-        ctx.selectedIfcElement = await api.readElementIdentity?.(modelEntry.model, element.localId, modelEntry.name);
-        ctx.routingController?.setSelectedElement?.(modelEntry.model, element.localId);
+        if (!await api.selectElementFromUi(modelId, element.localId, {source:'context-menu'})) return;
         await api.zoomToElementInModel(modelEntry.model, element.localId);
         api.updateTagAssignmentUi?.(`Focused on element #${element.localId}.`);
       } catch (error) {
         console.warn('[Focus on Item] Failed:', error);
         api.updateTagAssignmentUi?.(`Warning: element #${element.localId} could not be focused.`, 'warning');
-      } finally {
-        ctx.highlighter.isProgrammaticSelect = false;
       }
     });
 

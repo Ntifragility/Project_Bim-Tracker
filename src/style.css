@@ -195,6 +195,33 @@ body {
   border-bottom: 1px solid var(--rc-panel-border, #CCCCCC);
 }
 
+#dock-properties-pane > #multi-select-header {
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  color: #243449;
+  background: #edf3fa;
+  font-size: 12px;
+  border-bottom: 1px solid #ccd6e3;
+}
+#dock-properties-pane > .rc-properties-palette { flex: 1 1 auto; min-height: 0; }
+#multi-select-header #multi-select-type-breakdown { display: none; }
+#multi-select-header #multi-select-badge { width: 100%; font-weight: 600; }
+#multi-select-header button {
+  min-width: 26px;
+  min-height: 24px;
+  background: white;
+  color: inherit;
+  border: 1px solid #aebed0;
+  border-radius: 3px;
+  cursor: pointer;
+}
+#multi-select-header button.active { background: #125f98; color: white; }
+#multi-select-header button:disabled { opacity: .45; cursor: default; }
+#multi-select-header #multi-select-index { flex: 1; text-align: center; }
+
 .rc-dock-resizer {
   height: 5px;
   min-height: 5px;
