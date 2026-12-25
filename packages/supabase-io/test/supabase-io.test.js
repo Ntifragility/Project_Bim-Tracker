@@ -157,4 +157,61 @@ describe('supabase-io standalone PostgREST plugin', () => {
       (err) => err instanceof SupabaseIoError && err.status === 403 && err.code === '42501',
     );
   });
+
+  it('upsertRows attaches partial chunk progress when a later chunk fails and respects AbortSignal/timeout', async () => {
+    let callCount = 0;
+    const partialClient = createSupabaseRegistryClient(
+      { url: 'https://demo.supabase.co', anonKey: 'test-key', projectCode: 'P1' },
+      {
+        batchSize: 2,
+        fetchImpl: async () => {
+          callCount += 1;
+          if (callCount === 1) return makeJsonResponse(null, 204);
+          return makeJsonResponse({ message: 'Server error' }, 500);
+        },
+      },
+    );
+
+    await assert.rejects(
+      () =>
+        partialClient.upsertRows('P1', [
+          { uniqueTag: 'T1' },
+          { uniqueTag: 'T2' },
+          { uniqueTag: 'T3' },
+        ]),
+      (err) =>
+        err instanceof SupabaseIoError &&
+        err.status === 500 &&
+        err.partial?.confirmedChunks === 1 &&
+        err.partial?.totalChunks === 2 &&
+        err.partial?.confirmedCount === 2 &&
+        err.partial?.totalCount === 3,
+    );
+
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => partialClient.fetchByProject('P1', { signal: ac.signal }),
+      (err) => err instanceof SupabaseIoError && err.code === 'CANCELLED',
+    );
+
+    const slowClient = createSupabaseRegistryClient(
+      { url: 'https://demo.supabase.co', anonKey: 'test-key', projectCode: 'P1' },
+      {
+        timeoutMs: 15,
+        fetchImpl: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => {
+              const e = new Error('Aborted');
+              e.name = 'AbortError';
+              reject(e);
+            });
+          }),
+      },
+    );
+    await assert.rejects(
+      () => slowClient.fetchByProject('P1'),
+      (err) => err instanceof SupabaseIoError && err.code === 'TIMEOUT',
+    );
+  });
 });

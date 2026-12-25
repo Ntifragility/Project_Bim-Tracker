@@ -75,11 +75,25 @@ function writeStoredSettings(settings) {
   }
 }
 
-export function initSupabaseSync(ctx, api) {
+export function initSupabaseSync(
+  ctx,
+  api,
+  { createClientImpl = createSupabaseRegistryClient, toastDurations = {} } = {},
+) {
   const envDefaults = readEnvDefaults();
+  const successMs = Number(toastDurations.successMs ?? 3000);
+  const errorMs = Number(toastDurations.errorMs ?? 7000);
   let busy = false;
+  let activeAbort = null;
+  let cancelledByUser = false;
   let modalBackdrop = null;
   let statusBox = null;
+  let toastEl = null;
+  let toastIcon = null;
+  let toastText = null;
+  let toastCancelBtn = null;
+  let toastDismissBtn = null;
+  let toastTimer = null;
   let urlInput = null;
   let keyInput = null;
   let projectInput = null;
@@ -149,7 +163,91 @@ export function initSupabaseSync(ctx, api) {
     api.refreshRibbon?.();
   }
 
-  function reportStatus(message, tone = 'info') {
+  function clearToastTimer() {
+    if (toastTimer !== null) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+  }
+
+  function hideToast() {
+    clearToastTimer();
+    if (toastEl) {
+      toastEl.style.display = 'none';
+    }
+  }
+
+  function ensureToastDom() {
+    if (toastEl || typeof document === 'undefined') return;
+    toastEl = document.createElement('div');
+    toastEl.id = 'tray-supabase-toast';
+    toastEl.setAttribute('role', 'status');
+    toastEl.setAttribute('aria-live', 'polite');
+    toastEl.setAttribute('aria-atomic', 'true');
+    toastEl.style.cssText =
+      'position:fixed;right:14px;bottom:56px;z-index:280;display:none;align-items:center;gap:8px;' +
+      'max-width:min(380px,calc(100vw - 28px));padding:8px 10px;border-radius:6px;' +
+      'background:#0f172a;color:#f8fafc;border:1px solid #334155;' +
+      'box-shadow:0 10px 28px rgba(0,0,0,0.55);font:12px/1.35 system-ui,-apple-system,sans-serif;' +
+      'pointer-events:none;';
+
+    toastIcon = document.createElement('span');
+    toastIcon.setAttribute('aria-hidden', 'true');
+    toastIcon.style.cssText = 'flex:none;font-weight:700;font-size:13px;';
+
+    toastText = document.createElement('span');
+    toastText.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere;';
+
+    toastCancelBtn = document.createElement('button');
+    toastCancelBtn.type = 'button';
+    toastCancelBtn.textContent = 'Cancel';
+    toastCancelBtn.style.cssText =
+      'display:none;pointer-events:auto;background:#1e293b;color:#e2e8f0;border:1px solid #475569;' +
+      'border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;flex:none;';
+    toastCancelBtn.addEventListener('click', () => cancelActiveOperation());
+
+    toastDismissBtn = document.createElement('button');
+    toastDismissBtn.type = 'button';
+    toastDismissBtn.textContent = '×';
+    toastDismissBtn.setAttribute('aria-label', 'Dismiss notification');
+    toastDismissBtn.style.cssText =
+      'display:none;pointer-events:auto;background:transparent;color:#cbd5e1;border:none;' +
+      'padding:0 4px;font-size:15px;line-height:1;cursor:pointer;flex:none;';
+    toastDismissBtn.addEventListener('click', () => hideToast());
+
+    toastEl.append(toastIcon, toastText, toastCancelBtn, toastDismissBtn);
+    (document.getElementById('app') || document.body).appendChild(toastEl);
+  }
+
+  function showToast(message, tone = 'info', { persist = false, canCancel = false } = {}) {
+    ensureToastDom();
+    if (!toastEl) return;
+    clearToastTimer();
+
+    const palette = {
+      info: { border: '#0284c7', icon: '⏳', iconColor: '#38bdf8' },
+      success: { border: '#0f766e', icon: '✓', iconColor: '#5eead4' },
+      warning: { border: '#b45309', icon: '!', iconColor: '#fde68a' },
+      error: { border: '#b91c1c', icon: '✕', iconColor: '#fca5a5' },
+    }[tone] || { border: '#334155', icon: 'i', iconColor: '#cbd5e1' };
+
+    toastEl.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+    toastEl.setAttribute('aria-live', tone === 'error' ? 'assertive' : 'polite');
+    toastEl.style.borderColor = palette.border;
+    toastIcon.textContent = palette.icon;
+    toastIcon.style.color = palette.iconColor;
+    toastText.textContent = message;
+    toastCancelBtn.style.display = canCancel ? 'inline-block' : 'none';
+    toastDismissBtn.style.display = tone === 'error' ? 'inline-block' : 'none';
+    toastEl.style.display = 'flex';
+
+    if (!persist) {
+      const delay = tone === 'error' ? errorMs : successMs;
+      toastTimer = setTimeout(() => hideToast(), delay);
+    }
+  }
+
+  function reportStatus(message, tone = 'info', { toastMessage, showToastNotice = true, persistToast = false, canCancel = false } = {}) {
     if (statusBox) {
       statusBox.textContent = message;
       statusBox.style.borderColor =
@@ -159,6 +257,46 @@ export function initSupabaseSync(ctx, api) {
     }
     api.updateTagAssignmentUi?.(message, tone === 'error' ? 'warning' : tone);
     api.taggingAuxBar?.setStatusMessage?.(message);
+    if (showToastNotice) {
+      showToast(toastMessage ?? message, tone, { persist: persistToast, canCancel });
+    }
+  }
+
+  function cancelActiveOperation() {
+    if (!busy || !activeAbort) return false;
+    cancelledByUser = true;
+    activeAbort.abort();
+    return true;
+  }
+
+  function mapSafeFailure(label, err) {
+    if (cancelledByUser || err?.code === 'CANCELLED') {
+      return { reason: 'cancelled', tone: 'warning', message: `${label} · Cancelled` };
+    }
+    if (err?.code === 'OFFLINE') {
+      return { reason: 'offline', tone: 'error', message: `${label} · Offline` };
+    }
+    if (err?.code === 'TIMEOUT') {
+      return { reason: 'timeout', tone: 'error', message: `${label} · Timed out` };
+    }
+    if (err?.partial) {
+      const { confirmedChunks, totalChunks, confirmedCount } = err.partial;
+      return {
+        reason: 'partial-write',
+        tone: 'error',
+        message: `${label} · Partial write (${confirmedChunks}/${totalChunks} chunks, ${confirmedCount} tags saved)`,
+      };
+    }
+    if (err?.status === 401) {
+      return { reason: 'expired-session', tone: 'error', message: `${label} · Expired session` };
+    }
+    if (err?.status === 403) {
+      return { reason: 'access-denied', tone: 'error', message: `${label} · Access denied` };
+    }
+    if (err?.status === 404) {
+      return { reason: 'table-missing', tone: 'error', message: `${label} · Table missing` };
+    }
+    return { reason: 'network', tone: 'error', message: `${label} · Request failed` };
   }
 
   function flushPendingPaletteEdits() {
@@ -180,152 +318,157 @@ export function initSupabaseSync(ctx, api) {
     });
   }
 
-  async function synchronize({ openSettingsIfMissing = true } = {}) {
+  async function runSyncOperation(label, { openSettingsIfMissing = true, missingPrompt = '' } = {}, worker) {
     if (busy) return { ok: false, reason: 'busy' };
     flushPendingPaletteEdits();
 
     const cfg = modalBackdrop && modalBackdrop.style.display !== 'none' ? readFormIntoConfig() : getConfig();
     const normalized = normalizeSupabaseConfig(cfg);
     if (!normalized.valid) {
-      if (openSettingsIfMissing) {
-        openDialog('Enter your Supabase Project URL and Publishable/Anon Key to synchronize tags.');
+      if (openSettingsIfMissing && missingPrompt) {
+        openDialog(missingPrompt);
+      } else {
+        reportStatus(`${label} · Missing configuration`, 'error');
       }
       return { ok: false, reason: 'unconfigured', error: normalized.error };
     }
 
-    const taggedElements = api.getEffectiveTaggedElements?.() || [];
-    if (taggedElements.length === 0) {
-      const msg = 'No elements with UNIQUE TAG found in the loaded model. Tag elements first, then synchronize.';
-      reportStatus(msg, 'warning');
-      return { ok: false, reason: 'no-tags' };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      reportStatus(`${label} · Offline`, 'error');
+      return { ok: false, reason: 'offline' };
     }
 
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    activeAbort = controller;
+    cancelledByUser = false;
     setBusy(true);
-    reportStatus(
-      `Querying Supabase registry [${normalized.config.projectCode}] for ${taggedElements.length} tagged element(s)...`,
-      'info',
-    );
+    reportStatus(`${label} · Working...`, 'info', { persistToast: true, canCancel: Boolean(controller) });
 
     try {
-      const client = createSupabaseRegistryClient(normalized.config);
-      const registryRows = await client.fetchByProject(normalized.config.projectCode);
-      const plan = computeSyncPlan(taggedElements, registryRows, {
-        conflictMode: cfg.conflictMode,
-        deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
+      const client = createClientImpl(normalized.config);
+      const outcome = await worker({ cfg, normalized, client, signal: controller?.signal });
+      reportStatus(outcome.detailMessage ?? outcome.toastMessage, outcome.tone ?? 'success', {
+        toastMessage: outcome.toastMessage,
       });
-
-      const matchedTagCount = plan.summary.distinctTagsInModel - plan.summary.unmatchedTags.length;
-      let summaryText;
-      if (plan.updates.length > 0) {
-        summaryText =
-          `Synchronized ${plan.summary.updatedElements} element(s) across ${matchedTagCount} UNIQUE TAG(s) ` +
-          `from [${normalized.config.projectCode}]` +
-          (plan.summary.unmatchedTags.length > 0
-            ? ` (${plan.summary.unmatchedTags.length} tag(s) not in DB)`
-            : '') +
-          ' — Ctrl+Z to undo.';
-      } else if (plan.summary.matchedElements > 0) {
-        summaryText =
-          `All ${plan.summary.matchedElements} matched element(s) (${matchedTagCount} UNIQUE TAGs) ` +
-          `are already up to date with [${normalized.config.projectCode}].`;
-      } else {
-        summaryText =
-          `0 of ${plan.summary.distinctTagsInModel} model UNIQUE TAG(s) found in Supabase project "${normalized.config.projectCode}" ` +
-          `(${registryRows.length} row(s) in DB). Use "${SUPABASE_SYNC_COMMANDS.toDb.label}" to seed the registry.`;
-      }
-
-      api.applySyncedElementProperties?.(plan.updates, { summaryText });
-      reportStatus(summaryText, plan.summary.matchedElements > 0 ? 'success' : 'warning');
-      return { ok: true, plan, registryCount: registryRows.length, summaryText };
+      return outcome.result;
     } catch (err) {
-      const hint =
-        err?.status === 404
-          ? ' Ensure table public.tray_tag_registry exists (run docs/specs/tray/supabase-schema.sql).'
-          : '';
-      const msg = `Supabase sync failed: ${err?.message || String(err)}.${hint}`;
-      reportStatus(msg, 'error');
-      return { ok: false, reason: 'network', error: msg };
+      const mapped = mapSafeFailure(label, err);
+      reportStatus(mapped.message, mapped.tone);
+      return { ok: false, reason: mapped.reason, error: mapped.message };
     } finally {
+      activeAbort = null;
+      cancelledByUser = false;
       setBusy(false);
     }
+  }
+
+  async function synchronize({ openSettingsIfMissing = true } = {}) {
+    return runSyncOperation(
+      SUPABASE_SYNC_COMMANDS.fromDb.label,
+      {
+        openSettingsIfMissing,
+        missingPrompt: 'Enter your Supabase Project URL and Publishable/Anon Key to synchronize tags.',
+      },
+      async ({ cfg, normalized, client, signal }) => {
+        const taggedElements = api.getEffectiveTaggedElements?.() || [];
+        if (taggedElements.length === 0) {
+          return {
+            tone: 'warning',
+            toastMessage: 'From DB · No tagged elements',
+            detailMessage: 'From DB · No tagged elements',
+            result: { ok: false, reason: 'no-tags' },
+          };
+        }
+
+        const registryRows = await client.fetchByProject(normalized.config.projectCode, { signal });
+        const plan = computeSyncPlan(taggedElements, registryRows, {
+          conflictMode: cfg.conflictMode,
+          deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
+        });
+
+        const matchedTagCount = plan.summary.distinctTagsInModel - plan.summary.unmatchedTags.length;
+        let toastMessage;
+        let detailMessage;
+        let tone = 'success';
+        if (plan.updates.length > 0) {
+          const n = plan.summary.updatedElements;
+          toastMessage = `From DB · ${n} element${n === 1 ? '' : 's'} updated`;
+          detailMessage =
+            `${toastMessage} across ${matchedTagCount} UNIQUE TAG(s) from [${normalized.config.projectCode}]` +
+            (plan.summary.unmatchedTags.length > 0 ? ` (${plan.summary.unmatchedTags.length} not in DB)` : '') +
+            ' — Ctrl+Z to undo.';
+        } else if (plan.summary.matchedElements > 0) {
+          toastMessage = 'From DB · Already up to date';
+          detailMessage = `${toastMessage} (${plan.summary.matchedElements} element(s), ${matchedTagCount} UNIQUE TAGs).`;
+        } else {
+          tone = 'warning';
+          toastMessage = 'From DB · No matching tags';
+          detailMessage = `${toastMessage} in [${normalized.config.projectCode}] (${registryRows.length} row(s) in DB).`;
+        }
+
+        api.applySyncedElementProperties?.(plan.updates, { summaryText: detailMessage });
+        return {
+          tone,
+          toastMessage,
+          detailMessage,
+          result: { ok: true, plan, registryCount: registryRows.length, summaryText: detailMessage },
+        };
+      },
+    );
   }
 
   async function pushToRegistry({ openSettingsIfMissing = true } = {}) {
-    if (busy) return { ok: false, reason: 'busy' };
-    flushPendingPaletteEdits();
+    return runSyncOperation(
+      SUPABASE_SYNC_COMMANDS.toDb.label,
+      {
+        openSettingsIfMissing,
+        missingPrompt: 'Configure Supabase connection before pushing model tags to the registry.',
+      },
+      async ({ cfg, normalized, client, signal }) => {
+        const taggedElements = api.getEffectiveTaggedElements?.() || [];
+        const rows = extractRegistryUpsertRows(taggedElements, {
+          deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
+        });
+        if (rows.length === 0) {
+          return {
+            tone: 'warning',
+            toastMessage: 'To DB · No tagged elements',
+            detailMessage: 'To DB · No tagged elements',
+            result: { ok: false, reason: 'no-tags' },
+          };
+        }
 
-    const cfg = modalBackdrop && modalBackdrop.style.display !== 'none' ? readFormIntoConfig() : getConfig();
-    const normalized = normalizeSupabaseConfig(cfg);
-    if (!normalized.valid) {
-      if (openSettingsIfMissing) {
-        openDialog('Configure Supabase connection before pushing model tags to the registry.');
-      }
-      return { ok: false, reason: 'unconfigured', error: normalized.error };
-    }
-
-    const taggedElements = api.getEffectiveTaggedElements?.() || [];
-    const rows = extractRegistryUpsertRows(taggedElements, {
-      deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
-    });
-    if (rows.length === 0) {
-      const msg = 'No tagged elements in the model to push to Supabase.';
-      reportStatus(msg, 'warning');
-      return { ok: false, reason: 'no-tags' };
-    }
-
-    setBusy(true);
-    reportStatus(
-      `Pushing ${rows.length} distinct UNIQUE TAG record(s) to Supabase [${normalized.config.projectCode}]...`,
-      'info',
+        const res = await client.upsertRows(normalized.config.projectCode, rows, { signal });
+        const n = res.upsertedCount;
+        const toastMessage = `To DB · ${n} tag${n === 1 ? '' : 's'} saved`;
+        const detailMessage = `${toastMessage} to [${normalized.config.projectCode}].`;
+        return {
+          tone: 'success',
+          toastMessage,
+          detailMessage,
+          result: { ok: true, upsertedCount: n, summaryText: detailMessage },
+        };
+      },
     );
-    try {
-      const client = createSupabaseRegistryClient(normalized.config);
-      const res = await client.upsertRows(normalized.config.projectCode, rows);
-      const msg = `Pushed ${res.upsertedCount} distinct UNIQUE TAG record(s) (SUB_TIPO, TENSION, ESC/ACC) to Supabase [${normalized.config.projectCode}].`;
-      reportStatus(msg, 'success');
-      return { ok: true, upsertedCount: res.upsertedCount, summaryText: msg };
-    } catch (err) {
-      const hint =
-        err?.status === 404
-          ? ' Ensure table public.tray_tag_registry exists (run docs/specs/tray/supabase-schema.sql).'
-          : '';
-      const msg = `Supabase push failed: ${err?.message || String(err)}.${hint}`;
-      reportStatus(msg, 'error');
-      return { ok: false, reason: 'network', error: msg };
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function testCurrentConnection() {
-    if (busy) return;
-    const cfg = readFormIntoConfig();
-    const normalized = normalizeSupabaseConfig(cfg);
-    if (!normalized.valid) {
-      reportStatus(normalized.error, 'error');
-      return;
-    }
-
-    setBusy(true);
-    reportStatus(`Testing connection to ${normalized.config.url}...`, 'info');
-    try {
-      const client = createSupabaseRegistryClient(normalized.config);
-      const res = await client.testConnection();
+    return runSyncOperation('DB Test', { openSettingsIfMissing: false }, async ({ normalized, client, signal }) => {
+      const res = await client.testConnection({ signal });
       if (res.ok) {
-        reportStatus(
-          `Connected to Supabase table public.tray_tag_registry (${res.latencyMs} ms). Project: ${normalized.config.projectCode}.`,
-          'success',
-        );
-      } else {
-        const hint =
-          res.status === 404
-            ? ' Run docs/specs/tray/supabase-schema.sql in Supabase SQL Editor to create tray_tag_registry.'
-            : '';
-        reportStatus(`Connection failed: ${res.error}.${hint}`, 'error');
+        const toastMessage = `DB Test · Connected (${res.latencyMs} ms)`;
+        return {
+          tone: 'success',
+          toastMessage,
+          detailMessage: `${toastMessage}. Project: ${normalized.config.projectCode}.`,
+          result: { ok: true, latencyMs: res.latencyMs },
+        };
       }
-    } finally {
-      setBusy(false);
-    }
+      const err = new Error(res.error || 'Connection failed');
+      err.status = res.status;
+      err.code = res.code;
+      throw err;
+    });
   }
 
   function ensureModalDom() {
@@ -563,6 +706,9 @@ export function initSupabaseSync(ctx, api) {
     clearConfig,
     synchronize,
     pushToRegistry,
+    testConnection: testCurrentConnection,
+    cancel: cancelActiveOperation,
+    dismissToast: hideToast,
     openDialog,
     closeDialog,
   };

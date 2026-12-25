@@ -3,12 +3,13 @@
 // Zero workspace dependencies (ARCHITECTURE.md D4 / scripts/check-boundaries.py T1).
 
 export class SupabaseIoError extends Error {
-  constructor(message, { status = 0, code = 'SUPABASE_IO_ERROR', details = '' } = {}) {
+  constructor(message, { status = 0, code = 'SUPABASE_IO_ERROR', details = '', partial = null } = {}) {
     super(message);
     this.name = 'SupabaseIoError';
     this.status = status;
     this.code = code;
     this.details = details;
+    if (partial) this.partial = partial;
   }
 }
 
@@ -117,6 +118,7 @@ export function createSupabaseRegistryClient(
     fetchImpl = globalThis.fetch,
     tableName = 'tray_tag_registry',
     batchSize = 200,
+    timeoutMs = 30000,
     nowImpl = () => Date.now(),
   } = {},
 ) {
@@ -141,16 +143,50 @@ export function createSupabaseRegistryClient(
     };
   }
 
-  async function requestJson(url, init = {}) {
+  async function requestJson(url, init = {}, { signal } = {}) {
+    if (signal?.aborted) {
+      throw new SupabaseIoError('Operation cancelled.', { code: 'CANCELLED' });
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new SupabaseIoError('Browser is offline.', { code: 'OFFLINE' });
+    }
+
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timedOut = false;
+    let timerId = null;
+    const onAbort = () => controller?.abort();
+    if (signal && controller) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (controller && timeoutMs > 0) {
+      timerId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+    }
+
     let res;
     try {
-      res = await fetchImpl(url, init);
+      res = await fetchImpl(url, {
+        ...init,
+        ...(controller ? { signal: controller.signal } : signal ? { signal } : {}),
+      });
     } catch (err) {
+      if (signal?.aborted) {
+        throw new SupabaseIoError('Operation cancelled.', { code: 'CANCELLED' });
+      }
+      if (timedOut || err?.name === 'AbortError') {
+        throw new SupabaseIoError('Request timed out.', { code: 'TIMEOUT' });
+      }
       throw new SupabaseIoError(
         `Network error connecting to Supabase: ${err?.message || String(err)}`,
         { code: 'NETWORK_ERROR' },
       );
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
+      if (signal && controller) signal.removeEventListener('abort', onAbort);
     }
+
     if (!res.ok) {
       throw await parseErrorFromResponse(res);
     }
@@ -170,26 +206,31 @@ export function createSupabaseRegistryClient(
   return {
     config,
 
-    async testConnection() {
+    async testConnection({ signal } = {}) {
       const start = nowImpl();
       try {
         const url = `${baseTableUrl}?select=unique_tag&limit=1`;
-        await requestJson(url, {
-          method: 'GET',
-          headers: buildHeaders(),
-        });
+        await requestJson(
+          url,
+          {
+            method: 'GET',
+            headers: buildHeaders(),
+          },
+          { signal },
+        );
         return { ok: true, latencyMs: Math.max(0, nowImpl() - start) };
       } catch (err) {
         return {
           ok: false,
           latencyMs: Math.max(0, nowImpl() - start),
           status: err?.status || 0,
+          code: err?.code || 'SUPABASE_IO_ERROR',
           error: err?.message || String(err),
         };
       }
     },
 
-    async fetchByProject(projectCode = config.projectCode, { tags, pageSize = 1000 } = {}) {
+    async fetchByProject(projectCode = config.projectCode, { tags, pageSize = 1000, signal } = {}) {
       const proj = String(projectCode ?? '').trim() || config.projectCode || 'DEFAULT';
       const selectCols = 'unique_tag,sub_tipo,tension,esc_acc,updated_at';
 
@@ -207,10 +248,14 @@ export function createSupabaseRegistryClient(
             `${baseTableUrl}?select=${selectCols}` +
             `&project_code=eq.${encodeURIComponent(proj)}` +
             `&unique_tag=${encodeURIComponent(inExpr)}`;
-          const data = await requestJson(url, {
-            method: 'GET',
-            headers: buildHeaders(),
-          });
+          const data = await requestJson(
+            url,
+            {
+              method: 'GET',
+              headers: buildHeaders(),
+            },
+            { signal },
+          );
           if (Array.isArray(data)) {
             for (const row of data) {
               const mapped = mapDbRowToRegistryRow(row);
@@ -229,10 +274,14 @@ export function createSupabaseRegistryClient(
           `${baseTableUrl}?select=${selectCols}` +
           `&project_code=eq.${encodeURIComponent(proj)}` +
           `&order=unique_tag.asc&limit=${safePageSize}&offset=${offset}`;
-        const data = await requestJson(url, {
-          method: 'GET',
-          headers: buildHeaders(),
-        });
+        const data = await requestJson(
+          url,
+          {
+            method: 'GET',
+            headers: buildHeaders(),
+          },
+          { signal },
+        );
         if (!Array.isArray(data) || data.length === 0) break;
         for (const row of data) {
           const mapped = mapDbRowToRegistryRow(row);
@@ -244,7 +293,7 @@ export function createSupabaseRegistryClient(
       return collected;
     },
 
-    async upsertRows(projectCode = config.projectCode, rows = []) {
+    async upsertRows(projectCode = config.projectCode, rows = [], { signal, onChunk } = {}) {
       if (!Array.isArray(rows)) {
         throw new SupabaseIoError('rows must be an array.', { code: 'INVALID_PAYLOAD' });
       }
@@ -261,25 +310,48 @@ export function createSupabaseRegistryClient(
         .filter((r) => r.unique_tag.length > 0);
 
       if (validRows.length === 0) {
-        return { upsertedCount: 0 };
+        return { upsertedCount: 0, confirmedChunks: 0, totalChunks: 0 };
       }
 
-      let upsertedCount = 0;
-      for (let i = 0; i < validRows.length; i += safeBatchSize) {
+      const totalCount = validRows.length;
+      const totalChunks = Math.ceil(totalCount / safeBatchSize);
+      let confirmedChunks = 0;
+      let confirmedCount = 0;
+
+      for (let i = 0; i < totalCount; i += safeBatchSize) {
         const chunk = validRows.slice(i, i + safeBatchSize);
         const url = `${baseTableUrl}?on_conflict=project_code,unique_tag`;
-        await requestJson(url, {
-          method: 'POST',
-          headers: buildHeaders({
-            'Content-Type': 'application/json',
-            Prefer: 'resolution=merge-duplicates,return=minimal',
-          }),
-          body: JSON.stringify(chunk),
-        });
-        upsertedCount += chunk.length;
+        try {
+          await requestJson(
+            url,
+            {
+              method: 'POST',
+              headers: buildHeaders({
+                'Content-Type': 'application/json',
+                Prefer: 'resolution=merge-duplicates,return=minimal',
+              }),
+              body: JSON.stringify(chunk),
+            },
+            { signal },
+          );
+        } catch (err) {
+          const partial = { confirmedChunks, totalChunks, confirmedCount, totalCount };
+          if (err instanceof SupabaseIoError) {
+            err.partial = partial;
+            throw err;
+          }
+          throw new SupabaseIoError(err?.message || String(err), {
+            code: err?.code || 'CHUNK_FAILED',
+            status: err?.status || 0,
+            partial,
+          });
+        }
+        confirmedChunks += 1;
+        confirmedCount += chunk.length;
+        onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount });
       }
 
-      return { upsertedCount };
+      return { upsertedCount: confirmedCount, confirmedChunks, totalChunks };
     },
   };
 }
