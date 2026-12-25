@@ -355,3 +355,309 @@ export function createSupabaseRegistryClient(
     },
   };
 }
+
+/**
+ * Validates central Supabase Auth & Gateway client configuration.
+ * @param {object} raw
+ * @returns {{ valid: boolean, config?: { centralUrl: string, publishableKey: string }, error?: string }}
+ */
+export function normalizeCentralAuthConfig(raw = {}) {
+  const centralUrl = String(raw?.centralUrl ?? '').trim().replace(/\/+$/, '');
+  const publishableKey = String(raw?.publishableKey ?? '').trim();
+
+  if (!centralUrl) return { valid: false, error: 'Central Supabase URL is required.' };
+  if (!/^https?:\/\//i.test(centralUrl)) {
+    return { valid: false, error: 'Central Supabase URL must start with https:// or http://.' };
+  }
+  try {
+    const parsed = new URL(centralUrl);
+    if (!parsed.hostname) return { valid: false, error: 'Central Supabase URL hostname is missing.' };
+  } catch {
+    return { valid: false, error: 'Central Supabase URL is not a valid URL.' };
+  }
+  if (!publishableKey) return { valid: false, error: 'Central publishable key is required.' };
+
+  return { valid: true, config: { centralUrl, publishableKey } };
+}
+
+async function fetchJsonWithGuard(fetchImpl, url, init = {}, { signal, timeoutMs = 30000 } = {}) {
+  if (signal?.aborted) throw new SupabaseIoError('Operation cancelled.', { code: 'CANCELLED' });
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new SupabaseIoError('Browser is offline.', { code: 'OFFLINE' });
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timedOut = false;
+  let timerId = null;
+  const onAbort = () => controller?.abort();
+  if (signal && controller) signal.addEventListener('abort', onAbort, { once: true });
+  if (controller && timeoutMs > 0) {
+    timerId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+  let res;
+  try {
+    res = await fetchImpl(url, {
+      ...init,
+      ...(controller ? { signal: controller.signal } : signal ? { signal } : {}),
+    });
+  } catch (err) {
+    if (signal?.aborted) throw new SupabaseIoError('Operation cancelled.', { code: 'CANCELLED' });
+    if (timedOut || err?.name === 'AbortError') {
+      throw new SupabaseIoError('Request timed out.', { code: 'TIMEOUT' });
+    }
+    throw new SupabaseIoError('Network error connecting to Supabase.', { code: 'NETWORK_ERROR' });
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+    if (signal && controller) signal.removeEventListener('abort', onAbort);
+  }
+  if (!res.ok) throw await parseErrorFromResponse(res);
+  if (res.status === 204) return null;
+  const text = await res.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new SupabaseIoError('Invalid JSON response from Supabase.', { status: res.status, code: 'INVALID_JSON' });
+  }
+}
+
+/**
+ * Central Supabase Auth & authorized destination directory client.
+ */
+export function createCentralAuthClient(
+  rawConfig,
+  { fetchImpl = globalThis.fetch, timeoutMs = 30000, nowImpl = () => Date.now() } = {},
+) {
+  const normalized = normalizeCentralAuthConfig(rawConfig);
+  if (!normalized.valid) throw new SupabaseIoError(normalized.error, { code: 'INVALID_CONFIG' });
+  if (typeof fetchImpl !== 'function') throw new SupabaseIoError('No fetch implementation available.', { code: 'NO_FETCH' });
+
+  const { centralUrl, publishableKey } = normalized.config;
+  const authHeaders = (accessToken) => ({
+    apikey: publishableKey,
+    Accept: 'application/json',
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+  });
+
+  function mapSession(data) {
+    const expiresIn = Number(data?.expires_in ?? 3600);
+    return {
+      accessToken: String(data?.access_token ?? ''),
+      refreshToken: String(data?.refresh_token ?? ''),
+      expiresAt: nowImpl() + expiresIn * 1000,
+      user: {
+        id: String(data?.user?.id ?? ''),
+        email: String(data?.user?.email ?? ''),
+      },
+    };
+  }
+
+  return {
+    config: normalized.config,
+
+    async signInWithPassword({ email, password, signal } = {}) {
+      const data = await fetchJsonWithGuard(
+        fetchImpl,
+        `${centralUrl}/auth/v1/token?grant_type=password`,
+        {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: String(email ?? '').trim(), password: String(password ?? '') }),
+        },
+        { signal, timeoutMs },
+      );
+      return mapSession(data);
+    },
+
+    async refreshSession({ refreshToken, signal } = {}) {
+      const data = await fetchJsonWithGuard(
+        fetchImpl,
+        `${centralUrl}/auth/v1/token?grant_type=refresh_token`,
+        {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: String(refreshToken ?? '') }),
+        },
+        { signal, timeoutMs },
+      );
+      return mapSession(data);
+    },
+
+    async signOut({ accessToken, signal } = {}) {
+      if (!accessToken) return;
+      try {
+        await fetchJsonWithGuard(
+          fetchImpl,
+          `${centralUrl}/auth/v1/logout`,
+          { method: 'POST', headers: authHeaders(accessToken) },
+          { signal, timeoutMs },
+        );
+      } catch {
+        /* local sign-out always proceeds */
+      }
+    },
+
+    async listAuthorizedConnections({ accessToken, signal } = {}) {
+      const [conns, prefs] = await Promise.all([
+        fetchJsonWithGuard(
+          fetchImpl,
+          `${centralUrl}/rest/v1/authorized_connections?select=id,label,project_code,can_read,can_write&order=label.asc`,
+          { method: 'GET', headers: authHeaders(accessToken) },
+          { signal, timeoutMs },
+        ),
+        fetchJsonWithGuard(
+          fetchImpl,
+          `${centralUrl}/rest/v1/preferences?select=last_connection_id&limit=1`,
+          { method: 'GET', headers: authHeaders(accessToken) },
+          { signal, timeoutMs },
+        ).catch(() => []),
+      ]);
+      const connections = (Array.isArray(conns) ? conns : []).map((c) => ({
+        id: String(c.id),
+        label: String(c.label ?? ''),
+        projectCode: String(c.project_code ?? ''),
+        canRead: Boolean(c.can_read),
+        canWrite: Boolean(c.can_write),
+      }));
+      const lastConnectionId = Array.isArray(prefs) && prefs[0]?.last_connection_id ? String(prefs[0].last_connection_id) : '';
+      return { connections, lastConnectionId };
+    },
+
+    async saveLastConnection({ accessToken, userId, connectionId, signal } = {}) {
+      await fetchJsonWithGuard(
+        fetchImpl,
+        `${centralUrl}/rest/v1/preferences?on_conflict=user_id`,
+        {
+          method: 'POST',
+          headers: {
+            ...authHeaders(accessToken),
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify({ user_id: userId, last_connection_id: connectionId }),
+        },
+        { signal, timeoutMs },
+      );
+    },
+  };
+}
+
+/**
+ * Authenticated Edge Function gateway transport implementing the registry client interface.
+ * Never holds or exposes target DB URLs or keys.
+ */
+export function createSupabaseGatewayClient(
+  rawConfig,
+  {
+    getAccessToken,
+    connectionId,
+    fetchImpl = globalThis.fetch,
+    batchSize = 200,
+    timeoutMs = 30000,
+    nowImpl = () => Date.now(),
+  } = {},
+) {
+  const normalized = normalizeCentralAuthConfig(rawConfig);
+  if (!normalized.valid) throw new SupabaseIoError(normalized.error, { code: 'INVALID_CONFIG' });
+  if (typeof fetchImpl !== 'function') throw new SupabaseIoError('No fetch implementation available.', { code: 'NO_FETCH' });
+  const connId = String(connectionId ?? '').trim();
+  if (!connId) throw new SupabaseIoError('Authorized connection selection is required.', { code: 'NO_CONNECTION' });
+
+  const { centralUrl, publishableKey } = normalized.config;
+  const gatewayUrl = `${centralUrl}/functions/v1/tray-registry-gateway`;
+  const safeBatchSize = Math.max(1, Math.floor(Number(batchSize) || 200));
+
+  async function callGateway(body, { signal } = {}) {
+    const token = typeof getAccessToken === 'function' ? await getAccessToken() : '';
+    if (!token) throw new SupabaseIoError('Session expired.', { status: 401, code: 'EXPIRED_SESSION' });
+    return fetchJsonWithGuard(
+      fetchImpl,
+      gatewayUrl,
+      {
+        method: 'POST',
+        headers: {
+          apikey: publishableKey,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ connectionId: connId, ...body }),
+      },
+      { signal, timeoutMs },
+    );
+  }
+
+  return {
+    config: { ...normalized.config, connectionId: connId },
+
+    async testConnection({ signal } = {}) {
+      const start = nowImpl();
+      try {
+        const res = await callGateway({ operation: 'test' }, { signal });
+        return { ok: true, latencyMs: Math.max(0, nowImpl() - start), projectCode: res?.projectCode || '' };
+      } catch (err) {
+        return {
+          ok: false,
+          latencyMs: Math.max(0, nowImpl() - start),
+          status: err?.status || 0,
+          code: err?.code || 'GATEWAY_ERROR',
+          error: err?.message || String(err),
+        };
+      }
+    },
+
+    async fetchByProject(_ignoredProject, { tags, signal } = {}) {
+      const data = await callGateway(
+        {
+          operation: 'pull',
+          ...(Array.isArray(tags) ? { tags } : {}),
+        },
+        { signal },
+      );
+      const rows = Array.isArray(data?.rows) ? data.rows : [];
+      return rows.map(mapDbRowToRegistryRow).filter((r) => r.uniqueTag);
+    },
+
+    async upsertRows(_ignoredProject, rows = [], { signal, onChunk } = {}) {
+      if (!Array.isArray(rows)) throw new SupabaseIoError('rows must be an array.', { code: 'INVALID_PAYLOAD' });
+      const validRows = rows
+        .map((r) => ({
+          uniqueTag: String(r?.uniqueTag ?? '').trim(),
+          subTipo: String(r?.subTipo ?? '').trim(),
+          tension: String(r?.tension ?? '').trim(),
+          escAcc: String(r?.escAcc ?? '').trim(),
+        }))
+        .filter((r) => r.uniqueTag.length > 0);
+      if (validRows.length === 0) return { upsertedCount: 0, confirmedChunks: 0, totalChunks: 0 };
+
+      const totalCount = validRows.length;
+      const totalChunks = Math.ceil(totalCount / safeBatchSize);
+      let confirmedChunks = 0;
+      let confirmedCount = 0;
+
+      for (let i = 0; i < totalCount; i += safeBatchSize) {
+        const chunk = validRows.slice(i, i + safeBatchSize);
+        try {
+          await callGateway({ operation: 'push', rows: chunk }, { signal });
+        } catch (err) {
+          const partial = { confirmedChunks, totalChunks, confirmedCount, totalCount };
+          if (err instanceof SupabaseIoError) {
+            err.partial = partial;
+            throw err;
+          }
+          throw new SupabaseIoError(err?.message || String(err), {
+            code: err?.code || 'CHUNK_FAILED',
+            status: err?.status || 0,
+            partial,
+          });
+        }
+        confirmedChunks += 1;
+        confirmedCount += chunk.length;
+        onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount });
+      }
+      return { upsertedCount: confirmedCount, confirmedChunks, totalChunks };
+    },
+  };
+}

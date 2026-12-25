@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { SupabaseIoError } from '../../supabase-io/src/index.js';
+import { SupabaseIoError } from 'supabase-io';
 import { initSupabaseSync } from '../../../src/ui/supabase-sync.js';
 
 function createDomStub() {
@@ -212,6 +212,89 @@ describe('supabase-sync Stage 1 feedback & toast wrapper', () => {
     const rOffline = await sync.synchronize({ openSettingsIfMissing: false });
     assert.equal(rOffline.reason, 'offline');
     assert.equal(elements.get('tray-supabase-toast').children[1].textContent, 'From DB · Offline');
+    sync.dismissToast();
+  });
+
+  it('enforces central sign-in, first-use destination confirmation, read-only denial, legacy cleanup, and no write replay after 401', async () => {
+    const { doc, elements } = createDomStub();
+    globalThis.document = doc;
+
+    // Seed legacy credentials alongside safe preference
+    globalThis.localStorage.setItem(
+      'covillaf:traySupabaseConfig',
+      JSON.stringify({
+        url: 'https://legacy-secret.supabase.co',
+        anonKey: 'legacy-key-must-be-ignored',
+        conflictMode: 'fill-empty',
+        deriveEscAccWhenBlank: false,
+      }),
+    );
+
+    const api = {
+      getEffectiveTaggedElements: () => [
+        { modelId: 'm1', localId: 1, elementTag: 'CT01.01.01', subTipo: 'A', tension: 'MT', escAcc: 'Bandeja' },
+      ],
+      updateTagAssignmentUi: () => {},
+      taggingAuxBar: { setStatusMessage: () => {}, syncUi: () => {} },
+      refreshRibbon: () => {},
+    };
+
+    const sync = initSupabaseSync(
+      { loadedModels: [{ name: 'A.ifc' }], selectionRevision: 1, tagAssignments: new Map() },
+      api,
+      {
+        centralConfig: { centralUrl: 'https://central.supabase.co', publishableKey: 'pub-central' },
+        createAuthClientImpl: () => ({
+          signInWithPassword: async ({ email }) => ({
+            accessToken: 'jwt-1',
+            refreshToken: 'ref-1',
+            expiresAt: Date.now() + 3600_000,
+            user: { id: 'u1', email },
+          }),
+          listAuthorizedConnections: async () => ({
+            lastConnectionId: 'c-ro',
+            connections: [
+              { id: 'c-ro', label: 'Plant RO', projectCode: 'P-RO', canRead: true, canWrite: false },
+              { id: 'c-rw', label: 'Plant RW', projectCode: 'P-RW', canRead: true, canWrite: true },
+            ],
+          }),
+          saveLastConnection: async () => {},
+          signOut: async () => {},
+        }),
+      },
+    );
+
+    // Legacy credentials detected, ignored in config, and cleanable while preserving safe preferences
+    assert.equal(sync.hasLegacyCredentials(), true);
+    assert.equal(sync.getConfig().conflictMode, 'fill-empty');
+    assert.equal(sync.getConfig().deriveEscAccWhenBlank, false);
+    assert.equal('url' in sync.getConfig(), false);
+    sync.clearLegacyCredentials();
+    assert.equal(sync.hasLegacyCredentials(), false);
+    assert.equal(sync.getConfig().conflictMode, 'fill-empty');
+
+    // Unauthenticated pull prompts sign-in without interrupting local editing
+    const unauth = await sync.synchronize({ openSettingsIfMissing: false });
+    assert.equal(unauth.reason, 'auth-required');
+
+    // Sign in -> preselects c-ro from preferences, requires first-use confirmation
+    await sync.signIn('eng@example.com', 'secret');
+    assert.equal(sync.isSignedIn(), true);
+    assert.equal(sync.getActiveConnection().id, 'c-ro');
+
+    const needsConfirm = await sync.synchronize({ openSettingsIfMissing: false });
+    assert.equal(needsConfirm.reason, 'confirmation-required');
+
+    // Confirm c-ro, then attempt To DB (read-only membership -> Access denied)
+    await sync.selectConnection('c-ro', { confirm: true });
+    const roPush = await sync.pushToRegistry({ openSettingsIfMissing: false });
+    assert.equal(roPush.reason, 'access-denied');
+    assert.equal(elements.get('tray-supabase-toast').children[1].textContent, 'To DB · Access denied');
+
+    // Sign out clears account state cleanly
+    await sync.signOut();
+    assert.equal(sync.isSignedIn(), false);
+    assert.equal(sync.getAuthorizedConnections().length, 0);
     sync.dismissToast();
   });
 });

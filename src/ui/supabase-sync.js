@@ -2,10 +2,16 @@
 // Thin UI coordinator & CAD-native dialog for AVEVA-style Supabase Tag Registry synchronization.
 // Delegates all network I/O to standalone `supabase-io` and all reconciliation rules to pure `src/tagging/tag-sync.js`.
 
-import { normalizeSupabaseConfig, createSupabaseRegistryClient } from 'supabase-io';
+import {
+  normalizeCentralAuthConfig,
+  createCentralAuthClient,
+  createSupabaseGatewayClient,
+  createSupabaseRegistryClient,
+} from 'supabase-io';
 import { computeSyncPlan, extractRegistryUpsertRows } from '../tagging/tag-sync.js';
 
 const STORAGE_KEY = 'covillaf:traySupabaseConfig';
+const SESSION_STORAGE_KEY = 'covillaf:trayCentralSession';
 
 /**
  * Canonical command descriptors shared across all UI surfaces:
@@ -50,9 +56,8 @@ export const SUPABASE_SYNC_COMMANDS = Object.freeze({
 function readEnvDefaults() {
   const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {};
   return {
-    url: String(env.VITE_SUPABASE_URL ?? '').trim(),
-    anonKey: String(env.VITE_SUPABASE_ANON_KEY ?? '').trim(),
-    projectCode: String(env.VITE_SUPABASE_PROJECT ?? '').trim() || 'DEFAULT',
+    centralUrl: String(env.VITE_SUPABASE_CENTRAL_URL ?? '').trim(),
+    publishableKey: String(env.VITE_SUPABASE_CENTRAL_PUBLISHABLE_KEY ?? '').trim(),
   };
 }
 
@@ -75,17 +80,52 @@ function writeStoredSettings(settings) {
   }
 }
 
+function readStoredSession() {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) || 'null');
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(session) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (!session) localStorage.removeItem(SESSION_STORAGE_KEY);
+    else localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    /* noop */
+  }
+}
+
 export function initSupabaseSync(
   ctx,
   api,
-  { createClientImpl = createSupabaseRegistryClient, toastDurations = {} } = {},
+  {
+    createClientImpl = null,
+    createAuthClientImpl = createCentralAuthClient,
+    centralConfig = null,
+    toastDurations = {},
+    nowImpl = () => Date.now(),
+  } = {},
 ) {
   const envDefaults = readEnvDefaults();
+  const resolvedCentral = {
+    centralUrl: String(centralConfig?.centralUrl ?? envDefaults.centralUrl ?? '').trim(),
+    publishableKey: String(centralConfig?.publishableKey ?? envDefaults.publishableKey ?? '').trim(),
+  };
   const successMs = Number(toastDurations.successMs ?? 3000);
   const errorMs = Number(toastDurations.errorMs ?? 7000);
   let busy = false;
   let activeAbort = null;
   let cancelledByUser = false;
+  let sessionState = readStoredSession();
+  let authorizedConnections = [];
+  let activeConnectionId = sessionState?.confirmedConnectionId || '';
+  let confirmedBrowserConnectionId = sessionState?.confirmedConnectionId || '';
+  let pendingActionAfterAuth = null; // { kind: 'pull' | 'push' | 'test', allowReplay: boolean }
   let modalBackdrop = null;
   let statusBox = null;
   let toastEl = null;
@@ -94,9 +134,15 @@ export function initSupabaseSync(
   let toastCancelBtn = null;
   let toastDismissBtn = null;
   let toastTimer = null;
-  let urlInput = null;
-  let keyInput = null;
-  let projectInput = null;
+  let emailInput = null;
+  let passwordInput = null;
+  let authSection = null;
+  let destSection = null;
+  let accountSummary = null;
+  let connectionSelect = null;
+  let confirmDestBtn = null;
+  let signOutBtn = null;
+  let legacyNoticeEl = null;
   let conflictSelect = null;
   let deriveCheckbox = null;
   let modalBtnPush = null;
@@ -115,29 +161,67 @@ export function initSupabaseSync(
     api.refreshRibbon?.();
   }
 
+  function hasLegacyCredentials() {
+    const stored = readStoredSettings();
+    return Boolean(stored.url || stored.anonKey);
+  }
+
+  function clearLegacyCredentials() {
+    const stored = readStoredSettings();
+    if (!stored || typeof stored !== 'object') return false;
+    const cleaned = {
+      conflictMode: stored.conflictMode === 'fill-empty' ? 'fill-empty' : 'prefer-remote',
+      deriveEscAccWhenBlank: stored.deriveEscAccWhenBlank !== false,
+    };
+    writeStoredSettings(cleaned);
+    if (legacyNoticeEl) legacyNoticeEl.style.display = 'none';
+    return true;
+  }
+
   function getConfig() {
     const stored = readStoredSettings();
+    const activeConn = getActiveConnection();
     return {
-      url: String(stored.url ?? envDefaults.url ?? '').trim(),
-      anonKey: String(stored.anonKey ?? envDefaults.anonKey ?? '').trim(),
-      projectCode: String(stored.projectCode ?? envDefaults.projectCode ?? 'DEFAULT').trim() || 'DEFAULT',
+      centralUrl: resolvedCentral.centralUrl,
+      publishableKey: resolvedCentral.publishableKey,
+      connectionId: activeConnectionId,
+      projectCode: activeConn?.projectCode || '',
       conflictMode: stored.conflictMode === 'fill-empty' ? 'fill-empty' : 'prefer-remote',
       deriveEscAccWhenBlank: stored.deriveEscAccWhenBlank !== false,
     };
   }
 
   function isConfigured() {
-    return normalizeSupabaseConfig(getConfig()).valid;
+    return normalizeCentralAuthConfig(resolvedCentral).valid;
+  }
+
+  function getActiveConnection() {
+    return authorizedConnections.find((c) => c.id === activeConnectionId) || null;
+  }
+
+  function getModelSnapshotKey() {
+    const models = (ctx?.loadedModels || []).map((m) => m?.model?.modelId || m?.name || '').join('|');
+    const rev = ctx?.selectionRevision ?? 0;
+    const pendingSize = ctx?.tagAssignments?.size ?? 0;
+    return `${models}::${rev}::${pendingSize}`;
+  }
+
+  function persistSession(nextSession, confirmedId = confirmedBrowserConnectionId) {
+    sessionState = nextSession
+      ? {
+          accessToken: nextSession.accessToken,
+          refreshToken: nextSession.refreshToken,
+          expiresAt: nextSession.expiresAt,
+          user: nextSession.user,
+          confirmedConnectionId: confirmedId || '',
+        }
+      : null;
+    writeStoredSession(sessionState);
   }
 
   function saveConfig(next = {}) {
     const current = getConfig();
     const merged = {
-      url: next.url !== undefined ? String(next.url ?? '').trim() : current.url,
-      anonKey: next.anonKey !== undefined ? String(next.anonKey ?? '').trim() : current.anonKey,
-      projectCode:
-        (next.projectCode !== undefined ? String(next.projectCode ?? '').trim() : current.projectCode) ||
-        'DEFAULT',
       conflictMode:
         (next.conflictMode ?? current.conflictMode) === 'fill-empty' ? 'fill-empty' : 'prefer-remote',
       deriveEscAccWhenBlank:
@@ -148,7 +232,7 @@ export function initSupabaseSync(
     writeStoredSettings(merged);
     api.taggingAuxBar?.syncUi?.();
     api.refreshRibbon?.();
-    return merged;
+    return getConfig();
   }
 
   function clearConfig() {
@@ -308,29 +392,155 @@ export function initSupabaseSync(
   }
 
   function readFormIntoConfig() {
-    if (!urlInput) return getConfig();
+    if (!conflictSelect) return getConfig();
     return saveConfig({
-      url: urlInput.value,
-      anonKey: keyInput.value,
-      projectCode: projectInput.value,
       conflictMode: conflictSelect.value,
       deriveEscAccWhenBlank: deriveCheckbox.checked,
     });
   }
 
-  async function runSyncOperation(label, { openSettingsIfMissing = true, missingPrompt = '' } = {}, worker) {
+  function getAuthClient() {
+    const check = normalizeCentralAuthConfig(resolvedCentral);
+    if (!check.valid) return null;
+    return createAuthClientImpl(check.config);
+  }
+
+  async function ensureValidSession({ signal } = {}) {
+    if (!sessionState?.accessToken) return null;
+    if ((sessionState.expiresAt ?? 0) > nowImpl() + 30_000) {
+      return sessionState;
+    }
+    if (!sessionState.refreshToken) {
+      persistSession(null, '');
+      return null;
+    }
+    const authClient = getAuthClient();
+    if (!authClient) return null;
+    try {
+      const refreshed = await authClient.refreshSession({ refreshToken: sessionState.refreshToken, signal });
+      persistSession(refreshed, confirmedBrowserConnectionId);
+      return sessionState;
+    } catch {
+      persistSession(null, '');
+      authorizedConnections = [];
+      activeConnectionId = '';
+      confirmedBrowserConnectionId = '';
+      return null;
+    }
+  }
+
+  async function refreshDestinations({ signal } = {}) {
+    const authClient = getAuthClient();
+    const sess = await ensureValidSession({ signal });
+    if (!authClient || !sess) return [];
+    const { connections, lastConnectionId } = await authClient.listAuthorizedConnections({
+      accessToken: sess.accessToken,
+      signal,
+    });
+    authorizedConnections = connections;
+    const stillValidActive = connections.some((c) => c.id === activeConnectionId);
+    if (!stillValidActive) {
+      const preferred = connections.find((c) => c.id === lastConnectionId);
+      activeConnectionId = preferred ? preferred.id : connections[0]?.id || '';
+    }
+    syncModalState();
+    return connections;
+  }
+
+  async function signIn(email, password) {
+    const authClient = getAuthClient();
+    if (!authClient) {
+      reportStatus('Sign in · Missing configuration', 'error');
+      return { ok: false, reason: 'unconfigured' };
+    }
+    try {
+      const sess = await authClient.signInWithPassword({ email, password });
+      persistSession(sess, '');
+      confirmedBrowserConnectionId = '';
+      await refreshDestinations();
+      syncModalState();
+      reportStatus(`Signed in as ${sess.user?.email || 'user'}.`, 'success', { showToastNotice: false });
+      return { ok: true, user: sess.user, connections: authorizedConnections };
+    } catch (err) {
+      const mapped = mapSafeFailure('Sign in', err);
+      reportStatus(mapped.message, mapped.tone);
+      return { ok: false, reason: mapped.reason, error: mapped.message };
+    }
+  }
+
+  async function selectConnection(connectionId, { confirm = true } = {}) {
+    const target = authorizedConnections.find((c) => c.id === connectionId);
+    if (!target) return { ok: false, reason: 'invalid-connection' };
+    activeConnectionId = target.id;
+    if (confirm) {
+      confirmedBrowserConnectionId = target.id;
+      persistSession(sessionState, confirmedBrowserConnectionId);
+      const authClient = getAuthClient();
+      if (authClient && sessionState?.accessToken && sessionState?.user?.id) {
+        void authClient
+          .saveLastConnection({
+            accessToken: sessionState.accessToken,
+            userId: sessionState.user.id,
+            connectionId: target.id,
+          })
+          .catch(() => {});
+      }
+    }
+    syncModalState();
+    const pending = pendingActionAfterAuth;
+    if (confirm && pending) {
+      pendingActionAfterAuth = null;
+      closeDialog();
+      if (pending.allowReplay) {
+        if (pending.kind === 'pull') return synchronize({ openSettingsIfMissing: false });
+        if (pending.kind === 'push') return pushToRegistry({ openSettingsIfMissing: false });
+        if (pending.kind === 'test') return testCurrentConnection();
+      }
+    }
+    return { ok: true, connection: target };
+  }
+
+  async function signOut() {
+    const authClient = getAuthClient();
+    const token = sessionState?.accessToken || '';
+    pendingActionAfterAuth = null;
+    authorizedConnections = [];
+    activeConnectionId = '';
+    confirmedBrowserConnectionId = '';
+    persistSession(null, '');
+    if (authClient && token) {
+      await authClient.signOut({ accessToken: token });
+    }
+    syncModalState();
+    reportStatus('Signed out. Local IFC and edits preserved.', 'info', { showToastNotice: false });
+    api.taggingAuxBar?.syncUi?.();
+    api.refreshRibbon?.();
+    return { ok: true };
+  }
+
+  function createGatewayOrMockClient(cfg, normalizedCentral) {
+    if (typeof createClientImpl === 'function') {
+      return createClientImpl({ ...cfg, ...normalizedCentral.config });
+    }
+    return createSupabaseGatewayClient(normalizedCentral.config, {
+      connectionId: activeConnectionId,
+      getAccessToken: async () => (await ensureValidSession())?.accessToken || '',
+    });
+  }
+
+  async function runSyncOperation(kind, label, { openSettingsIfMissing = true } = {}, worker) {
     if (busy) return { ok: false, reason: 'busy' };
     flushPendingPaletteEdits();
 
     const cfg = modalBackdrop && modalBackdrop.style.display !== 'none' ? readFormIntoConfig() : getConfig();
-    const normalized = normalizeSupabaseConfig(cfg);
-    if (!normalized.valid) {
-      if (openSettingsIfMissing && missingPrompt) {
-        openDialog(missingPrompt);
+    const normalizedCentral = normalizeCentralAuthConfig(resolvedCentral);
+    if (!normalizedCentral.valid && typeof createClientImpl !== 'function') {
+      if (openSettingsIfMissing) {
+        openDialog('Central Supabase URL and publishable key are not configured.');
       } else {
         reportStatus(`${label} · Missing configuration`, 'error');
       }
-      return { ok: false, reason: 'unconfigured', error: normalized.error };
+      return { ok: false, reason: 'unconfigured', error: normalizedCentral.error };
     }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -338,21 +548,83 @@ export function initSupabaseSync(
       return { ok: false, reason: 'offline' };
     }
 
+    // In central gateway mode (when no custom mock createClientImpl bypasses auth), enforce sign-in & destination confirmation
+    if (typeof createClientImpl !== 'function') {
+      const sess = await ensureValidSession();
+      if (!sess) {
+        pendingActionAfterAuth = { kind, allowReplay: true };
+        if (openSettingsIfMissing) {
+          openDialog('Sign in to access the Supabase Tag Registry.');
+          return { ok: false, reason: 'auth-required' };
+        }
+        reportStatus(`${label} · Sign in required`, 'warning');
+        return { ok: false, reason: 'auth-required' };
+      }
+
+      if (authorizedConnections.length === 0) {
+        try {
+          await refreshDestinations();
+        } catch (err) {
+          const mapped = mapSafeFailure(label, err);
+          reportStatus(mapped.message, mapped.tone);
+          return { ok: false, reason: mapped.reason, error: mapped.message };
+        }
+      }
+
+      const activeConn = getActiveConnection();
+      if (!activeConn) {
+        reportStatus(`${label} · Access denied`, 'error');
+        return { ok: false, reason: 'access-denied' };
+      }
+
+      if (confirmedBrowserConnectionId !== activeConn.id) {
+        pendingActionAfterAuth = { kind, allowReplay: true };
+        if (openSettingsIfMissing) {
+          openDialog(`Confirm destination "${activeConn.label}" (${activeConn.projectCode}) before syncing.`);
+          return { ok: false, reason: 'confirmation-required' };
+        }
+        reportStatus(`${label} · Confirm destination`, 'warning');
+        return { ok: false, reason: 'confirmation-required' };
+      }
+
+      if (kind === 'push' && !activeConn.canWrite) {
+        reportStatus(`${label} · Access denied`, 'error');
+        return { ok: false, reason: 'access-denied' };
+      }
+      if ((kind === 'pull' || kind === 'test') && !activeConn.canRead) {
+        reportStatus(`${label} · Access denied`, 'error');
+        return { ok: false, reason: 'access-denied' };
+      }
+    }
+
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     activeAbort = controller;
     cancelledByUser = false;
+    const requestEpoch = {
+      accountId: sessionState?.user?.id || '',
+      connectionId: activeConnectionId,
+      modelKey: getModelSnapshotKey(),
+    };
     setBusy(true);
     reportStatus(`${label} · Working...`, 'info', { persistToast: true, canCancel: Boolean(controller) });
 
     try {
-      const client = createClientImpl(normalized.config);
-      const outcome = await worker({ cfg, normalized, client, signal: controller?.signal });
+      const client = createGatewayOrMockClient(cfg, normalizedCentral);
+      const outcome = await worker({ cfg, client, signal: controller?.signal, requestEpoch });
       reportStatus(outcome.detailMessage ?? outcome.toastMessage, outcome.tone ?? 'success', {
         toastMessage: outcome.toastMessage,
       });
       return outcome.result;
     } catch (err) {
       const mapped = mapSafeFailure(label, err);
+      if (mapped.reason === 'expired-session') {
+        persistSession(null, '');
+        authorizedConnections = [];
+        confirmedBrowserConnectionId = '';
+        // Never silently replay a write (push) after reauthentication
+        pendingActionAfterAuth = kind === 'push' ? null : { kind, allowReplay: true };
+        syncModalState();
+      }
       reportStatus(mapped.message, mapped.tone);
       return { ok: false, reason: mapped.reason, error: mapped.message };
     } finally {
@@ -364,12 +636,10 @@ export function initSupabaseSync(
 
   async function synchronize({ openSettingsIfMissing = true } = {}) {
     return runSyncOperation(
+      'pull',
       SUPABASE_SYNC_COMMANDS.fromDb.label,
-      {
-        openSettingsIfMissing,
-        missingPrompt: 'Enter your Supabase Project URL and Publishable/Anon Key to synchronize tags.',
-      },
-      async ({ cfg, normalized, client, signal }) => {
+      { openSettingsIfMissing },
+      async ({ cfg, client, signal, requestEpoch }) => {
         const taggedElements = api.getEffectiveTaggedElements?.() || [];
         if (taggedElements.length === 0) {
           return {
@@ -380,7 +650,23 @@ export function initSupabaseSync(
           };
         }
 
-        const registryRows = await client.fetchByProject(normalized.config.projectCode, { signal });
+        const projectCode = cfg.projectCode || 'DEFAULT';
+        const registryRows = await client.fetchByProject(projectCode, { signal });
+
+        // Discard stale pull if account, destination, loaded model, or edits changed mid-flight
+        if (
+          requestEpoch.accountId !== (sessionState?.user?.id || '') ||
+          requestEpoch.connectionId !== activeConnectionId ||
+          requestEpoch.modelKey !== getModelSnapshotKey()
+        ) {
+          return {
+            tone: 'warning',
+            toastMessage: 'From DB · Cancelled',
+            detailMessage: 'From DB · Discarded stale response after model or account change.',
+            result: { ok: false, reason: 'stale' },
+          };
+        }
+
         const plan = computeSyncPlan(taggedElements, registryRows, {
           conflictMode: cfg.conflictMode,
           deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
@@ -394,7 +680,7 @@ export function initSupabaseSync(
           const n = plan.summary.updatedElements;
           toastMessage = `From DB · ${n} element${n === 1 ? '' : 's'} updated`;
           detailMessage =
-            `${toastMessage} across ${matchedTagCount} UNIQUE TAG(s) from [${normalized.config.projectCode}]` +
+            `${toastMessage} across ${matchedTagCount} UNIQUE TAG(s) from [${projectCode}]` +
             (plan.summary.unmatchedTags.length > 0 ? ` (${plan.summary.unmatchedTags.length} not in DB)` : '') +
             ' — Ctrl+Z to undo.';
         } else if (plan.summary.matchedElements > 0) {
@@ -403,7 +689,7 @@ export function initSupabaseSync(
         } else {
           tone = 'warning';
           toastMessage = 'From DB · No matching tags';
-          detailMessage = `${toastMessage} in [${normalized.config.projectCode}] (${registryRows.length} row(s) in DB).`;
+          detailMessage = `${toastMessage} in [${projectCode}] (${registryRows.length} row(s) in DB).`;
         }
 
         api.applySyncedElementProperties?.(plan.updates, { summaryText: detailMessage });
@@ -419,12 +705,10 @@ export function initSupabaseSync(
 
   async function pushToRegistry({ openSettingsIfMissing = true } = {}) {
     return runSyncOperation(
+      'push',
       SUPABASE_SYNC_COMMANDS.toDb.label,
-      {
-        openSettingsIfMissing,
-        missingPrompt: 'Configure Supabase connection before pushing model tags to the registry.',
-      },
-      async ({ cfg, normalized, client, signal }) => {
+      { openSettingsIfMissing },
+      async ({ cfg, client, signal }) => {
         const taggedElements = api.getEffectiveTaggedElements?.() || [];
         const rows = extractRegistryUpsertRows(taggedElements, {
           deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
@@ -438,10 +722,11 @@ export function initSupabaseSync(
           };
         }
 
-        const res = await client.upsertRows(normalized.config.projectCode, rows, { signal });
+        const projectCode = cfg.projectCode || 'DEFAULT';
+        const res = await client.upsertRows(projectCode, rows, { signal });
         const n = res.upsertedCount;
         const toastMessage = `To DB · ${n} tag${n === 1 ? '' : 's'} saved`;
-        const detailMessage = `${toastMessage} to [${normalized.config.projectCode}].`;
+        const detailMessage = `${toastMessage} to [${projectCode}].`;
         return {
           tone: 'success',
           toastMessage,
@@ -453,14 +738,14 @@ export function initSupabaseSync(
   }
 
   async function testCurrentConnection() {
-    return runSyncOperation('DB Test', { openSettingsIfMissing: false }, async ({ normalized, client, signal }) => {
+    return runSyncOperation('test', 'DB Test', { openSettingsIfMissing: true }, async ({ cfg, client, signal }) => {
       const res = await client.testConnection({ signal });
       if (res.ok) {
         const toastMessage = `DB Test · Connected (${res.latencyMs} ms)`;
         return {
           tone: 'success',
           toastMessage,
-          detailMessage: `${toastMessage}. Project: ${normalized.config.projectCode}.`,
+          detailMessage: `${toastMessage}. Project: ${res.projectCode || cfg.projectCode || 'DEFAULT'}.`,
           result: { ok: true, latencyMs: res.latencyMs },
         };
       }
@@ -520,36 +805,82 @@ export function initSupabaseSync(
       'width:100%;box-sizing:border-box;background:#1e293b;color:#f8fafc;border:1px solid #475569;' +
       'border-radius:4px;padding:6px 8px;font:12px/1.3 monospace;';
 
-    urlInput = document.createElement('input');
-    urlInput.type = 'url';
-    urlInput.placeholder = 'https://<project-ref>.supabase.co';
-    urlInput.style.cssText = inputCss;
+    emailInput = document.createElement('input');
+    emailInput.type = 'email';
+    emailInput.placeholder = 'engineer@company.com';
+    emailInput.style.cssText = inputCss;
 
-    const keyRow = document.createElement('div');
-    keyRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
-    keyInput = document.createElement('input');
-    keyInput.type = 'password';
-    keyInput.placeholder = 'Supabase anon / publishable key';
-    keyInput.style.cssText = inputCss;
-    const btnReveal = document.createElement('button');
-    btnReveal.type = 'button';
-    btnReveal.textContent = 'Show';
-    btnReveal.style.cssText =
-      'background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:4px;padding:6px 8px;font-size:11px;cursor:pointer;white-space:nowrap;';
-    btnReveal.addEventListener('click', () => {
-      const nextType = keyInput.type === 'password' ? 'text' : 'password';
-      keyInput.type = nextType;
-      btnReveal.textContent = nextType === 'password' ? 'Show' : 'Hide';
+    passwordInput = document.createElement('input');
+    passwordInput.type = 'password';
+    passwordInput.placeholder = 'Password';
+    passwordInput.style.cssText = inputCss;
+
+    const btnSignIn = document.createElement('button');
+    btnSignIn.type = 'button';
+    btnSignIn.textContent = 'Sign in';
+    btnSignIn.style.cssText =
+      'background:#0284c7;color:#f8fafc;border:none;border-radius:4px;padding:6px 12px;font-size:11px;font-weight:700;cursor:pointer;align-self:flex-start;';
+    btnSignIn.addEventListener('click', async () => {
+      const res = await signIn(emailInput.value, passwordInput.value);
+      if (res.ok && pendingActionAfterAuth && authorizedConnections.length === 1) {
+        await selectConnection(authorizedConnections[0].id, { confirm: true });
+      }
     });
-    keyRow.append(keyInput, btnReveal);
 
-    const twoCol = document.createElement('div');
-    twoCol.style.cssText = 'display:grid;grid-template-columns:1fr 1.4fr;gap:10px;';
+    authSection = document.createElement('div');
+    authSection.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+    authSection.append(mkField('Email', emailInput), mkField('Password', passwordInput), btnSignIn);
 
-    projectInput = document.createElement('input');
-    projectInput.type = 'text';
-    projectInput.placeholder = 'DEFAULT';
-    projectInput.style.cssText = inputCss;
+    accountSummary = document.createElement('div');
+    accountSummary.style.cssText = 'font-size:11px;color:#7dd3fc;font-weight:600;';
+
+    connectionSelect = document.createElement('select');
+    connectionSelect.style.cssText = inputCss.replace('monospace', 'system-ui,sans-serif');
+    connectionSelect.addEventListener('change', () => {
+      activeConnectionId = connectionSelect.value;
+    });
+
+    const destActions = document.createElement('div');
+    destActions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
+    confirmDestBtn = document.createElement('button');
+    confirmDestBtn.type = 'button';
+    confirmDestBtn.textContent = 'Confirm / Switch';
+    confirmDestBtn.style.cssText =
+      'background:#0f766e;color:#f0fdfa;border:none;border-radius:4px;padding:5px 10px;font-size:11px;font-weight:600;cursor:pointer;';
+    confirmDestBtn.addEventListener('click', () => {
+      void selectConnection(connectionSelect.value, { confirm: true });
+    });
+
+    signOutBtn = document.createElement('button');
+    signOutBtn.type = 'button';
+    signOutBtn.textContent = 'Sign out';
+    signOutBtn.style.cssText =
+      'background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:4px;padding:5px 10px;font-size:11px;cursor:pointer;';
+    signOutBtn.addEventListener('click', () => {
+      void signOut();
+    });
+    destActions.append(confirmDestBtn, signOutBtn);
+
+    destSection = document.createElement('div');
+    destSection.style.cssText = 'display:none;flex-direction:column;gap:8px;';
+    destSection.append(accountSummary, mkField('Authorized Destination', connectionSelect), destActions);
+
+    legacyNoticeEl = document.createElement('div');
+    legacyNoticeEl.style.cssText =
+      'display:none;align-items:center;justify-content:space-between;gap:8px;background:#451a03;' +
+      'border:1px solid #b45309;border-radius:4px;padding:6px 8px;font-size:11px;color:#fde68a;';
+    const legacyMsg = document.createElement('span');
+    legacyMsg.textContent = 'Legacy local Supabase URL/key found in browser storage (ignored).';
+    const btnCleanLegacy = document.createElement('button');
+    btnCleanLegacy.type = 'button';
+    btnCleanLegacy.textContent = 'Remove';
+    btnCleanLegacy.style.cssText =
+      'background:#78350f;color:#fef3c7;border:1px solid #b45309;border-radius:4px;padding:3px 8px;font-size:11px;cursor:pointer;flex:none;';
+    btnCleanLegacy.addEventListener('click', () => {
+      clearLegacyCredentials();
+      reportStatus('Removed legacy local Supabase credentials.', 'success', { showToastNotice: false });
+    });
+    legacyNoticeEl.append(legacyMsg, btnCleanLegacy);
 
     conflictSelect = document.createElement('select');
     conflictSelect.style.cssText = inputCss.replace('monospace', 'system-ui,sans-serif');
@@ -560,11 +891,6 @@ export function initSupabaseSync(
     optFillEmpty.value = 'fill-empty';
     optFillEmpty.textContent = 'Fill empty only (keep existing local)';
     conflictSelect.append(optPreferRemote, optFillEmpty);
-
-    twoCol.append(
-      mkField('Project Code (project_code)', projectInput),
-      mkField('Conflict Mode', conflictSelect),
-    );
 
     const checkLabel = document.createElement('label');
     checkLabel.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;color:#cbd5e1;cursor:pointer;';
@@ -596,17 +922,12 @@ export function initSupabaseSync(
 
     const btnSave = document.createElement('button');
     btnSave.type = 'button';
-    btnSave.textContent = 'Save Settings';
+    btnSave.textContent = 'Save Preferences';
     btnSave.style.cssText =
       'background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:4px;padding:6px 10px;font-size:11px;font-weight:600;cursor:pointer;';
     btnSave.addEventListener('click', () => {
-      const saved = readFormIntoConfig();
-      const check = normalizeSupabaseConfig(saved);
-      if (check.valid) {
-        reportStatus(`Saved Supabase settings for project "${check.config.projectCode}".`, 'success');
-      } else {
-        reportStatus(`Saved draft settings (${check.error})`, 'warning');
-      }
+      readFormIntoConfig();
+      reportStatus('Saved synchronization preferences.', 'success', { showToastNotice: false });
     });
     leftBtns.append(btnTest, btnSave);
 
@@ -641,9 +962,10 @@ export function initSupabaseSync(
     panel.append(
       header,
       desc,
-      mkField('Supabase Project URL', urlInput),
-      mkField('Publishable / Anon Key', keyRow),
-      twoCol,
+      legacyNoticeEl,
+      authSection,
+      destSection,
+      mkField('Conflict Mode', conflictSelect),
       checkLabel,
       statusBox,
       footer,
@@ -651,11 +973,15 @@ export function initSupabaseSync(
     modalBackdrop.appendChild(panel);
 
     modalBackdrop.addEventListener('click', (e) => {
-      if (e.target === modalBackdrop) closeDialog();
+      if (e.target === modalBackdrop) {
+        pendingActionAfterAuth = null;
+        closeDialog();
+      }
     });
     modalBackdrop.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        pendingActionAfterAuth = null;
         closeDialog();
       }
     });
@@ -663,32 +989,59 @@ export function initSupabaseSync(
     (document.getElementById('app') || document.body).appendChild(modalBackdrop);
   }
 
+  function syncModalState() {
+    if (!modalBackdrop) return;
+    const signedIn = Boolean(sessionState?.accessToken);
+    authSection.style.display = signedIn ? 'none' : 'flex';
+    destSection.style.display = signedIn ? 'flex' : 'none';
+    if (legacyNoticeEl) {
+      legacyNoticeEl.style.display = hasLegacyCredentials() ? 'flex' : 'none';
+    }
+    if (signedIn) {
+      const activeConn = getActiveConnection();
+      accountSummary.textContent = `Signed in: ${sessionState.user?.email || 'authenticated'}${
+        activeConn ? ` · Active: ${activeConn.label} (${activeConn.projectCode})` : ''
+      }`;
+      connectionSelect.innerHTML = '';
+      for (const c of authorizedConnections) {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = `${c.label} (${c.projectCode}) · ${c.canWrite ? 'Read/Write' : 'Read-only'}`;
+        if (c.id === activeConnectionId) opt.selected = true;
+        connectionSelect.appendChild(opt);
+      }
+    }
+  }
+
   function openDialog(initialMessage = '') {
     ensureModalDom();
     if (!modalBackdrop) return;
     const cfg = getConfig();
-    urlInput.value = cfg.url;
-    keyInput.value = cfg.anonKey;
-    projectInput.value = cfg.projectCode;
     conflictSelect.value = cfg.conflictMode;
     deriveCheckbox.checked = cfg.deriveEscAccWhenBlank;
+    syncModalState();
 
     const taggedCount = (api.getEffectiveTaggedElements?.() || []).length;
     if (initialMessage) {
-      reportStatus(initialMessage, 'warning');
+      reportStatus(initialMessage, 'warning', { showToastNotice: false });
+    } else if (sessionState?.accessToken && getActiveConnection()) {
+      const activeConn = getActiveConnection();
+      statusBox.textContent = `Active destination: ${activeConn.label} (${activeConn.projectCode}). Loaded model has ${taggedCount} tagged element(s).`;
+      statusBox.style.borderColor = '#334155';
+      statusBox.style.color = '#cbd5e1';
     } else if (isConfigured()) {
-      statusBox.textContent = `Configured for project "${cfg.projectCode}". Loaded model currently has ${taggedCount} tagged element(s).`;
+      statusBox.textContent = 'Sign in with your authorized account to access the Supabase Tag Registry.';
       statusBox.style.borderColor = '#334155';
       statusBox.style.color = '#cbd5e1';
     } else {
       statusBox.textContent =
-        'Enter your Supabase URL and Anon Key (or define VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local).';
+        'Central Supabase configuration missing (VITE_SUPABASE_CENTRAL_URL / VITE_SUPABASE_CENTRAL_PUBLISHABLE_KEY).';
       statusBox.style.borderColor = '#334155';
       statusBox.style.color = '#cbd5e1';
     }
 
     modalBackdrop.style.display = 'flex';
-    (cfg.url ? projectInput : urlInput).focus();
+    (sessionState?.accessToken ? connectionSelect : emailInput).focus();
   }
 
   function closeDialog() {
@@ -701,6 +1054,16 @@ export function initSupabaseSync(
     commands: SUPABASE_SYNC_COMMANDS,
     isBusy: () => busy,
     isConfigured,
+    isSignedIn: () => Boolean(sessionState?.accessToken),
+    getSession: () => (sessionState ? { user: sessionState.user, expiresAt: sessionState.expiresAt } : null),
+    getAuthorizedConnections: () => authorizedConnections.slice(),
+    getActiveConnection,
+    hasLegacyCredentials,
+    clearLegacyCredentials,
+    signIn,
+    signOut,
+    selectConnection,
+    refreshDestinations,
     getConfig,
     saveConfig,
     clearConfig,
