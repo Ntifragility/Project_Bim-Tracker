@@ -156,18 +156,42 @@ Deno.serve(async (req) => {
     }))
     .filter((r) => r.unique_tag.length > 0);
 
-  if (validRows.length === 0) return json({ upsertedCount: 0 });
+  const rawDeleteTags = Array.isArray(payload.deleteTags) ? payload.deleteTags : [];
+  const deleteTags = Array.from(
+    new Set(rawDeleteTags.map((t) => String(t ?? '').trim()).filter(Boolean)),
+  );
 
-  const res = await fetch(`${tableUrl}?on_conflict=project_code,unique_tag`, {
-    method: 'POST',
-    headers: {
-      ...targetHeaders,
-      'Content-Type': 'application/json',
-      Prefer: 'resolution=merge-duplicates,return=minimal',
-    },
-    body: JSON.stringify(validRows),
-  });
-  if (res.status === 404) return json({ error: 'Table missing' }, 404);
-  if (!res.ok) return json({ error: 'Target push failed' }, 502);
-  return json({ upsertedCount: validRows.length });
+  if (validRows.length === 0 && deleteTags.length === 0) {
+    return json({ upsertedCount: 0, deletedCount: 0 });
+  }
+
+  if (validRows.length > 0) {
+    const res = await fetch(`${tableUrl}?on_conflict=project_code,unique_tag`, {
+      method: 'POST',
+      headers: {
+        ...targetHeaders,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify(validRows),
+    });
+    if (res.status === 404) return json({ error: 'Table missing' }, 404);
+    if (!res.ok) return json({ error: 'Target push failed' }, 502);
+  }
+
+  let deletedCount = 0;
+  for (let i = 0; i < deleteTags.length; i += 200) {
+    const slice = deleteTags.slice(i, i + 200);
+    const inExpr = `in.(${slice.map(quoteIn).join(',')})`;
+    const delUrl = `${tableUrl}?project_code=eq.${encodeURIComponent(projectCode)}&unique_tag=${encodeURIComponent(inExpr)}`;
+    const res = await fetch(delUrl, {
+      method: 'DELETE',
+      headers: { ...targetHeaders, Prefer: 'return=minimal' },
+    });
+    if (res.status === 404) return json({ error: 'Table missing' }, 404);
+    if (!res.ok) return json({ error: 'Target delete failed' }, 502);
+    deletedCount += slice.length;
+  }
+
+  return json({ upsertedCount: validRows.length, deletedCount });
 });

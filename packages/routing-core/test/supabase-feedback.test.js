@@ -297,4 +297,57 @@ describe('supabase-sync Stage 1 feedback & toast wrapper', () => {
     assert.equal(sync.getAuthorizedConnections().length, 0);
     sync.dismissToast();
   });
+
+  it('tracks removed UNIQUE TAGs for deletion on To DB and respects undo restoration', async () => {
+    const { doc, elements } = createDomStub();
+    globalThis.document = doc;
+
+    let modelElements = [
+      { modelId: 'm1', localId: 1, elementTag: 'PT1.01.001', subTipo: 'A', tension: 'MT', escAcc: 'Bandeja' },
+      { modelId: 'm1', localId: 2, elementTag: 'PT1.01.002', subTipo: 'B', tension: 'MT', escAcc: 'Bandeja' },
+    ];
+    const api = {
+      getEffectiveTaggedElements: () => modelElements,
+      updateTagAssignmentUi: () => {},
+      taggingAuxBar: { setStatusMessage: () => {}, syncUi: () => {} },
+      refreshRibbon: () => {},
+    };
+
+    const calls = [];
+    const sync = initSupabaseSync({}, api, {
+      toastDurations: { successMs: 30, errorMs: 60 },
+      createClientImpl: () => ({
+        upsertRows: async (_proj, rows, opts) => {
+          calls.push({ rows, deleteTags: opts?.deleteTags || [] });
+          return { upsertedCount: rows.length, deletedCount: opts?.deleteTags?.length || 0 };
+        },
+      }),
+    });
+
+    // Capture initial session tags
+    sync.captureKnownTags();
+    assert.deepEqual(sync.getPendingDeletedTags(), []);
+
+    // Remove PT1.01.002 locally -> queued for deletion
+    modelElements = [modelElements[0]];
+    assert.deepEqual(sync.getPendingDeletedTags(), ['PT1.01.002']);
+
+    // Simulate Ctrl+Z undo -> tag restored, no longer pending delete
+    modelElements = [
+      modelElements[0],
+      { modelId: 'm1', localId: 2, elementTag: 'PT1.01.002', subTipo: 'B', tension: 'MT', escAcc: 'Bandeja' },
+    ];
+    assert.deepEqual(sync.getPendingDeletedTags(), []);
+
+    // Remove PT1.01.002 again and push To DB
+    modelElements = [modelElements[0]];
+    const res = await sync.pushToRegistry({ openSettingsIfMissing: false, skipDeleteConfirm: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.upsertedCount, 1);
+    assert.equal(res.deletedCount, 1);
+    assert.deepEqual(calls[0].deleteTags, ['PT1.01.002']);
+    assert.equal(elements.get('tray-supabase-toast').children[1].textContent, 'To DB · 1 saved, 1 deleted');
+    assert.deepEqual(sync.getPendingDeletedTags(), []);
+    sync.dismissToast();
+  });
 });

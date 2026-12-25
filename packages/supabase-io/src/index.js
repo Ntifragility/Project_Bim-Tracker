@@ -293,7 +293,7 @@ export function createSupabaseRegistryClient(
       return collected;
     },
 
-    async upsertRows(projectCode = config.projectCode, rows = [], { signal, onChunk } = {}) {
+    async upsertRows(projectCode = config.projectCode, rows = [], { deleteTags = [], signal, onChunk } = {}) {
       if (!Array.isArray(rows)) {
         throw new SupabaseIoError('rows must be an array.', { code: 'INVALID_PAYLOAD' });
       }
@@ -308,17 +308,23 @@ export function createSupabaseRegistryClient(
           ...(r?.updatedBy ? { updated_by: String(r.updatedBy).trim() } : {}),
         }))
         .filter((r) => r.unique_tag.length > 0);
+      const cleanDeleteTags = Array.from(
+        new Set((Array.isArray(deleteTags) ? deleteTags : []).map((t) => String(t ?? '').trim()).filter(Boolean)),
+      );
 
-      if (validRows.length === 0) {
-        return { upsertedCount: 0, confirmedChunks: 0, totalChunks: 0 };
+      if (validRows.length === 0 && cleanDeleteTags.length === 0) {
+        return { upsertedCount: 0, deletedCount: 0, confirmedChunks: 0, totalChunks: 0 };
       }
 
-      const totalCount = validRows.length;
-      const totalChunks = Math.ceil(totalCount / safeBatchSize);
+      const upsertChunks = Math.ceil(validRows.length / safeBatchSize);
+      const deleteChunks = Math.ceil(cleanDeleteTags.length / safeBatchSize);
+      const totalCount = validRows.length + cleanDeleteTags.length;
+      const totalChunks = upsertChunks + deleteChunks;
       let confirmedChunks = 0;
       let confirmedCount = 0;
+      let deletedCount = 0;
 
-      for (let i = 0; i < totalCount; i += safeBatchSize) {
+      for (let i = 0; i < validRows.length; i += safeBatchSize) {
         const chunk = validRows.slice(i, i + safeBatchSize);
         const url = `${baseTableUrl}?on_conflict=project_code,unique_tag`;
         try {
@@ -351,7 +357,40 @@ export function createSupabaseRegistryClient(
         onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount });
       }
 
-      return { upsertedCount: confirmedCount, confirmedChunks, totalChunks };
+      for (let i = 0; i < cleanDeleteTags.length; i += safeBatchSize) {
+        const slice = cleanDeleteTags.slice(i, i + safeBatchSize);
+        const inExpr = `in.(${slice.map(quotePostgrestInValue).join(',')})`;
+        const url =
+          `${baseTableUrl}?project_code=eq.${encodeURIComponent(proj)}` +
+          `&unique_tag=${encodeURIComponent(inExpr)}`;
+        try {
+          await requestJson(
+            url,
+            {
+              method: 'DELETE',
+              headers: buildHeaders({ Prefer: 'return=minimal' }),
+            },
+            { signal },
+          );
+        } catch (err) {
+          const partial = { confirmedChunks, totalChunks, confirmedCount, totalCount };
+          if (err instanceof SupabaseIoError) {
+            err.partial = partial;
+            throw err;
+          }
+          throw new SupabaseIoError(err?.message || String(err), {
+            code: err?.code || 'CHUNK_FAILED',
+            status: err?.status || 0,
+            partial,
+          });
+        }
+        confirmedChunks += 1;
+        confirmedCount += slice.length;
+        deletedCount += slice.length;
+        onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount });
+      }
+
+      return { upsertedCount: confirmedCount - deletedCount, deletedCount, confirmedChunks, totalChunks };
     },
   };
 }
@@ -620,7 +659,7 @@ export function createSupabaseGatewayClient(
       return rows.map(mapDbRowToRegistryRow).filter((r) => r.uniqueTag);
     },
 
-    async upsertRows(_ignoredProject, rows = [], { signal, onChunk } = {}) {
+    async upsertRows(_ignoredProject, rows = [], { deleteTags = [], signal, onChunk } = {}) {
       if (!Array.isArray(rows)) throw new SupabaseIoError('rows must be an array.', { code: 'INVALID_PAYLOAD' });
       const validRows = rows
         .map((r) => ({
@@ -630,14 +669,22 @@ export function createSupabaseGatewayClient(
           escAcc: String(r?.escAcc ?? '').trim(),
         }))
         .filter((r) => r.uniqueTag.length > 0);
-      if (validRows.length === 0) return { upsertedCount: 0, confirmedChunks: 0, totalChunks: 0 };
+      const cleanDeleteTags = Array.from(
+        new Set((Array.isArray(deleteTags) ? deleteTags : []).map((t) => String(t ?? '').trim()).filter(Boolean)),
+      );
+      if (validRows.length === 0 && cleanDeleteTags.length === 0) {
+        return { upsertedCount: 0, deletedCount: 0, confirmedChunks: 0, totalChunks: 0 };
+      }
 
-      const totalCount = validRows.length;
-      const totalChunks = Math.ceil(totalCount / safeBatchSize);
+      const upsertChunks = Math.ceil(validRows.length / safeBatchSize);
+      const deleteChunks = Math.ceil(cleanDeleteTags.length / safeBatchSize);
+      const totalCount = validRows.length + cleanDeleteTags.length;
+      const totalChunks = upsertChunks + deleteChunks;
       let confirmedChunks = 0;
       let confirmedCount = 0;
+      let deletedCount = 0;
 
-      for (let i = 0; i < totalCount; i += safeBatchSize) {
+      for (let i = 0; i < validRows.length; i += safeBatchSize) {
         const chunk = validRows.slice(i, i + safeBatchSize);
         try {
           await callGateway({ operation: 'push', rows: chunk }, { signal });
@@ -657,7 +704,30 @@ export function createSupabaseGatewayClient(
         confirmedCount += chunk.length;
         onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount });
       }
-      return { upsertedCount: confirmedCount, confirmedChunks, totalChunks };
+
+      for (let i = 0; i < cleanDeleteTags.length; i += safeBatchSize) {
+        const slice = cleanDeleteTags.slice(i, i + safeBatchSize);
+        try {
+          await callGateway({ operation: 'push', rows: [], deleteTags: slice }, { signal });
+        } catch (err) {
+          const partial = { confirmedChunks, totalChunks, confirmedCount, totalCount };
+          if (err instanceof SupabaseIoError) {
+            err.partial = partial;
+            throw err;
+          }
+          throw new SupabaseIoError(err?.message || String(err), {
+            code: err?.code || 'CHUNK_FAILED',
+            status: err?.status || 0,
+            partial,
+          });
+        }
+        confirmedChunks += 1;
+        confirmedCount += slice.length;
+        deletedCount += slice.length;
+        onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount });
+      }
+
+      return { upsertedCount: confirmedCount - deletedCount, deletedCount, confirmedChunks, totalChunks };
     },
   };
 }

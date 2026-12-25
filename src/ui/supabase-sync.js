@@ -8,7 +8,12 @@ import {
   createSupabaseGatewayClient,
   createSupabaseRegistryClient,
 } from 'supabase-io';
-import { computeSyncPlan, extractRegistryUpsertRows } from '../tagging/tag-sync.js';
+import {
+  computeSyncPlan,
+  extractRegistryUpsertRows,
+  computePendingDeletedTags,
+  normalizeUniqueTagKey,
+} from '../tagging/tag-sync.js';
 
 const STORAGE_KEY = 'covillaf:traySupabaseConfig';
 const SESSION_STORAGE_KEY = 'covillaf:trayCentralSession';
@@ -126,6 +131,23 @@ export function initSupabaseSync(
   let activeConnectionId = sessionState?.confirmedConnectionId || '';
   let confirmedBrowserConnectionId = sessionState?.confirmedConnectionId || '';
   let pendingActionAfterAuth = null; // { kind: 'pull' | 'push' | 'test', allowReplay: boolean }
+  const knownSessionTags = new Map();
+
+  function captureKnownTags() {
+    const tagged = api.getEffectiveTaggedElements?.() || [];
+    for (const el of tagged) {
+      const raw = String(el?.elementTag ?? el?.componentId ?? '').trim();
+      const key = normalizeUniqueTagKey(raw);
+      if (key && !knownSessionTags.has(key)) {
+        knownSessionTags.set(key, raw);
+      }
+    }
+    return knownSessionTags.size;
+  }
+
+  function getPendingDeletedTags() {
+    return computePendingDeletedTags(knownSessionTags, api.getEffectiveTaggedElements?.() || []);
+  }
   let modalBackdrop = null;
   let statusBox = null;
   let toastEl = null;
@@ -703,17 +725,19 @@ export function initSupabaseSync(
     );
   }
 
-  async function pushToRegistry({ openSettingsIfMissing = true } = {}) {
+  async function pushToRegistry({ openSettingsIfMissing = true, skipDeleteConfirm = false } = {}) {
     return runSyncOperation(
       'push',
       SUPABASE_SYNC_COMMANDS.toDb.label,
       { openSettingsIfMissing },
       async ({ cfg, client, signal }) => {
+        captureKnownTags();
         const taggedElements = api.getEffectiveTaggedElements?.() || [];
         const rows = extractRegistryUpsertRows(taggedElements, {
           deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
         });
-        if (rows.length === 0) {
+        const deleteTags = getPendingDeletedTags();
+        if (rows.length === 0 && deleteTags.length === 0) {
           return {
             tone: 'warning',
             toastMessage: 'To DB · No tagged elements',
@@ -723,15 +747,44 @@ export function initSupabaseSync(
         }
 
         const projectCode = cfg.projectCode || 'DEFAULT';
-        const res = await client.upsertRows(projectCode, rows, { signal });
-        const n = res.upsertedCount;
-        const toastMessage = `To DB · ${n} tag${n === 1 ? '' : 's'} saved`;
-        const detailMessage = `${toastMessage} to [${projectCode}].`;
+        if (
+          deleteTags.length > 0 &&
+          !skipDeleteConfirm &&
+          typeof globalThis.window?.confirm === 'function'
+        ) {
+          const ok = globalThis.window.confirm(
+            `Save ${rows.length} tag(s) and delete ${deleteTags.length} removed tag(s) from [${projectCode}]?`,
+          );
+          if (!ok) {
+            return {
+              tone: 'warning',
+              toastMessage: 'To DB · Cancelled',
+              detailMessage: 'To DB · Cancelled',
+              result: { ok: false, reason: 'cancelled' },
+            };
+          }
+        }
+
+        const res = await client.upsertRows(projectCode, rows, { deleteTags, signal });
+        for (const tag of deleteTags) {
+          knownSessionTags.delete(normalizeUniqueTagKey(tag));
+        }
+        const saved = res.upsertedCount ?? rows.length;
+        const deleted = res.deletedCount ?? deleteTags.length;
+        let toastMessage;
+        if (saved > 0 && deleted > 0) {
+          toastMessage = `To DB · ${saved} saved, ${deleted} deleted`;
+        } else if (deleted > 0) {
+          toastMessage = `To DB · ${deleted} tag${deleted === 1 ? '' : 's'} deleted`;
+        } else {
+          toastMessage = `To DB · ${saved} tag${saved === 1 ? '' : 's'} saved`;
+        }
+        const detailMessage = `${toastMessage} in [${projectCode}].`;
         return {
           tone: 'success',
           toastMessage,
           detailMessage,
-          result: { ok: true, upsertedCount: n, summaryText: detailMessage },
+          result: { ok: true, upsertedCount: saved, deletedCount: deleted, summaryText: detailMessage },
         };
       },
     );
@@ -1064,6 +1117,8 @@ export function initSupabaseSync(
     signOut,
     selectConnection,
     refreshDestinations,
+    captureKnownTags,
+    getPendingDeletedTags,
     getConfig,
     saveConfig,
     clearConfig,

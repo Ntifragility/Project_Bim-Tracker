@@ -284,8 +284,11 @@ describe('supabase-io standalone PostgREST plugin', () => {
     assert.equal(testRes.ok, true);
     const pulled = await gw.fetchByProject('IGNORED');
     assert.equal(pulled.length, 1);
-    const pushed = await gw.upsertRows('IGNORED', [{ uniqueTag: 'T1' }, { uniqueTag: 'T2' }]);
+    const pushed = await gw.upsertRows('IGNORED', [{ uniqueTag: 'T1' }, { uniqueTag: 'T2' }], {
+      deleteTags: ['T-DEL'],
+    });
     assert.equal(pushed.upsertedCount, 2);
-    assert.equal(pushed.confirmedChunks, 2);
+    assert.equal(pushed.deletedCount, 1);
+    assert.equal(pushed.confirmedChunks, 3);
   });
 });
