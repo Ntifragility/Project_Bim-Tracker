@@ -69,6 +69,14 @@ export function initEscapeHandler(ctx, dom, api) {
 
   api.commandHistory = commandHistory;
 
+  // Legacy controls may be mounted under a display:none utility container.
+  // Their own hidden flag alone does not mean they can consume Escape.
+  function visiblePanel(panel) {
+    if (!panel || panel.hidden) return false;
+    if (typeof panel.checkVisibility === 'function') return panel.checkVisibility({ visibilityProperty: true });
+    return !panel.closest?.('[hidden]') && (!panel.getClientRects || panel.getClientRects().length > 0);
+  }
+
   function isLoadingVisible() {
     if (!dom.loadingOverlay) return false;
     // index.html default: style="display: none"; showLoader sets 'flex'.
@@ -220,13 +228,13 @@ export function initEscapeHandler(ctx, dom, api) {
 
     // (2d) Batch preview / tag validation report (hide only; staged tags
     // and batch assignments are kept).
-    if (dom.batchPreviewPanel && !dom.batchPreviewPanel.hidden) {
+    if (visiblePanel(dom.batchPreviewPanel)) {
       event.preventDefault();
       if (typeof api.clearBatchPreview === 'function') api.clearBatchPreview();
       else dom.batchPreviewPanel.hidden = true;
       return;
     }
-    if (dom.tagValidationReport && !dom.tagValidationReport.hidden) {
+    if (visiblePanel(dom.tagValidationReport)) {
       event.preventDefault();
       dom.tagValidationReport.hidden = true;
       return;
@@ -270,13 +278,13 @@ export function initEscapeHandler(ctx, dom, api) {
 
     // (4) Non-empty selection or active isolation → clear via highlighter
     // (selection.js onClear fan-out handles the rest) and reset composable isolation.
-    if (hasViewerSelection() || ctx.isolationActive || ctx.engine?.isolation?.isIsolated?.()) {
+    if (ctx.selectionPending || hasViewerSelection() || ctx.isolationActive || ctx.engine?.isolation?.isIsolated?.()) {
       event.preventDefault();
       try {
         if (ctx.engine?.isolation?.isIsolated?.()) {
           ctx.engine.isolation.resetIsolation().catch(() => {});
         }
-        const cleared = ctx.highlighter?.clear?.('select');
+        const cleared = api.applySelectionMap ? api.applySelectionMap({}, { source: 'escape' }) : ctx.highlighter?.clear?.('select');
         if (cleared && typeof cleared.catch === 'function') {
           cleared.catch(() => {});
         }

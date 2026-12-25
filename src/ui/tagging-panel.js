@@ -1,3 +1,4 @@
+import { retainedProperties } from '../tagging/property-patch.js';
 // Tagging workbench for the tray viewer.
 //
 // Owns single-element assignment, batch preview/apply/undo, sequence
@@ -345,12 +346,12 @@ export function initTaggingPanel(ctx, dom, api) {
     if (!existing && !pending) return null;
 
     if (pending?.delete === true) {
-      const plano = pending.plano ?? '';
-      const rev = pending.rev ?? '';
-      const subTipo = pending.subTipo ?? '';
-      const escAcc = pending.escAcc ?? '';
-      const tension = pending.tension ?? '';
-      const tipoMaterial = pending.tipoMaterial ?? '';
+      const plano = pending.plano ?? existing?.plano ?? '';
+      const rev = pending.rev ?? existing?.rev ?? '';
+      const subTipo = pending.subTipo ?? existing?.subTipo ?? '';
+      const escAcc = pending.escAcc ?? existing?.escAcc ?? '';
+      const tension = pending.tension ?? existing?.tension ?? '';
+      const tipoMaterial = pending.tipoMaterial ?? existing?.tipoMaterial ?? '';
       return {
         modelId,
         modelName: pending.modelName || modelEntry.name || '',
@@ -409,14 +410,14 @@ export function initTaggingPanel(ctx, dom, api) {
       systemTag: pending?.systemTag !== undefined ? pending.systemTag : (existing?.systemTag || ''),
       elementTag,
       componentId,
-      elementKind: pick(pending?.elementKind, existing?.elementKind),
-      typeCode: pick(pending?.typeCode, existing?.typeCode),
+      elementKind: pending?.elementKind ?? existing?.elementKind ?? '',
+      typeCode: pending?.typeCode ?? existing?.typeCode ?? '',
       sequenceNumber: pending?.sequenceNumber !== undefined ? pending.sequenceNumber : (existing?.sequenceNumber || ''),
       schemeVersion: pick(pending?.schemeVersion, existing?.schemeVersion),
       plano: pending?.plano !== undefined ? pending.plano : (existing?.plano || ''),
       rev: pending?.rev !== undefined ? pending.rev : (existing?.rev || ''),
       subTipo: pending?.subTipo !== undefined ? pending.subTipo : (existing?.subTipo || ''),
-      escAcc: rawEscAcc || autoEscAcc,
+      escAcc: pending?.escAcc !== undefined || existing?.escAccPropertyId ? rawEscAcc : rawEscAcc || autoEscAcc,
       tension: pending?.tension !== undefined ? pending.tension : (existing?.tension || ''),
       tipoMaterial: pending?.tipoMaterial !== undefined ? pending.tipoMaterial : (existing?.tipoMaterial || ''),
       excelRowIndex: pending?.excelRowIndex ?? null,
@@ -434,9 +435,11 @@ export function initTaggingPanel(ctx, dom, api) {
         keys.set(getAssignmentKey(modelId, localId), { modelId, localId: Number(localId) });
       }
     }
-    for (const [key, assignment] of ctx.tagAssignments) {
+    for (const assignment of ctx.tagAssignments.values()) {
       if (!assignment?.modelId || assignment.localId === undefined) continue;
-      keys.set(key, { modelId: assignment.modelId, localId: Number(assignment.localId) });
+      const entry = api.findLoadedModelEntry(assignment.modelId);
+      const modelId = entry?.model?.modelId || entry?.model?.uuid || assignment.modelId;
+      keys.set(getAssignmentKey(modelId, assignment.localId), { modelId, localId: Number(assignment.localId) });
     }
 
     const results = [];
@@ -553,30 +556,30 @@ export function initTaggingPanel(ctx, dom, api) {
     api.refreshRibbon?.();
 
     if (ctx.selectedIfcElement) {
-      const existingAssignment = getExistingTrayAssignment(ctx.selectedIfcElement);
-      const displayedTag = assignment?.delete === true
-        ? '-'
-        : assignment?.elementTag || assignment?.componentId ||
-          existingAssignment?.elementTag || existingAssignment?.componentId ||
-          ctx.selectedIfcElement.ifcTag || assignment?.systemTag || existingAssignment?.systemTag || '-';
+      const effective = getEffectiveElementRecord(ctx.selectedIfcElement);
+      const displayedTag = effective?.elementTag || effective?.componentId ||
+        (assignment?.delete || assignment?.elementTag === '' ? '' : ctx.selectedIfcElement.ifcTag) ||
+        effective?.systemTag || '-';
       dom.propTag.textContent = displayedTag;
       dom.propTag.title = displayedTag;
     }
   }
 
   async function assignElementsToSystem(systemTag, selectedElements, options = {}) {
+    if (api.selectionConfirmed?.() === false) return false;
+    const revision = ctx.selectionRevision;
     const normalizedSystemTag = String(systemTag || '').trim();
     if (!normalizedSystemTag || !selectedElements.length) return false;
 
     const conflict = selectedElements.find((element) => {
       const elementAssignment = getAssignmentForElement(element);
-      const currentSystem = elementAssignment?.systemTag || getExistingProjectTag(element);
+      const currentSystem = elementAssignment?.systemTag ?? getExistingProjectTag(element);
       return currentSystem && currentSystem.toLowerCase() !== normalizedSystemTag.toLowerCase();
     });
     if (conflict && !options.skipConflictPrompt) {
-      const currentSystem = getAssignmentForElement(conflict)?.systemTag || getExistingProjectTag(conflict);
+      const currentSystem = getAssignmentForElement(conflict)?.systemTag ?? getExistingProjectTag(conflict);
       const confirmed = await requestTagReplacement(dom, conflict.localId, currentSystem, normalizedSystemTag);
-      if (!confirmed) {
+      if (!confirmed || revision !== ctx.selectionRevision) {
         updateTagAssignmentUi('Tray-system assignment cancelled.', 'warning');
         return false;
       }
@@ -593,13 +596,15 @@ export function initTaggingPanel(ctx, dom, api) {
       const key = getAssignmentKey(element.modelId, element.localId);
       const existingAssignment = getAssignmentForElement(element);
       const sourceAssignment = api.findLoadedModelEntry(element.modelId)?.existingProjectTags?.get(Number(element.localId));
-      const keepSequence = (existingAssignment?.systemTag || sourceAssignment?.systemTag)?.toLowerCase() === normalizedSystemTag.toLowerCase();
+      const keepSequence = (existingAssignment?.sequenceNumber || sourceAssignment?.sequenceNumber) && (existingAssignment?.systemTag ?? sourceAssignment?.systemTag)?.toLowerCase() === normalizedSystemTag.toLowerCase();
       const sequenceNumber = keepSequence
         ? existingAssignment?.sequenceNumber || sourceAssignment?.sequenceNumber
         : String(nextSequence++).padStart(3, '0');
       ctx.tagAssignments.set(key, {
         ...element,
+        ...retainedProperties(getEffectiveElementRecord(element)),
         systemTag: normalizedSystemTag,
+        elementTag: `${normalizedSystemTag}-C${sequenceNumber}`,
         componentId: `${normalizedSystemTag}-C${sequenceNumber}`,
         sequenceNumber,
         excelRowIndex: ctx.selectedExcelRowIndex,
@@ -658,6 +663,7 @@ export function initTaggingPanel(ctx, dom, api) {
     });
 
     dom.btnApplyBatchTags?.addEventListener('click', () => {
+      if (api.selectionConfirmed?.() === false) return;
       if (!ctx.batchPreviewAssignments.length) return;
       const conflicts = ctx.batchPreviewAssignments.filter((item) => item.conflict);
       if (conflicts.length && !dom.batchReplaceConflicts.checked) {
@@ -676,6 +682,7 @@ export function initTaggingPanel(ctx, dom, api) {
         const { previousAssignment, previousTag, conflict, ...committed } = assignment;
         ctx.tagAssignments.set(getAssignmentKey(committed.modelId, committed.localId), {
           ...committed,
+          ...retainedProperties(getEffectiveElementRecord(committed)),
           excelRowIndex: ctx.selectedExcelRowIndex,
         });
       }
@@ -761,10 +768,11 @@ export function initTaggingPanel(ctx, dom, api) {
     });
 
     dom.btnUnassignTag?.addEventListener('click', () => {
+      if (api.selectionConfirmed?.() === false) return;
       const assignment = getAssignmentForElement();
       if (!assignment) return;
       invalidateBatchUndo();
-      ctx.tagAssignments.delete(getAssignmentKey(assignment.modelId, assignment.localId));
+      api.taggingAuxBar.unassignElements([assignment]);
       ctx.selectedExcelRowIndex = assignment.excelRowIndex;
       api.renderExcelTable();
       updateTagAssignmentUi(`Removed “${assignment.systemTag}” from element #${assignment.localId}.`);

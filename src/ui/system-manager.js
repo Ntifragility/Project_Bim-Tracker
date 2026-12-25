@@ -1,3 +1,4 @@
+import { retainedProperties } from '../tagging/property-patch.js';
 // Tray system manager for the tray viewer.
 //
 // Owns the system list, component inspection, sequence diagnostics,
@@ -21,7 +22,7 @@ export function initSystemManager(ctx, dom, api) {
 
     for (const [key, assignment] of ctx.tagAssignments) {
       if (assignment.delete === true) continue;
-      if (assignment.systemTag.toLowerCase() === normalizedTag) {
+      if (assignment.systemTag?.trim().toLowerCase() === normalizedTag) {
         const existing = api.getExistingTrayAssignment(assignment);
         members.push({
           ...assignment,
@@ -36,7 +37,7 @@ export function initSystemManager(ctx, dom, api) {
       for (const [localId, projectTag] of modelEntry.existingProjectTags || []) {
         const key = getAssignmentKey(modelId, localId);
         if (ctx.tagAssignments.has(key)) continue;
-        if (projectTag.systemTag.toLowerCase() === normalizedTag) {
+        if (projectTag.systemTag?.trim().toLowerCase() === normalizedTag) {
           members.push({
             modelId,
             modelName: modelEntry.name,
@@ -175,21 +176,12 @@ export function initSystemManager(ctx, dom, api) {
       return;
     }
     const modelId = modelEntry.model.modelId || modelEntry.model.uuid || member.modelId;
-    ctx.highlighter.isProgrammaticSelect = true;
     try {
-      const fragmentMap = { [modelId]: new Set([Number(member.localId)]) };
-      await ctx.highlighter.highlightByID('select', fragmentMap, true, true);
-      ctx.currentSelectionMap = api.cloneModelIdMap(fragmentMap);
-      ctx.activeModel = modelEntry.model;
-      await api.displayElementProperties(modelEntry.model, member.localId, modelEntry.name);
-      ctx.selectedIfcElement = await api.readElementIdentity(modelEntry.model, member.localId, modelEntry.name);
-      ctx.routingController.setSelectedElement(modelEntry.model, member.localId);
+      if (!await api.applySelectionMap({ [modelId]: new Set([Number(member.localId)]) }, {source:'system', zoom:true})) return;
       api.updateTagAssignmentUi(`Highlighted component "${member.componentId || `#${member.localId}`}".`);
     } catch (error) {
       console.warn('[Tray Systems] Component highlight failed:', error);
       api.updateTagAssignmentUi(`Warning: component #${member.localId} could not be highlighted.`, 'warning');
-    } finally {
-      ctx.highlighter.isProgrammaticSelect = false;
     }
   }
 
@@ -653,6 +645,7 @@ export function initSystemManager(ctx, dom, api) {
         : `${ctx.selectedTraySystemTag}-C${sequenceNumber}`;
       ctx.tagAssignments.set(getAssignmentKey(member.modelId, member.localId), {
         ...identity,
+        ...retainedProperties(api.getEffectiveElementRecord(member)),
         systemTag: ctx.selectedTraySystemTag,
         elementTag: componentId,
         componentId,
@@ -761,13 +754,19 @@ export function initSystemManager(ctx, dom, api) {
         const key = getAssignmentKey(element.modelId, element.localId);
         const pending = ctx.tagAssignments.get(key);
         if (pending?.systemTag?.toLowerCase() === ctx.selectedTraySystemTag.toLowerCase()) {
-          ctx.tagAssignments.delete(key);
+          const props = retainedProperties(api.getEffectiveElementRecord(element));
+          const saved = api.getExistingTrayAssignment(element);
+          if (saved || Object.values(props).some(Boolean)) {
+            ctx.tagAssignments.set(key, { ...element, ...props, elementTag:'', componentId:'',
+              systemTag:'', sequenceNumber:'', delete: Boolean(saved), wasSaved: Boolean(saved) });
+          } else ctx.tagAssignments.delete(key);
           api.syncProjectTagPropertyGroup(api.findLoadedModelEntry(element.modelId)?.model || ctx.activeModel, element.localId);
           removed += 1;
         } else if (api.getExistingProjectTag(element).toLowerCase() === ctx.selectedTraySystemTag.toLowerCase()) {
           const existing = api.getExistingTrayAssignment(element);
           ctx.tagAssignments.set(key, {
             ...element,
+            ...retainedProperties(api.getEffectiveElementRecord(element)),
             systemTag: existing?.systemTag || ctx.selectedTraySystemTag,
             componentId: existing?.componentId || '',
             sequenceNumber: existing?.sequenceNumber || '',
@@ -816,6 +815,7 @@ export function initSystemManager(ctx, dom, api) {
           : `${newTag}-C${sequenceNumber}`;
         ctx.tagAssignments.set(getAssignmentKey(member.modelId, member.localId), {
           ...identity,
+          ...retainedProperties(api.getEffectiveElementRecord(member)),
           systemTag: newTag,
           elementTag: componentId,
           componentId,

@@ -211,7 +211,7 @@ function extractNamedPropertySets(sourceBytes, filterSetNames = null) {
   return elementSets;
 }
 
-export function extractTraySystemAssignmentsFromIfc(sourceBytes) {
+export function extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty = false } = {}) {
   const elementSets = extractNamedPropertySets(sourceBytes, new Set(['CCP_TRAY_SYSTEM']));
   const assignments = new Map();
   for (const [localId, sets] of elementSets) {
@@ -235,7 +235,7 @@ export function extractTraySystemAssignmentsFromIfc(sourceBytes) {
     const escAcc = escAccEntry?.value || '';
     const tension = tensionEntry?.value || '';
     const tipoMaterial = tipoMaterialEntry?.value || '';
-    if (!systemTag && !componentId && !elementTag && !plano && !rev && !subTipo && !escAcc && !tension && !tipoMaterial) {
+    if (!includeEmpty && !systemTag && !componentId && !elementTag && !plano && !rev && !subTipo && !escAcc && !tension && !tipoMaterial) {
       continue;
     }
     assignments.set(localId, {
@@ -364,11 +364,11 @@ function readNativeElementTag(source, localId) {
   return quoted ? unescapeStepString(quoted[1]) : '';
 }
 
-export function addTraySystemAssignmentsToIfc(sourceBytes, assignments) {
+export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowEmpty = false } = {}) {
   const encoder = new TextEncoder();
   let source = decodeIfc(sourceBytes);
   const entityIds = getEntityIds(source);
-  const existing = extractTraySystemAssignmentsFromIfc(source);
+  const existing = extractTraySystemAssignmentsFromIfc(source, { includeEmpty: true });
   let nextId = 1;
   for (const entityId of entityIds) nextId = Math.max(nextId, entityId + 1);
   const entityLines = [];
@@ -391,69 +391,34 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments) {
 
   for (const assignment of assignments) {
     const localId = Number(assignment.localId);
+    const current = existing.get(localId);
     const removeAssignment = assignment.delete === true || assignment.action === 'delete';
-    const systemTag = String(assignment.systemTag ?? '').trim();
-    const componentId = String(assignment.componentId ?? assignment.elementTag ?? '').trim();
-    const elementTag = String(assignment.elementTag ?? componentId).trim();
-    const plano = String(assignment.plano ?? '').trim();
-    const rev = String(assignment.rev ?? '').trim();
-    const subTipo = String(assignment.subTipo ?? '').trim();
-    const escAcc = String(assignment.escAcc ?? '').trim();
-    const tension = String(assignment.tension ?? '').trim();
-    const tipoMaterial = String(assignment.tipoMaterial ?? '').trim();
-    const elementKind = String(assignment.elementKind ?? '').trim();
-    const typeCode = String(assignment.typeCode ?? '').trim();
-    const sequenceNumber = String(assignment.sequenceNumber ?? '').trim();
-    const schemeVersion = String(assignment.schemeVersion ?? '').trim();
-    const originalIfcTag = String(assignment.originalIfcTag ?? '').trim();
+    const field = key => String(assignment[key] ?? current?.[key] ?? '').trim();
+    const systemTag = removeAssignment ? '' : field('systemTag');
+    const componentId = removeAssignment ? '' : String(assignment.componentId ?? assignment.elementTag ?? current?.componentId ?? '').trim();
+    const elementTag = removeAssignment ? '' : String(assignment.elementTag ?? assignment.componentId ?? current?.elementTag ?? '').trim();
+    const plano = field('plano');
+    const rev = field('rev');
+    const subTipo = field('subTipo');
+    const escAcc = field('escAcc');
+    const tension = field('tension');
+    const tipoMaterial = field('tipoMaterial');
+    const elementKind = removeAssignment ? '' : field('elementKind');
+    const typeCode = removeAssignment ? '' : field('typeCode');
+    const sequenceNumber = removeAssignment ? '' : field('sequenceNumber');
+    const schemeVersion = field('schemeVersion');
+    const originalIfcTag = field('originalIfcTag');
     if (!Number.isInteger(localId) || !entityIds.has(localId)) {
       skipped.push({ assignment, reason: 'element-not-found-in-source-ifc' });
       continue;
     }
-    if (removeAssignment) {
-      const current = existing.get(localId);
-      if (
-        !current?.systemTagPropertyId &&
-        !current?.componentIdPropertyId &&
-        !current?.sequencePropertyId &&
-        !current?.planoPropertyId &&
-        !current?.revPropertyId &&
-        !current?.subTipoPropertyId &&
-        !current?.escAccPropertyId &&
-        !current?.tensionPropertyId &&
-        !current?.tipoMaterialPropertyId
-      ) {
-        skipped.push({ assignment, reason: 'tray-assignment-not-found-in-source-ifc' });
-        continue;
-      }
-      if (current.systemTagPropertyId) source = replacePropertyValue(source, current.systemTagPropertyId, '');
-      if (current.componentIdPropertyId) source = replacePropertyValue(source, current.componentIdPropertyId, '');
-      if (current.sequencePropertyId) source = replacePropertyValue(source, current.sequencePropertyId, '');
-      if (current.elementTagPropertyId) source = replacePropertyValue(source, current.elementTagPropertyId, '');
-      if (current.elementKindPropertyId) source = replacePropertyValue(source, current.elementKindPropertyId, '');
-      if (current.typeCodePropertyId) source = replacePropertyValue(source, current.typeCodePropertyId, '');
-      if (current.planoPropertyId) source = replacePropertyValue(source, current.planoPropertyId, plano);
-      if (current.revPropertyId) source = replacePropertyValue(source, current.revPropertyId, rev);
-      if (current.subTipoPropertyId) source = replacePropertyValue(source, current.subTipoPropertyId, subTipo);
-      if (current.escAccPropertyId) source = replacePropertyValue(source, current.escAccPropertyId, escAcc);
-      if (current.tensionPropertyId) source = replacePropertyValue(source, current.tensionPropertyId, tension);
-      if (current.tipoMaterialPropertyId) source = replacePropertyValue(source, current.tipoMaterialPropertyId, tipoMaterial);
-      const nativeTag = readNativeElementTag(source, localId);
-      if (nativeTag && [current.elementTag, current.componentId].filter(Boolean).includes(nativeTag)) {
-        source = replaceNativeElementTag(source, localId, '').source;
-      }
-      applied.push({ localId, systemTag: '', componentId: '', sequenceNumber: '', plano, rev, subTipo, escAcc, tension, tipoMaterial, action: 'deleted' });
-      continue;
-    }
-
-    const hasCompleteTag = Boolean(systemTag && componentId && sequenceNumber);
+    const hasTagFields = Boolean(systemTag || componentId || elementTag);
     const hasCustomProps = Boolean(plano || rev || subTipo || escAcc || tension || tipoMaterial);
-    if (!hasCompleteTag && !hasCustomProps) {
-      skipped.push({ assignment, reason: 'incomplete-tray-assignment' });
+    if (!current && !hasTagFields && !hasCustomProps) {
+      skipped.push({ assignment, reason: removeAssignment ? 'tray-assignment-not-found-in-source-ifc' : 'incomplete-tray-assignment' });
       continue;
     }
 
-    const current = existing.get(localId);
     if (current) {
       const appendedPropIds = [];
       const upsertProp = (propId, propName, propVal, alwaysCreate = false) => {
@@ -468,7 +433,7 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments) {
         }
       };
 
-      if (hasCompleteTag) {
+      if (removeAssignment || hasTagFields || current.elementTag || current.systemTag) {
         upsertProp(current.systemTagPropertyId, 'SystemTag', systemTag, true);
         upsertProp(current.elementTagPropertyId, 'ElementTag', elementTag, true);
         upsertProp(current.componentIdPropertyId, 'ComponentId', componentId, true);
@@ -492,7 +457,10 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments) {
       }
 
       let nativeUpdated = false;
-      if (elementTag || componentId) {
+      if (!elementTag && !componentId && [current.elementTag, current.componentId].filter(Boolean).includes(readNativeElementTag(source, localId))) {
+        source = replaceNativeElementTag(source, localId, '').source;
+        nativeUpdated = true;
+      } else if ((elementTag || componentId) && (elementTag !== current.elementTag || componentId !== current.componentId)) {
         const nativeTag = replaceNativeElementTag(source, localId, elementTag || componentId);
         source = nativeTag.source;
         nativeUpdated = nativeTag.updated;
@@ -510,13 +478,13 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments) {
         tension,
         tipoMaterial,
         nativeTagUpdated: nativeUpdated,
-        action: 'updated',
+        action: removeAssignment ? 'deleted' : 'updated',
       });
       continue;
     }
 
     const propertyValues = [];
-    if (hasCompleteTag) {
+    if (hasTagFields) {
       propertyValues.push(
         ['SystemTag', systemTag],
         ['ElementTag', elementTag],
@@ -560,7 +528,10 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments) {
       action: 'created',
     });
   }
-  if (!applied.length) throw new Error('No tray-system assignments matched elements in the source IFC.');
+  if (!applied.length) {
+    if (allowEmpty) return { bytes: sourceBytes, text: source, applied, skipped };
+    throw new Error('No tray-system assignments matched elements in the source IFC.');
+  }
   const insertionIndex = findDataTerminator(source);
   const prefix = source.slice(0, insertionIndex).replace(/\s*$/, '');
   const suffix = source.slice(insertionIndex);

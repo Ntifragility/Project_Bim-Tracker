@@ -42,7 +42,7 @@ export function filterTaggedItems(items = [], {
 
   const matches = [];
   for (const item of items || []) {
-    if (!item || item.delete === true) continue;
+    if (!item || (item.delete === true && !item.plano && !item.subTipo)) continue;
     const tag = String(item.elementTag || item.componentId || '').trim();
     const plano = String(item.plano || '').trim();
     const subTipo = String(item.subTipo || '').trim();
@@ -121,7 +121,7 @@ export function groupItemsByField(items = [], field = 'plano') {
   const groups = new Map(); // lowerKey -> { key, label, isUnassigned, items }
 
   for (const item of items || []) {
-    if (!item || item.delete === true) continue;
+    if (!item || (item.delete === true && !item.plano && !item.subTipo)) continue;
     let rawVal = '';
     if (field === 'systemTag') {
       rawVal = String(item.systemTag || '').trim();

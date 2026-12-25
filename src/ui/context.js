@@ -6,6 +6,27 @@
 // `src/main.js` creates one context per app start and passes it to each
 // feature module, so no module keeps a private engine instance (spec R2).
 
+// Every writer uses the same Map. Publish once per synchronous batch, including
+// undo, batch replacement, session restore and deletion of the final overlay.
+export class AssignmentMap extends Map {
+  queued = false;
+  notify() {
+    if (this.queued) return;
+    this.queued = true;
+    queueMicrotask(() => {
+      this.queued = false;
+      this.onChange?.();
+    });
+  }
+  set(key, value) { super.set(key, value); this.notify(); return this; }
+  delete(key) {
+    const changed = super.delete(key);
+    if (changed) this.notify();
+    return changed;
+  }
+  clear() { if (this.size) this.notify(); super.clear(); }
+}
+
 export function createAppContext() {
   return {
     // Engine handles (assigned during bootstrap in `src/main.js`).
@@ -32,6 +53,8 @@ export function createAppContext() {
 
     // Selection state.
     selectedIfcElement: null,
+    selectionRevision: 0,
+    selectionPending: false,
     currentSelectionMap: {},
     lastIsolatedSelectionMap: {},
     isolationActive: false,
@@ -47,7 +70,7 @@ export function createAppContext() {
     continuityHighlightStyleNames: new Set(),
 
     // Tag assignment state (saved/pending/undo overlay; see ARCHITECTURE.md §2).
-    tagAssignments: new Map(),
+    tagAssignments: new AssignmentMap(),
     pendingIfcPropertyEdits: new Map(),
     pendingIfcColorEdits: new Map(),
     lastMetadataTemplate: null,

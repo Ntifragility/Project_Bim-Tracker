@@ -15,6 +15,13 @@ import { IFC_TYPE_MAP, getModernIfcTypeName, IFCELEMENTQUANTITY, IFCRELDEFINESBY
  *   getAssignmentForElement(element)
  */
 export function initPropertiesPanel(ctx, dom, api) {
+  let displayRevision = 0;
+  function startDisplay() {
+    const display = ++displayRevision;
+    const selection = ctx.selectionRevision;
+    return () => display === displayRevision && selection === ctx.selectionRevision;
+  }
+
   // Format a property value for display
   function formatPropValue(value) {
     if (value === null || value === undefined) return '-';
@@ -30,7 +37,7 @@ export function initPropertiesPanel(ctx, dom, api) {
   }
 
   function syncRevitPropertiesPalette({
-    expressId,
+    modelId, expressId,
     typeName,
     name,
     globalId,
@@ -72,10 +79,10 @@ export function initPropertiesPanel(ctx, dom, api) {
 
     const uniqueTag = assignment?.delete
       ? ''
-      : (assignment?.elementTag || assignment?.componentId || existing?.elementTag || existing?.componentId || '');
+      : (assignment?.elementTag ?? assignment?.componentId ?? existing?.elementTag ?? existing?.componentId ?? '');
     const systemTag = assignment?.delete
       ? ''
-      : (assignment?.systemTag || existing?.systemTag || '');
+      : (assignment?.systemTag ?? existing?.systemTag ?? '');
     const plano = assignment?.plano !== undefined
       ? assignment.plano
       : (existing?.plano || '');
@@ -85,9 +92,9 @@ export function initPropertiesPanel(ctx, dom, api) {
     const subTipo = assignment?.subTipo !== undefined
       ? assignment.subTipo
       : (existing?.subTipo || '');
-    const escAcc = assignment?.escAcc !== undefined && assignment.escAcc !== ''
+    const escAcc = assignment?.escAcc !== undefined
       ? assignment.escAcc
-      : existing?.escAcc
+      : existing?.escAccPropertyId || existing?.escAcc
         ? existing.escAcc
         : uniqueTag.includes('.02.')
           ? 'Accesorio'
@@ -159,6 +166,8 @@ export function initPropertiesPanel(ctx, dom, api) {
 
     const paletteData = {
       id: String(expressId),
+      selectionRevision: ctx.selectionRevision,
+      editTargets: [{ modelId, localId: Number(expressId), modelName, globalId, name, type: typeName }],
       name: name || `Tray #${expressId}`,
       family: typeName?.includes('Fitting') ? 'Cable Tray Fitting' : 'Cable Tray',
       type: typeName || 'IfcCableTraySegment',
@@ -169,7 +178,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     };
 
     ctx._lastRevitPaletteArgs = {
-      expressId,
+      modelId, expressId,
       typeName,
       name,
       globalId,
@@ -182,14 +191,17 @@ export function initPropertiesPanel(ctx, dom, api) {
   }
 
   function refreshSelectedPropertiesTag() {
-    if (ctx.multiSelectionElements && ctx.multiSelectionElements.length > 1) {
+    if (ctx.multiSelectionElements?.length > 1 && ctx.multiSelectionIndex === -1) {
       void displayCombinedProperties(ctx.multiSelectionElements);
       return;
     }
     if (!ctx.selectedIfcElement || !ctx._lastRevitPaletteArgs) return;
+    if (ctx._lastRevitPaletteArgs.modelId !== ctx.selectedIfcElement.modelId) return;
     if (Number(ctx._lastRevitPaletteArgs.expressId) !== Number(ctx.selectedIfcElement.localId)) return;
     const assignment = api.getAssignmentForElement ? api.getAssignmentForElement(ctx.selectedIfcElement) : null;
     const existing = api.findLoadedModelEntry?.(ctx.selectedIfcElement.modelId)?.existingProjectTags?.get(Number(ctx.selectedIfcElement.localId));
+    const model = api.findLoadedModelEntry?.(ctx.selectedIfcElement.modelId)?.model;
+    if (model) syncProjectTagPropertyGroup(model, ctx.selectedIfcElement.localId);
     syncRevitPropertiesPalette({
       ...ctx._lastRevitPaletteArgs,
       assignment,
@@ -276,20 +288,12 @@ export function initPropertiesPanel(ctx, dom, api) {
     const existing = ctx.loadedModels.find((entry) =>
       entry.model.modelId === element.modelId || entry.model.uuid === element.modelId
     )?.existingProjectTags?.get(element.localId);
-    if (assignment?.delete === true) {
-      dom.propPsetsContainer.querySelector('[data-pset-name="CCP_TRAY_SYSTEM"]')?.remove();
-      if (ctx.selectedIfcElement?.modelId === element.modelId && Number(ctx.selectedIfcElement.localId) === Number(element.localId)) {
-        dom.propTag.textContent = '-';
-        dom.propTag.title = '-';
-      }
-      return;
-    }
-    const systemTag = assignment?.delete ? '' : (assignment?.systemTag || existing?.systemTag || '');
-    const componentId = assignment?.delete ? '' : (assignment?.componentId || existing?.componentId || '');
-    const sequenceNumber = assignment?.delete ? '' : (assignment?.sequenceNumber || existing?.sequenceNumber || '');
-    const elementTag = assignment?.delete ? '' : (assignment?.elementTag || existing?.elementTag || componentId);
-    const elementKind = assignment?.delete ? '' : (assignment?.elementKind || existing?.elementKind || '');
-    const typeCode = assignment?.delete ? '' : (assignment?.typeCode || existing?.typeCode || '');
+    const systemTag = assignment?.delete ? '' : (assignment?.systemTag ?? existing?.systemTag ?? '');
+    const componentId = assignment?.delete ? '' : (assignment?.componentId ?? existing?.componentId ?? '');
+    const sequenceNumber = assignment?.delete ? '' : (assignment?.sequenceNumber ?? existing?.sequenceNumber ?? '');
+    const elementTag = assignment?.delete ? '' : (assignment?.elementTag ?? existing?.elementTag ?? componentId);
+    const elementKind = assignment?.delete ? '' : (assignment?.elementKind ?? existing?.elementKind ?? '');
+    const typeCode = assignment?.delete ? '' : (assignment?.typeCode ?? existing?.typeCode ?? '');
     const plano = assignment?.plano !== undefined ? assignment.plano : (existing?.plano || '');
     const rev = assignment?.rev !== undefined ? assignment.rev : (existing?.rev || '');
     const subTipo = assignment?.subTipo !== undefined ? assignment.subTipo : (existing?.subTipo || '');
@@ -364,7 +368,7 @@ export function initPropertiesPanel(ctx, dom, api) {
   }
 
   // Strategy 1: Use IfcRelationsIndexer (fast, indexed lookup)
-  async function displayPsetsViaIndexer(model, expressId) {
+  async function displayPsetsViaIndexer(model, expressId, current) {
     if (!ctx.indexer) return false;
     try {
       const rels = ctx.indexer.getEntityRelations(model, expressId, 'IsDefinedBy');
@@ -376,6 +380,7 @@ export function initPropertiesPanel(ctx, dom, api) {
         const psetName = psetProps.Name?.value || `PropertySet (${relExpressId})`;
         const isQuantity = psetProps.type === IFCELEMENTQUANTITY;
         const entries = await extractPsetEntries(model, psetProps);
+        if (!current()) return;
         renderPsetGroup(psetName, entries, isQuantity);
       }
       return true;
@@ -386,7 +391,7 @@ export function initPropertiesPanel(ctx, dom, api) {
   }
 
   // Strategy 2: Manual traversal of IfcRelDefinesByProperties (fallback)
-  async function displayPsetsManual(model, expressId) {
+  async function displayPsetsManual(model, expressId, current) {
     try {
       const allRels = await model.getAllPropertiesOfType(IFCRELDEFINESBYPROPERTIES);
       if (!allRels) return;
@@ -409,6 +414,7 @@ export function initPropertiesPanel(ctx, dom, api) {
         const psetName = psetProps.Name?.value || `PropertySet (${psetId})`;
         const isQuantity = psetProps.type === IFCELEMENTQUANTITY;
         const entries = await extractPsetEntries(model, psetProps);
+        if (!current()) return;
         renderPsetGroup(psetName, entries, isQuantity);
       }
     } catch (e) {
@@ -423,7 +429,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     return attribute;
   }
 
-  async function displayElementPropertiesModern(model, localId, modelName) {
+  async function displayElementPropertiesModern(model, localId, modelName, current) {
     const results = await model.getItemsData([localId], {
       attributesDefault: true,
       relations: {
@@ -435,6 +441,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       },
       relationsDefault: { attributes: false, relations: false },
     });
+    if (!current()) return;
     const itemData = results?.[0];
     if (!itemData) throw new Error(`No IFC data found for local ID ${localId}.`);
 
@@ -480,7 +487,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     )?.existingProjectTags?.get(element.localId);
 
     syncRevitPropertiesPalette({
-      expressId: localId,
+      modelId: element.modelId, expressId: localId,
       typeName: getModernIfcTypeName(itemData),
       name,
       globalId,
@@ -540,6 +547,7 @@ export function initPropertiesPanel(ctx, dom, api) {
 
   // Main display function: show full element properties panel
   async function displayElementProperties(model, expressId, modelName) {
+    const current = startDisplay();
     // Activate panel, show loading
     dom.elementPropsPanel.classList.remove('empty');
     dom.elementPropsPanel.classList.add('active');
@@ -550,18 +558,21 @@ export function initPropertiesPanel(ctx, dom, api) {
     try {
       if (typeof model.getItemsData === 'function') {
         try {
-          await displayElementPropertiesModern(model, expressId, modelName);
+          await displayElementPropertiesModern(model, expressId, modelName, current);
+          if (!current()) return;
           if (dom.propPsetsContainer.children.length === 0) {
             dom.propPsetsContainer.innerHTML = '<div style="color: var(--text-muted); font-size: 0.8rem; padding: 8px 0; text-align: center;">No additional properties found for this element.</div>';
           }
           return;
         } catch (modernErr) {
+          if (!current()) return;
           console.warn('[Element Properties] displayElementPropertiesModern failed, falling back to getProperties:', modernErr);
         }
       }
 
       const props = await model.getProperties(expressId);
 
+      if (!current()) return;
       // Identity fields
       const typeName = (props && IFC_TYPE_MAP[props.type]) || (props ? `IFC Type ${props.type}` : 'Unknown');
       dom.propTypeBadge.textContent = typeName;
@@ -577,10 +588,12 @@ export function initPropertiesPanel(ctx, dom, api) {
 
       // Property sets — try indexed first, fall back to manual
       dom.propPsetsContainer.innerHTML = '';
-      const foundViaIndexer = await displayPsetsViaIndexer(model, expressId);
+      const foundViaIndexer = await displayPsetsViaIndexer(model, expressId, current);
+      if (!current()) return;
       if (!foundViaIndexer) {
-        await displayPsetsManual(model, expressId);
+        await displayPsetsManual(model, expressId, current);
       }
+      if (!current()) return;
       syncProjectTagPropertyGroup(model, expressId);
 
       const element = { modelId: model.modelId || model.uuid, localId: Number(expressId) };
@@ -590,7 +603,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       )?.existingProjectTags?.get(element.localId);
 
       syncRevitPropertiesPalette({
-        expressId,
+        modelId: element.modelId, expressId,
         typeName,
         name: props?.Name?.value,
         globalId: props?.GlobalId?.value,
@@ -605,6 +618,7 @@ export function initPropertiesPanel(ctx, dom, api) {
         dom.propPsetsContainer.innerHTML = '<div style="color: var(--text-muted); font-size: 0.8rem; padding: 8px 0; text-align: center;">No property sets found for this element.</div>';
       }
     } catch (err) {
+      if (!current()) return;
       console.warn('[Element Properties] Failed:', err);
       dom.propPsetsContainer.innerHTML = '<div style="color: var(--text-muted); font-size: 0.8rem; padding: 8px 0; text-align: center;">Could not load properties.</div>';
     }
@@ -634,7 +648,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     if (isCombined) {
       dom.multiSelectIndex.textContent = `All ${count}`;
       dom.btnMultiPrev.disabled = true;
-      dom.btnMultiNext.disabled = true;
+      dom.btnMultiNext.disabled = false;
     } else {
       dom.multiSelectIndex.textContent = `${ctx.multiSelectionIndex + 1} of ${count}`;
       dom.btnMultiPrev.disabled = ctx.multiSelectionIndex <= 0;
@@ -643,6 +657,7 @@ export function initPropertiesPanel(ctx, dom, api) {
   }
 
   async function displayCombinedProperties(elements) {
+    const current = startDisplay();
     if (!elements || elements.length === 0) return;
 
     dom.elementPropsPanel.classList.remove('empty');
@@ -687,6 +702,7 @@ export function initPropertiesPanel(ctx, dom, api) {
 
     if (api.propertiesPalette) {
       const uniqueTagValues = new Set();
+      const systemTagValues = new Set();
       const planoValues = new Set();
       const revValues = new Set();
       const subTipoValues = new Set();
@@ -695,6 +711,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       const tipoMaterialValues = new Set();
       for (const el of elements) {
         const a = api.getEffectiveElementRecord?.(el) || api.getAssignmentForElement?.(el);
+        systemTagValues.add(a?.systemTag ?? '');
         uniqueTagValues.add(a ? (a.elementTag || a.componentId || '') : '');
         planoValues.add(a ? (a.plano || '') : '');
         revValues.add(a ? (a.rev || '') : '');
@@ -713,6 +730,8 @@ export function initPropertiesPanel(ctx, dom, api) {
 
       api.propertiesPalette.setElement({
         id: 'multi',
+        selectionRevision: ctx.selectionRevision,
+        editTargets: elements.slice(),
         name: `${elements.length} Elements`,
         family: 'Cable Tray',
         type: typeText,
@@ -737,7 +756,7 @@ export function initPropertiesPanel(ctx, dom, api) {
           ],
           'Electrical': [
             { name: 'Unique Tag', value: uniqueTagText, type: 'text', readonly: false },
-            { name: 'System Tag', value: tagText || (uniqueTagText === '' ? '' : '<Varies>'), type: 'text', readonly: false },
+            { name: 'System Tag', value: systemTagValues.size === 1 ? [...systemTagValues][0] : '<Varies>', type: 'text', readonly: false },
             { name: 'PLANO', value: planoText, type: 'text', readonly: false },
             { name: 'REV', value: revText, type: 'text', readonly: false },
             { name: 'SUB_TIPO', value: subTipoText, type: 'text', readonly: false },
@@ -752,6 +771,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     const cappedElements = elements.slice(0, 50);
     const elementPsetsList = [];
 
+    if (!current()) return;
     for (const elem of cappedElements) {
       const modelEntry = ctx.loadedModels.find((m) =>
         m.model?.modelId === elem.modelId ||
@@ -769,6 +789,7 @@ export function initPropertiesPanel(ctx, dom, api) {
           },
         }))?.[0];
 
+        if (!current()) return;
         if (itemData) {
           // Single-argument call returns the filled Map (default param);
           // the legacy verbatim-quirk throw is fixed, the try/catch stays
@@ -781,6 +802,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       }
     }
 
+    if (!current()) return;
     dom.propPsetsContainer.innerHTML = '';
 
     if (elements.length > 50) {
@@ -870,6 +892,8 @@ export function initPropertiesPanel(ctx, dom, api) {
 
   // Clear the element properties panel back to placeholder state
   function clearElementProperties() {
+    displayRevision++;
+    ctx._lastRevitPaletteArgs = null;
     ctx.multiSelectionElements = [];
     ctx.multiSelectionIndex = -1;
     if (dom.multiSelectHeader) dom.multiSelectHeader.style.display = 'none';

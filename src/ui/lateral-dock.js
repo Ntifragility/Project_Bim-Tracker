@@ -1,3 +1,4 @@
+import { paletteFields } from '../tagging/property-patch.js';
 // Autodesk Revit Lateral Dock integration for Cable Tray Viewer.
 //
 // Mounts and manages:
@@ -281,73 +282,34 @@ export function initLateralDock(ctx, dom, api) {
     onEditType(element) {
       console.log('[Properties] Edit Type for:', element);
     },
-    async onApply(pendingChanges, element) {
-      // 1. Handle Unique Tag / System Tag edits first so subsequent property patches attach cleanly
-      const hasTagEdit = Boolean(
-        ('Unique Tag' in pendingChanges && pendingChanges['Unique Tag'] !== '<Varies>') ||
-        ('System Tag' in pendingChanges && pendingChanges['System Tag'] !== '<Varies>'),
-      );
-      if (hasTagEdit) {
-        const tagTargets =
-          element?.id === 'multi' && typeof api.getCurrentSelectionElements === 'function'
-            ? await api.getCurrentSelectionElements()
-            : ctx.selectedIfcElement
-              ? [ctx.selectedIfcElement]
-              : [];
-        if (tagTargets?.length) {
-          const primary = tagTargets[0];
-          const current =
-            api.getEffectiveElementRecord?.(primary) || api.getAssignmentForElement?.(primary);
-          const nextUniqueTag =
-            'Unique Tag' in pendingChanges && pendingChanges['Unique Tag'] !== '<Varies>'
-              ? String(pendingChanges['Unique Tag'] ?? '').trim()
-              : current?.elementTag || current?.componentId || '';
-          const systemTagProvided =
-            'System Tag' in pendingChanges && pendingChanges['System Tag'] !== '<Varies>';
-          const nextSystemTag = systemTagProvided
-            ? String(pendingChanges['System Tag'] ?? '').trim()
-            : current?.systemTag || '';
-          if (typeof api.setElementsUniqueTag === 'function') {
-            api.setElementsUniqueTag(tagTargets, {
-              elementTag: nextUniqueTag,
-              systemTag: nextSystemTag,
-              systemTagProvided,
-            });
-          } else if (tagTargets.length === 1) {
-            api.editElementTag?.(primary, {
-              elementTag: nextUniqueTag,
-              systemTag: nextSystemTag,
-              systemTagProvided,
-            });
-          }
-        }
+    onApply(pendingChanges, element) {
+      // Bind to the palette that was edited, including individual pages of a multi-selection.
+      if (!element) return;
+      if (!api.selectionConfirmed() || element.selectionRevision !== ctx.selectionRevision) {
+        api.updateTagAssignmentUi('Selection changed. Edit cancelled.', 'warning');
+        return;
       }
-
-      // 2. Multi-element or single-element IFC custom properties (PLANO, REV, SUB_TIPO, ESC/ACC, TENSION, TIPO DE MATERIAL)
-      const propKeys = [
-        ['PLANO', 'plano'],
-        ['REV', 'rev'],
-        ['SUB_TIPO', 'subTipo'],
-        ['ESC/ACC', 'escAcc'],
-        ['TENSION', 'tension'],
-        ['TIPO DE MATERIAL', 'tipoMaterial'],
-      ];
-      const propsPatch = {};
-      for (const [uiName, fieldKey] of propKeys) {
-        if (uiName in pendingChanges && pendingChanges[uiName] !== '<Varies>') {
-          propsPatch[fieldKey] = String(pendingChanges[uiName] ?? '').trim();
-        }
+      const patch = {};
+      for (const [label, key] of Object.entries(paletteFields)) {
+        if (label in pendingChanges && pendingChanges[label] !== '<Varies>') patch[key] = pendingChanges[label];
       }
-      if (Object.keys(propsPatch).length > 0) {
-        const targets = (element?.id === 'multi' && typeof api.getCurrentSelectionElements === 'function')
-          ? await api.getCurrentSelectionElements()
-          : (ctx.selectedIfcElement ? [ctx.selectedIfcElement] : []);
-        if (targets?.length) {
-          api.setElementsProperties?.(targets, propsPatch);
+      if (Object.keys(patch).length) {
+        const targets = element.editTargets || [];
+        const selected = api.getSelectedModelIdMap();
+        const count = api.countModelIdMapItems(selected);
+        const individual = ctx.multiSelectionElements[ctx.multiSelectionIndex];
+        const wrongPage = element.id === 'multi'
+          ? ctx.multiSelectionIndex !== -1 || targets.length !== count
+          : targets.length !== 1 || (count > 1 && (!individual || individual.modelId !== targets[0]?.modelId ||
+              Number(individual.localId) !== Number(targets[0]?.localId)));
+        if (!targets.length || wrongPage ||
+            targets.some(t => !selected[t.modelId]?.has(Number(t.localId)) || !api.findLoadedModelEntry(t.modelId))) {
+          api.updateTagAssignmentUi('Selection changed. Reselect before applying.', 'warning');
+          return;
         }
+        api.setElementsProperties(targets, patch);
+        return;
       }
-
-      if (hasTagEdit || Object.keys(propsPatch).length > 0) return;
       if (typeof api.stagePropertyChange === 'function' && element?.id) {
         for (const [key, val] of Object.entries(pendingChanges)) {
           api.stagePropertyChange('BIM_TRACKER_EDIT', key, val);
@@ -359,6 +321,16 @@ export function initLateralDock(ctx, dom, api) {
     },
     onClose: closeSidebar,
   });
+
+  if (dom.multiSelectHeader) {
+    propsPane.prepend(dom.multiSelectHeader);
+    dom.multiSelectHeader.style.display = 'none';
+    dom.btnMultiCombined.textContent = 'Combined';
+    dom.btnMultiPrev.textContent = '‹';
+    dom.btnMultiNext.textContent = '›';
+    dom.btnMultiPrev.setAttribute('aria-label', 'Previous selected element');
+    dom.btnMultiNext.setAttribute('aria-label', 'Next selected element');
+  }
 
   function setIdleProperties() {
     propertiesPalette.setElement({

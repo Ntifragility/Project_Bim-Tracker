@@ -1,3 +1,5 @@
+import { patchRecord } from '../tagging/property-patch.js';
+import { splitTagged } from '../tagging/family-filter.js';
 // src/ui/tagging-aux-bar.js
 // Docked Auxiliary Sequential Tagging Bar for Cable Tray Viewer (Revit Options Bar style).
 // Zero browser prompts — define Fixed prefix + Variable counter, click elements in sequence
@@ -528,7 +530,8 @@ export function initTaggingAuxBar(ctx, dom, api) {
       dbBtn.style.cursor = syncBusy ? 'wait' : 'pointer';
     }
 
-    statusLine.textContent = `${statusText}  ·  Total tagged: ${totalTagged}`;
+    statusLine.textContent = statusText.startsWith('Already tagged') ? statusText
+      : [statusText, 'Total tagged: ' + totalTagged].filter(Boolean).join(' · ');
   }
 
   async function syncHideTaggedFilterLayer() {
@@ -560,7 +563,20 @@ export function initTaggingAuxBar(ctx, dom, api) {
     return hideTaggedActive;
   }
 
-  function commitElements(elements, { clearRedo = true } = {}) {
+  let noticeTimer;
+  function alreadyTagged(tag) {
+    clearTimeout(noticeTimer);
+    const text = 'Already tagged · ' + tag;
+    statusText = text;
+    syncUi();
+    noticeTimer = setTimeout(() => {
+      if (statusText !== text) return;
+      statusText = '';
+      syncUi();
+    }, 3000);
+  }
+
+  function commitElements(elements, { clearRedo = true, skipped = 0 } = {}) {
     if (!elements || elements.length === 0) return false;
     const result = allocateSequentialTags({
       elements,
@@ -588,7 +604,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         plano: base?.plano || '',
         rev: base?.rev || '',
         subTipo: base?.subTipo || '',
-        escAcc: autoEscAcc || base?.escAcc || '',
+        escAcc: base?.escAcc ?? autoEscAcc ?? '',
         tension: base?.tension || '',
         tipoMaterial: base?.tipoMaterial || '',
         excelRowIndex: ctx.selectedExcelRowIndex,
@@ -600,6 +616,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
+      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
     }
     undoStack.push({ prevSeq: currentSeq, nextSeq: result.nextSequence, entries: snapshotEntries });
@@ -615,6 +632,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       ? `Tagged #${result.assignments[0].localId} → ${firstTag}`
       : `Tagged ${result.assignments.length} elements (${firstTag} → ${lastTag})`;
 
+    if (skipped) statusText = result.assignments.length + ' tagged · ' + skipped + ' skipped';
     if (result.assignments[0]?.systemTag) {
       ctx.selectedTraySystemTag = result.assignments[0].systemTag;
       if (dom.systemTagInput) dom.systemTagInput.value = result.assignments[0].systemTag;
@@ -623,14 +641,15 @@ export function initTaggingAuxBar(ctx, dom, api) {
     api.renderExcelTable?.();
     api.updateTagAssignmentUi?.(statusText, 'success');
     api.refreshTaggedTrayHighlights?.();
-    api.refreshFloatingLabels?.();
     api.refreshSelectedPropertiesTag?.();
     api.refreshRibbon?.();
     api.tagFinder?.refresh?.();
     api.sessionAutosave?.scheduleSave?.();
     if (hideTaggedActive) {
+      const revision = ctx.selectionRevision;
       void syncHideTaggedFilterLayer().then(() => {
-        try { ctx.highlighter?.clear?.('select'); } catch { /* noop */ }
+        if (ctx.selectionRevision !== revision) return;
+        void api.applySelectionMap({}, { source: 'hide-tagged' });
       });
     } else {
       api.reviztoToolbar?.update?.();
@@ -642,6 +661,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   function undoLast() {
     const batch = undoStack.pop();
     if (!batch) return false;
+    justClearedKeys.clear();
     redoStack.push(batch);
     if (redoStack.length > 50) redoStack.shift();
 
@@ -662,16 +682,17 @@ export function initTaggingAuxBar(ctx, dom, api) {
     api.renderExcelTable?.();
     api.updateTagAssignmentUi?.(statusText, tone);
     api.refreshTaggedTrayHighlights?.();
-    api.refreshFloatingLabels?.();
     api.refreshSelectedPropertiesTag?.();
     api.refreshRibbon?.();
     api.tagFinder?.refresh?.();
     api.sessionAutosave?.scheduleSave?.();
 
     if (hideTaggedActive) {
+      const revision = ctx.selectionRevision;
       void syncHideTaggedFilterLayer().then(() => {
+        if (ctx.selectionRevision !== revision) return;
         if (clearSelectionWhenHidden) {
-          try { ctx.highlighter?.clear?.('select'); } catch { /* noop */ }
+          void api.applySelectionMap({}, { source: 'hide-tagged' });
         } else if (selectAfter?.modelId && selectAfter?.localId !== undefined) {
           void api.selectElementFromUi?.(selectAfter.modelId, Number(selectAfter.localId), {
             source: 'undo',
@@ -697,7 +718,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
       const existingSaved = api.findLoadedModelEntry?.(item.modelId)?.existingProjectTags?.get(Number(item.localId));
       const hasCustomProps = Boolean(
-        prev?.plano || prev?.rev || prev?.subTipo || prev?.tension || prev?.tipoMaterial,
+        prev?.plano || prev?.rev || prev?.subTipo || prev?.escAcc || prev?.tension || prev?.tipoMaterial,
       );
       const applied = existingSaved
         ? {
@@ -710,7 +731,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
             plano: prev?.plano ?? existingSaved.plano ?? '',
             rev: prev?.rev ?? existingSaved.rev ?? '',
             subTipo: prev?.subTipo ?? existingSaved.subTipo ?? '',
-            escAcc: '',
+            escAcc: prev?.escAcc ?? existingSaved.escAcc ?? '',
             tension: prev?.tension ?? existingSaved.tension ?? '',
             tipoMaterial: prev?.tipoMaterial ?? existingSaved.tipoMaterial ?? '',
             elementTag: '',
@@ -726,7 +747,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
               componentId: '',
               systemTag: '',
               sequenceNumber: '',
-              escAcc: '',
               delete: false,
             }
           : null;
@@ -763,6 +783,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   }
 
   function clearSelectedTags() {
+    if (!api.selectionConfirmed()) return false;
     const tagged = getSelectedTaggedEntries();
     if (!tagged.length) {
       statusText = 'No tagged elements in current selection.';
@@ -834,6 +855,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
+      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
     }
 
@@ -878,36 +900,14 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
       const base = api.getEffectiveElementRecord?.(u.modelId, localId) || prev;
       const cleanTag = String(base?.elementTag || base?.componentId || u.uniqueTag || '').trim();
-      const derivedSystem =
-        base?.systemTag ||
-        cleanTag.replace(/[.\-_]?\d+$/, '').replace(/[.\-_]+$/, '') ||
-        cleanTag;
-      const seqMatch = cleanTag.match(/(\d+)$/);
-      const derivedSeq = base?.sequenceNumber || (seqMatch ? seqMatch[1] : '01');
-
-      const applied = {
-        ...(base || {}),
-        modelId: u.modelId,
-        localId,
-        globalId: base?.globalId || '',
-        type: base?.type || '',
-        name: base?.name || '',
-        modelName: base?.modelName || '',
-        elementTag: cleanTag,
-        componentId: base?.componentId || cleanTag,
-        systemTag: derivedSystem,
-        sequenceNumber: derivedSeq,
-        plano: base?.plano || '',
-        rev: base?.rev || '',
-        subTipo: u.after.subTipo ?? base?.subTipo ?? '',
-        escAcc: u.after.escAcc ?? base?.escAcc ?? '',
-        tension: u.after.tension ?? base?.tension ?? '',
-        tipoMaterial: base?.tipoMaterial || '',
-        source: 'pending',
-        delete: false,
-        excelRowIndex: base?.excelRowIndex ?? ctx.selectedExcelRowIndex,
-      };
-
+      if (base?.delete || (base && !base.elementTag && !base.componentId)) continue;
+      const applied = patchRecord({modelId:u.modelId,localId}, base || {
+        elementTag: cleanTag, componentId: cleanTag,
+      }, {
+        subTipo: u.after.subTipo ?? undefined,
+        escAcc: u.after.escAcc ?? undefined,
+        tension: u.after.tension ?? undefined,
+      });
       snapshotEntries.push({
         key,
         modelId: u.modelId,
@@ -915,6 +915,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
+      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
     }
 
@@ -936,83 +937,29 @@ export function initTaggingAuxBar(ctx, dom, api) {
     return { appliedCount: snapshotEntries.length };
   }
 
-  function setElementsProperties(elements, { plano, rev, subTipo, escAcc, tension, tipoMaterial } = {}) {
-    if (!elements || elements.length === 0) return false;
-    const hasPlano = plano !== undefined;
-    const hasRev = rev !== undefined;
-    const hasSubTipo = subTipo !== undefined;
-    const hasEscAcc = escAcc !== undefined;
-    const hasTension = tension !== undefined;
-    const hasTipoMaterial = tipoMaterial !== undefined;
-    if (!hasPlano && !hasRev && !hasSubTipo && !hasEscAcc && !hasTension && !hasTipoMaterial) return false;
-
-    const cleanPlano = hasPlano ? String(plano ?? '').trim() : undefined;
-    const cleanRev = hasRev ? String(rev ?? '').trim() : undefined;
-    const cleanSubTipo = hasSubTipo ? String(subTipo ?? '').trim() : undefined;
-    const cleanEscAcc = hasEscAcc ? String(escAcc ?? '').trim() : undefined;
-    const cleanTension = hasTension ? String(tension ?? '').trim() : undefined;
-    const cleanTipoMaterial = hasTipoMaterial ? String(tipoMaterial ?? '').trim() : undefined;
-    const snapshotEntries = [];
-
-    for (const el of elements) {
-      if (!el?.modelId || el.localId === undefined) continue;
+  function setElementsProperties(elements, patch = {}) {
+    if (api.selectionConfirmed?.() === false) return false;
+    const entries = [];
+    for (const el of elements || []) {
+      if (!el?.modelId || !Number.isInteger(Number(el.localId))) return false;
       const key = getAssignmentKey(el.modelId, el.localId);
-      const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
-      const base = api.getEffectiveElementRecord?.(el.modelId, el.localId) || prev;
-      const currentUniqueTag = base?.elementTag || base?.componentId || '';
-      const nextSubTipo = hasSubTipo ? cleanSubTipo : (base?.subTipo || '');
-      const nextEscAcc = hasEscAcc
-        ? cleanEscAcc
-        : (base?.escAcc || deriveEscAccFromUniqueTag(currentUniqueTag));
-      const applied = {
-        ...(base || {}),
-        modelId: el.modelId,
-        localId: Number(el.localId),
-        globalId: el.globalId || base?.globalId || '',
-        type: el.type || base?.type || '',
-        name: el.name || base?.name || '',
-        modelName: el.modelName || base?.modelName || '',
-        elementTag: base?.elementTag || base?.componentId || '',
-        componentId: base?.componentId || base?.elementTag || '',
-        systemTag: base?.systemTag || '',
-        sequenceNumber: base?.sequenceNumber || '',
-        plano: hasPlano ? cleanPlano : (base?.plano || ''),
-        rev: hasRev ? cleanRev : (base?.rev || ''),
-        subTipo: nextSubTipo,
-        escAcc: nextEscAcc,
-        tension: hasTension ? cleanTension : (base?.tension || ''),
-        tipoMaterial: hasTipoMaterial ? cleanTipoMaterial : (base?.tipoMaterial || ''),
-        source: 'pending',
-        delete: false,
-      };
-      snapshotEntries.push({
-        key,
-        modelId: el.modelId,
-        localId: Number(el.localId),
-        previous: prev,
-        applied,
-      });
-      ctx.tagAssignments.set(key, applied);
+      const previous = ctx.tagAssignments.get(key) || null;
+      const base = { ...previous, ...api.getEffectiveElementRecord(el.modelId, el.localId) };
+      const applied = patchRecord(el, base, patch);
+      if (Object.keys(patch).every(k => (applied[k] ?? '') === (base[k] ?? ''))) continue;
+      const clearedTag = patch.elementTag !== undefined && !applied.elementTag;
+      entries.push({ key, modelId: el.modelId, localId: Number(el.localId), previous, applied, clearedTag });
     }
-
-    if (!snapshotEntries.length) return false;
+    if (!entries.length) return false;
+    for (const {key, applied, clearedTag} of entries) {
+      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
+      ctx.tagAssignments.set(key, applied);
+      if (clearedTag) justClearedKeys.add(key);
+    }
     redoStack.length = 0;
-    undoStack.push({
-      type: 'props',
-      prevSeq: currentSeq,
-      nextSeq: currentSeq,
-      entries: snapshotEntries,
-    });
+    undoStack.push({ type: 'props', prevSeq: currentSeq, nextSeq: currentSeq, entries });
     if (undoStack.length > 50) undoStack.shift();
-
-    const parts = [];
-    if (hasPlano) parts.push(`PLANO="${cleanPlano || '(cleared)'}"`);
-    if (hasRev) parts.push(`REV="${cleanRev || '(cleared)'}"`);
-    if (hasSubTipo) parts.push(`SUB_TIPO="${cleanSubTipo || '(cleared)'}"`);
-    if (hasEscAcc) parts.push(`ESC/ACC="${cleanEscAcc || '(cleared)'}"`);
-    if (hasTension) parts.push(`TENSION="${cleanTension || '(cleared)'}"`);
-    if (hasTipoMaterial) parts.push(`MATERIAL="${cleanTipoMaterial || '(cleared)'}"`);
-    statusText = `Assigned ${parts.join(', ')} to ${snapshotEntries.length} element${snapshotEntries.length === 1 ? '' : 's'} (Ctrl+Z to undo).`;
+    statusText = 'Updated ' + entries.length + ' · Ctrl+Z to undo';
     commitProjection({ tone: 'success' });
     return true;
   }
@@ -1020,10 +967,14 @@ export function initTaggingAuxBar(ctx, dom, api) {
   function redoLast() {
     const batch = redoStack.pop();
     if (!batch) return false;
+    justClearedKeys.clear();
     undoStack.push(batch);
     if (undoStack.length > 50) undoStack.shift();
 
     for (const item of batch.entries) {
+      // Replaying a clear restores the same one-click protection as the original
+      // edit, even when unassignment removes the pending record entirely.
+      if (batch.type === 'unassign' || item.clearedTag) justClearedKeys.add(item.key);
       if (item.applied) ctx.tagAssignments.set(item.key, { ...item.applied });
       else ctx.tagAssignments.delete(item.key);
     }
@@ -1052,11 +1003,8 @@ export function initTaggingAuxBar(ctx, dom, api) {
     for (const item of effective) {
       const dims = (await api.readElementDimensions?.(item)) || { Width: '', Length: '' };
       const uniqueTag = item.elementTag || item.componentId || item.systemTag || '';
-      const systemTag =
-        item.systemTag ||
-        uniqueTag.replace(/[.\-_]?\d+$/, '').replace(/[.\-_]+$/, '') ||
-        '';
-      const escAcc = item.escAcc || deriveEscAccFromUniqueTag(uniqueTag);
+      const systemTag = item.systemTag ?? '';
+      const escAcc = item.escAcc ?? deriveEscAccFromUniqueTag(uniqueTag);
       const tension = item.tension || '';
       const tipoMaterial = item.tipoMaterial || '';
       const descripcionMaterial = resolveMaterialDescription(item, customDictRules);
@@ -1150,7 +1098,14 @@ export function initTaggingAuxBar(ctx, dom, api) {
       syncUi();
       return;
     }
-    commitElements(ordered);
+    const { free, tags } = splitTagged(ordered, el => api.getEffectiveElementRecord(el));
+    if (!free.length) {
+      if (tags.length === 1) return alreadyTagged(tags[0]);
+      statusText = tags.length + ' already tagged';
+      syncUi();
+      return;
+    }
+    commitElements(free, { skipped: tags.length });
   });
   btnClearSelected.addEventListener('click', () => clearSelectedTags());
   btnPropsToggle.addEventListener('click', () => {
@@ -1230,19 +1185,18 @@ export function initTaggingAuxBar(ctx, dom, api) {
     if (!isOpen) return;
     if (source === 'viewport' && clickToTagActive && identity && (!multiList || multiList.length <= 1)) {
       const key = getAssignmentKey(identity.modelId, identity.localId);
-      if (justClearedKeys.has(key)) {
-        justClearedKeys.delete(key);
-        statusText = `Selected cleared element #${identity.localId} (click again or press Tag Sel to re-tag).`;
-        syncUi();
-        return;
-      }
+      const recentlyCleared = justClearedKeys.has(key);
       justClearedKeys.clear();
       const already = api.getEffectiveElementRecord?.(identity.modelId, identity.localId) || ctx.tagAssignments.get(key);
       const existingUniqueTag = already && already.delete !== true
         ? String(already.elementTag || already.componentId || '').trim()
         : '';
       if (existingUniqueTag) {
-        statusText = `Element #${identity.localId} already has tag ${existingUniqueTag}.`;
+        alreadyTagged(existingUniqueTag);
+        return;
+      }
+      if (recentlyCleared) {
+        statusText = 'Tag cleared';
         syncUi();
         return;
       }
