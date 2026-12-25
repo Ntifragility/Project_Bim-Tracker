@@ -419,10 +419,18 @@ export function initViewerChrome(ctx, dom, api) {
       const navisworks = createNavisworksWorkspace({
         host: document.body,
         inspector: ctx.engine.modelIndex,
+        customTree: {
+          enabled: true,
+          defaultGroupBy: [
+            { category: 'CCP_TRAY_SYSTEM', property: 'PLANO' },
+            { category: 'CCP_TRAY_SYSTEM', property: 'SUB_TIPO' },
+            { category: 'CCP_TRAY_SYSTEM', property: 'ESC/ACC' },
+          ],
+        },
         getSelectedKeys: () => modelIdMapToKeys(api.getSelectedModelIdMap?.() || {}),
         onSelectKeys: async (keys) => {
           const map = elementKeysToModelIdMap(keys);
-          await api.applySelectionMap?.(map, { source: 'navisworks' });
+          return api.applySelectionMap?.(map, { source: 'navisworks' });
         },
         onViewportAction: async (keys, action) => {
           const map = elementKeysToModelIdMap(keys);

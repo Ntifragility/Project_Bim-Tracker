@@ -16,6 +16,7 @@ import {
   evaluateFindItemsQuery,
   computeSelectSamePresets,
 } from "./navisworks-query.js";
+import { buildCustomTree, suggestCustomFieldValues } from "./custom-tree.js";
 
 const BATCH_SIZE = 400;
 const SAVED_SETS_STORAGE_KEY = "covillaf:navisworksSavedSets:v1";
@@ -72,8 +73,14 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
   let savedSets = loadPersistedSets();
   let overlayProvider = null; // optional (modelId, localId, record) => extraProps
   let generationCounter = 0;
+  let indexRevision = 0;
+  let customTreeCacheRev = -1;
+  const customTreeCache = new Map();
 
   function emitChange() {
+    indexRevision += 1;
+    customTreeCache.clear();
+    customTreeCacheRev = indexRevision;
     for (const fn of listeners) {
       try {
         fn();
@@ -549,6 +556,38 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     });
   }
 
+  function getCustomTree(query = {}) {
+    const key = JSON.stringify({
+      rules: Array.isArray(query?.rules) ? query.rules : [],
+      groupBy: Array.isArray(query?.groupBy) ? query.groupBy : [],
+      filterText: String(query?.filterText ?? ""),
+    });
+    if (customTreeCacheRev === indexRevision && customTreeCache.has(key)) {
+      return customTreeCache.get(key);
+    }
+    const status = getStatus();
+    const visibleRecords = getRecords({ visibleOnly: true });
+    const res = buildCustomTree(visibleRecords, query, {
+      revision: indexRevision,
+      indexing: Boolean(status.indexing),
+    });
+    if (customTreeCache.size >= 16) {
+      const firstKey = customTreeCache.keys().next().value;
+      if (firstKey !== undefined) customTreeCache.delete(firstKey);
+    }
+    customTreeCacheRev = indexRevision;
+    customTreeCache.set(key, res);
+    return res;
+  }
+
+  function getCustomFieldSuggestions(opts = {}) {
+    return suggestCustomFieldValues(getRecords({ visibleOnly: true }), opts);
+  }
+
+  function getRevision() {
+    return indexRevision;
+  }
+
   return {
     indexModel,
     removeModel,
@@ -561,7 +600,10 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     getRecord,
     getRecordByKey,
     getStatus,
+    getRevision,
     getTree,
+    getCustomTree,
+    getCustomFieldSuggestions,
     getPropertyCatalog,
     findItems,
     getSelectSamePresets,

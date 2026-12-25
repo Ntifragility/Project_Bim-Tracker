@@ -694,7 +694,7 @@ export function buildSetsTree(savedSets = [], records = []) {
   });
 }
 
-function getNumericDimensionMmForRecord(record, category, property) {
+export function getNumericDimensionMmForRecord(record, category, property) {
   const propLower = String(property || "").trim().toLowerCase();
   const catLower = String(category || "").trim().toLowerCase();
   if (catLower === "dimensions" || catLower === "" || catLower === "*") {
@@ -710,7 +710,7 @@ function getNumericDimensionMmForRecord(record, category, property) {
   return null;
 }
 
-function lookupRawPropertyStrings(record, category, property, matchCase) {
+export function lookupRawPropertyStrings(record, category, property, matchCase) {
   const propsObj = record.properties || {};
   const catQuery = String(category || "").trim();
   const propQuery = String(property || "").trim();

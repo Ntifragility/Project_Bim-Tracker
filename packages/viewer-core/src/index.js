@@ -69,3 +69,9 @@ export {
   computeSelectSamePresets,
 } from "./navisworks-query.js";
 export { createModelPropertyIndex } from "./model-property-index.js";
+export {
+  buildCustomTree,
+  suggestCustomFieldValues,
+  resolveCustomFieldEntries,
+  isDimensionField,
+} from "./custom-tree.js";
