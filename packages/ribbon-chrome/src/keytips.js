@@ -150,6 +150,12 @@ export class KeytipManager {
       return;
     }
 
+    const target = e.composedPath?.()[0] || e.target;
+    if (target?.isContentEditable || target?.closest?.('input, textarea, select, [role="textbox"]') ||
+        e.key === 'AltGraph' || e.getModifierState?.('AltGraph') || (e.ctrlKey && e.altKey)) {
+      if (this.isVisible) this.hide();
+      return;
+    }
     // 2. Alt key handling
     if (e.key === 'Alt') {
       if (this.isVisible) {

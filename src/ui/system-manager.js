@@ -629,6 +629,7 @@ export function initSystemManager(ctx, dom, api) {
 
     let sequenceIndex = 1;
     const sequenceByType = new Map();
+    const proposed = [];
     for (const member of members) {
       const modelEntry = api.findLoadedModelEntry(member.modelId);
       if (!modelEntry) continue;
@@ -643,7 +644,7 @@ export function initSystemManager(ctx, dom, api) {
       const componentId = usesPatternV2
         ? `${ctx.selectedTraySystemTag}.${member.typeCode}.${sequenceNumber}`
         : `${ctx.selectedTraySystemTag}-C${sequenceNumber}`;
-      ctx.tagAssignments.set(getAssignmentKey(member.modelId, member.localId), {
+      proposed.push({
         ...identity,
         ...retainedProperties(api.getEffectiveElementRecord(member)),
         systemTag: ctx.selectedTraySystemTag,
@@ -658,8 +659,12 @@ export function initSystemManager(ctx, dom, api) {
         classificationConfidence: member.classificationConfidence ?? '',
         excelRowIndex: member.excelRowIndex ?? ctx.selectedExcelRowIndex,
       });
+    }
+    if (api.rejectTagConflict?.(proposed)) return false;
+    for (const member of proposed) {
+      ctx.tagAssignments.set(getAssignmentKey(member.modelId, member.localId), member);
       if (ctx.selectedIfcElement?.modelId === member.modelId && Number(ctx.selectedIfcElement.localId) === Number(member.localId)) {
-        api.syncProjectTagPropertyGroup(modelEntry.model, member.localId);
+        api.syncProjectTagPropertyGroup(api.findLoadedModelEntry(member.modelId).model, member.localId);
       }
     }
 
@@ -805,6 +810,7 @@ export function initSystemManager(ctx, dom, api) {
         return;
       }
 
+      const proposed = [];
       for (const member of members) {
         const modelEntry = api.findLoadedModelEntry(member.modelId);
         if (!modelEntry) continue;
@@ -813,7 +819,7 @@ export function initSystemManager(ctx, dom, api) {
         const componentId = member.typeCode
           ? `${newTag}.${member.typeCode}.${sequenceNumber}`
           : `${newTag}-C${sequenceNumber}`;
-        ctx.tagAssignments.set(getAssignmentKey(member.modelId, member.localId), {
+        proposed.push({
           ...identity,
           ...retainedProperties(api.getEffectiveElementRecord(member)),
           systemTag: newTag,
@@ -828,8 +834,12 @@ export function initSystemManager(ctx, dom, api) {
           classificationConfidence: member.classificationConfidence ?? '',
           excelRowIndex: member.excelRowIndex ?? ctx.selectedExcelRowIndex,
         });
+      }
+      if (api.rejectTagConflict?.(proposed)) return false;
+      for (const member of proposed) {
+        ctx.tagAssignments.set(getAssignmentKey(member.modelId, member.localId), member);
         if (ctx.selectedIfcElement?.modelId === member.modelId && Number(ctx.selectedIfcElement.localId) === Number(member.localId)) {
-          api.syncProjectTagPropertyGroup(modelEntry.model, member.localId);
+          api.syncProjectTagPropertyGroup(api.findLoadedModelEntry(member.modelId).model, member.localId);
         }
       }
 

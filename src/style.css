@@ -3339,3 +3339,12 @@ section.control-group[data-sidebar-panel].active {
     grid-column: auto;
   }
 }
+.tray-validation-drawer:not([hidden]) {
+  position: fixed; top: 16vh; right: 16px; z-index: 10000;
+  width: min(360px, 90vw); max-height: 65vh; overflow: auto;
+  background: #182330; color: #f2f6fa; padding: 14px;
+  box-shadow: 0 8px 30px #0005; border-radius: 8px; font: 14px/1.55 system-ui;
+}
+.tray-validation-drawer button { cursor: pointer; margin: 4px; padding: 4px 8px; }
+.tray-validation-drawer li button { display: block; overflow-wrap: anywhere; }
+.tray-validation-drawer .validation-error { color: #ffb6ae; }
