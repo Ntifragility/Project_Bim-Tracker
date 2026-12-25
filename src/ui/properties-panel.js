@@ -138,6 +138,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     }
 
     // Forward ALL native IFC Property Sets & Quantities from the model (full Revizto parity)
+    // Merge into existing base groups instead of overwriting so core IFC attributes (Name, GlobalId, Express ID) are never lost.
     for (const group of groups.values()) {
       if (!group?.name || !group.entries) continue;
       if (group.name.trim().toUpperCase() === 'CCP_TRAY_SYSTEM') continue;
@@ -147,7 +148,13 @@ export function initPropertiesPanel(ctx, dom, api) {
         readonly: true,
       }));
       if (rows.length > 0) {
-        parameters[group.name] = rows;
+        if (Array.isArray(parameters[group.name])) {
+          const nativeNames = new Set(rows.map((r) => r.name.toLowerCase()));
+          const preserved = parameters[group.name].filter((r) => !nativeNames.has(r.name.toLowerCase()));
+          parameters[group.name] = [...rows, ...preserved];
+        } else {
+          parameters[group.name] = rows;
+        }
       }
     }
 

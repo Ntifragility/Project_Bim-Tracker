@@ -13,6 +13,7 @@ const DEFAULT_PINNED_FIELDS = [
   { category: "CCP_TRAY_SYSTEM", property: "SYSTEM TAG", label: "SYSTEM TAG" },
   { category: "CCP_TRAY_SYSTEM", property: "TIPO DE MATERIAL", label: "TIPO DE MATERIAL" },
   { category: "Identity", property: "Model", label: "Model" },
+  { category: "Identity", property: "Name", label: "Name" },
   { category: "Identity", property: "IFC Class", label: "IFC Class" },
   { category: "Identity", property: "Family", label: "Family" },
   { category: "Identity", property: "Type", label: "Type" },
