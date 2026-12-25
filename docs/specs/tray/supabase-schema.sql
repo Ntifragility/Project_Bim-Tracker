@@ -1,6 +1,7 @@
 -- docs/specs/tray/supabase-schema.sql
--- Supabase PostgreSQL schema for Cable Tray Engineering Tag Registry (AVEVA-style Compare & Update)
--- Paste and run this script inside Supabase Studio -> SQL Editor.
+-- Target Supabase PostgreSQL schema for Cable Tray Engineering Tag Registry (AVEVA-style Compare & Update)
+-- Migration Gate (Stage 3): revokes all direct anonymous & authenticated client access so only the
+-- server-side Edge Function gateway (`service_role` / narrowly scoped server secret) can read or write.
 
 CREATE TABLE IF NOT EXISTS public.tray_tag_registry (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -34,32 +35,22 @@ CREATE TRIGGER trg_tray_tag_registry_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_tray_tag_registry_updated_at();
 
--- Enable Row-Level Security (RLS) and table-level privileges for PostgREST roles
-GRANT USAGE ON SCHEMA public TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE ON public.tray_tag_registry TO anon, authenticated;
+-- Lock down Row-Level Security (RLS) and revoke legacy anon/authenticated privileges
+REVOKE ALL ON TABLE public.tray_tag_registry FROM anon, authenticated;
+REVOKE USAGE ON SCHEMA public FROM anon;
 
 ALTER TABLE public.tray_tag_registry ENABLE ROW LEVEL SECURITY;
 
--- Policy template for client viewer access via Supabase publishable/anon key.
--- Tighten `USING` / `WITH CHECK` to `auth.role() = 'authenticated'` or specific `project_code` values if desired.
 DROP POLICY IF EXISTS "Allow read tray_tag_registry" ON public.tray_tag_registry;
-CREATE POLICY "Allow read tray_tag_registry"
-  ON public.tray_tag_registry
-  FOR SELECT
-  TO anon, authenticated
-  USING (true);
-
 DROP POLICY IF EXISTS "Allow upsert tray_tag_registry" ON public.tray_tag_registry;
-CREATE POLICY "Allow upsert tray_tag_registry"
-  ON public.tray_tag_registry
-  FOR INSERT
-  TO anon, authenticated
-  WITH CHECK (char_length(btrim(unique_tag)) > 0);
-
 DROP POLICY IF EXISTS "Allow update tray_tag_registry" ON public.tray_tag_registry;
-CREATE POLICY "Allow update tray_tag_registry"
+
+-- Explicit deny-all policy for anon and authenticated roles; service_role bypasses RLS server-side.
+DROP POLICY IF EXISTS "Deny direct client access to tray_tag_registry" ON public.tray_tag_registry;
+CREATE POLICY "Deny direct client access to tray_tag_registry"
   ON public.tray_tag_registry
-  FOR UPDATE
+  AS RESTRICTIVE
+  FOR ALL
   TO anon, authenticated
-  USING (true)
-  WITH CHECK (char_length(btrim(unique_tag)) > 0);
+  USING (false)
+  WITH CHECK (false);

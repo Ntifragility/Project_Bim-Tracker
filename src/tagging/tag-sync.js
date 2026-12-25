@@ -256,3 +256,30 @@ export function extractRegistryUpsertRows(
   rows.sort((a, b) => a.uniqueTag.localeCompare(b.uniqueTag));
   return rows;
 }
+
+/**
+ * Computes normalized-missing UNIQUE TAGs that were previously observed in the session
+ * and now have zero remaining loaded elements referencing them.
+ *
+ * @param {Map<string, string>} knownTagsMap Map of normalized tag key -> raw uniqueTag
+ * @param {Array<object>} currentElements
+ * @returns {string[]}
+ */
+export function computePendingDeletedTags(knownTagsMap, currentElements = []) {
+  if (!(knownTagsMap instanceof Map) || knownTagsMap.size === 0) return [];
+  const activeKeys = new Set();
+  if (Array.isArray(currentElements)) {
+    for (const el of currentElements) {
+      const key = normalizeUniqueTagKey(readElementUniqueTag(el));
+      if (key) activeKeys.add(key);
+    }
+  }
+  const deleted = [];
+  for (const [normKey, rawTag] of knownTagsMap.entries()) {
+    if (!activeKeys.has(normKey) && rawTag) {
+      deleted.push(rawTag);
+    }
+  }
+  deleted.sort((a, b) => a.localeCompare(b));
+  return deleted;
+}

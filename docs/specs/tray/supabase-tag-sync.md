@@ -17,11 +17,18 @@ All synchronized updates flow through the single source-of-truth state pipeline 
 
 ### Standalone I/O Plugin (`packages/supabase-io/src/index.js`, zero repo imports — Rule `T1`)
 - `normalizeSupabaseConfig(raw) -> { valid: boolean, config?: { url: string, anonKey: string, projectCode: string }, error?: string }`
-- `class SupabaseIoError extends Error { status: number, code: string, details?: string }`
-- `createSupabaseRegistryClient(config, options?: { fetchImpl?: typeof fetch, tableName?: string, batchSize?: number })`
-  - `testConnection() -> Promise<{ ok: boolean, latencyMs: number, error?: string }>`
-  - `fetchByProject(projectCode?: string, options?: { tags?: string[] }) -> Promise<Array<{ uniqueTag: string, subTipo: string, tension: string, escAcc: string, updatedAt: string }>>`
-  - `upsertRows(projectCode: string, rows: Array<{ uniqueTag: string, subTipo?: string, tension?: string, escAcc?: string, updatedBy?: string }>) -> Promise<{ upsertedCount: number }>`
+- `class SupabaseIoError extends Error { status: number, code: string, details?: string, partial?: { confirmedChunks: number, totalChunks: number, confirmedCount: number, totalCount: number } }`
+- `createSupabaseRegistryClient(config, options?: { fetchImpl?: typeof fetch, tableName?: string, batchSize?: number, timeoutMs?: number })`
+  - `testConnection(options?: { signal?: AbortSignal }) -> Promise<{ ok: boolean, latencyMs: number, status?: number, code?: string, error?: string }>`
+  - `fetchByProject(projectCode?: string, options?: { tags?: string[], pageSize?: number, signal?: AbortSignal }) -> Promise<Array<{ uniqueTag: string, subTipo: string, tension: string, escAcc: string, updatedAt: string }>>`
+  - `upsertRows(projectCode: string, rows: Array<{ uniqueTag: string, subTipo?: string, tension?: string, escAcc?: string, updatedBy?: string }>, options?: { signal?: AbortSignal, onChunk?: (progress) => void }) -> Promise<{ upsertedCount: number, confirmedChunks: number, totalChunks: number }>`
+
+### Feedback & Operation Wrapper (`src/ui/supabase-sync.js`)
+- Routes `From DB`, `To DB`, and `Test Connection` (from Ribbon, Aux Bar, or Settings modal) through a single `runSyncOperation` wrapper that:
+  - Ignores duplicate clicks while busy without overwriting active progress.
+  - Emits immediate progress via `reportStatus` and a compact bottom-right accessible live-region toast (`z-index: 280`, above viewer controls and open Settings modal; `pointer-events: none` except dismiss/cancel buttons; zero focus theft).
+  - Auto-dismisses success/warning results after `3000 ms` and error results after `7000 ms` (with manual dismiss).
+  - Distinguishes zero matches (`From DB · No matching tags`) from zero changes (`From DB · Already up to date`), counts elements on pull (`From DB · N element(s) updated`) and distinct tags on push (`To DB · N tag(s) saved`), and maps `busy`, `cancelled`, `offline`, `timeout`, `expired-session` (`401`), `access-denied` (`403`), `table-missing` (`404`), `unconfigured`, and `partial-write` explicitly without exposing raw responses or keys.
 
 ### Pure Domain Reconciler (`src/tagging/tag-sync.js`, zero DOM / Three.js / `fetch`)
 - `normalizeUniqueTagKey(uniqueTag: string) -> string`

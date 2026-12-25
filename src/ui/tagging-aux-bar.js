@@ -645,6 +645,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     api.refreshRibbon?.();
     api.tagFinder?.refresh?.();
     api.sessionAutosave?.scheduleSave?.();
+    api.supabaseSync?.captureKnownTags?.();
     if (hideTaggedActive) {
       const revision = ctx.selectionRevision;
       void syncHideTaggedFilterLayer().then(() => {
@@ -686,6 +687,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     api.refreshRibbon?.();
     api.tagFinder?.refresh?.();
     api.sessionAutosave?.scheduleSave?.();
+    api.supabaseSync?.captureKnownTags?.();
 
     if (hideTaggedActive) {
       const revision = ctx.selectionRevision;
@@ -709,6 +711,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   function unassignElements(elements) {
     if (!elements || elements.length === 0) return false;
+    api.supabaseSync?.captureKnownTags?.();
     const prevSeq = currentSeq;
     const snapshotEntries = [];
     for (const item of elements) {

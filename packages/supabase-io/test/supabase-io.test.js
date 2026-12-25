@@ -4,6 +4,9 @@ import {
   SupabaseIoError,
   normalizeSupabaseConfig,
   createSupabaseRegistryClient,
+  normalizeCentralAuthConfig,
+  createCentralAuthClient,
+  createSupabaseGatewayClient,
 } from 'supabase-io';
 
 function makeJsonResponse(body, status = 200) {
@@ -156,5 +159,136 @@ describe('supabase-io standalone PostgREST plugin', () => {
       () => failingClient.upsertRows('DEFAULT', [{ uniqueTag: 'CT01.01.01' }]),
       (err) => err instanceof SupabaseIoError && err.status === 403 && err.code === '42501',
     );
+  });
+
+  it('upsertRows attaches partial chunk progress when a later chunk fails and respects AbortSignal/timeout', async () => {
+    let callCount = 0;
+    const partialClient = createSupabaseRegistryClient(
+      { url: 'https://demo.supabase.co', anonKey: 'test-key', projectCode: 'P1' },
+      {
+        batchSize: 2,
+        fetchImpl: async () => {
+          callCount += 1;
+          if (callCount === 1) return makeJsonResponse(null, 204);
+          return makeJsonResponse({ message: 'Server error' }, 500);
+        },
+      },
+    );
+
+    await assert.rejects(
+      () =>
+        partialClient.upsertRows('P1', [
+          { uniqueTag: 'T1' },
+          { uniqueTag: 'T2' },
+          { uniqueTag: 'T3' },
+        ]),
+      (err) =>
+        err instanceof SupabaseIoError &&
+        err.status === 500 &&
+        err.partial?.confirmedChunks === 1 &&
+        err.partial?.totalChunks === 2 &&
+        err.partial?.confirmedCount === 2 &&
+        err.partial?.totalCount === 3,
+    );
+
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => partialClient.fetchByProject('P1', { signal: ac.signal }),
+      (err) => err instanceof SupabaseIoError && err.code === 'CANCELLED',
+    );
+
+    const slowClient = createSupabaseRegistryClient(
+      { url: 'https://demo.supabase.co', anonKey: 'test-key', projectCode: 'P1' },
+      {
+        timeoutMs: 15,
+        fetchImpl: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => {
+              const e = new Error('Aborted');
+              e.name = 'AbortError';
+              reject(e);
+            });
+          }),
+      },
+    );
+    await assert.rejects(
+      () => slowClient.fetchByProject('P1'),
+      (err) => err instanceof SupabaseIoError && err.code === 'TIMEOUT',
+    );
+  });
+
+  it('supports central Auth client and gateway transport without exposing target keys', async () => {
+    assert.equal(normalizeCentralAuthConfig({}).valid, false);
+    const norm = normalizeCentralAuthConfig({
+      centralUrl: 'https://central.supabase.co/',
+      publishableKey: 'pub-123',
+    });
+    assert.equal(norm.valid, true);
+
+    const calls = [];
+    const auth = createCentralAuthClient(norm.config, {
+      nowImpl: () => 1000,
+      fetchImpl: async (url, init) => {
+        calls.push({ url, init });
+        if (url.includes('/auth/v1/token')) {
+          return makeJsonResponse({
+            access_token: 'jwt-1',
+            refresh_token: 'ref-1',
+            expires_in: 3600,
+            user: { id: 'u-1', email: 'eng@example.com' },
+          });
+        }
+        if (url.includes('/rest/v1/authorized_connections')) {
+          return makeJsonResponse([
+            { id: 'c1', label: 'Plant A', project_code: 'PA', can_read: true, can_write: true },
+          ]);
+        }
+        if (url.includes('/rest/v1/preferences')) {
+          return makeJsonResponse([{ last_connection_id: 'c1' }]);
+        }
+        return makeJsonResponse(null, 204);
+      },
+    });
+
+    const sess = await auth.signInWithPassword({ email: 'eng@example.com', password: 'pw' });
+    assert.equal(sess.accessToken, 'jwt-1');
+    const dir = await auth.listAuthorizedConnections({ accessToken: sess.accessToken });
+    assert.equal(dir.lastConnectionId, 'c1');
+    assert.equal(dir.connections[0].projectCode, 'PA');
+
+    const gw = createSupabaseGatewayClient(norm.config, {
+      connectionId: 'c1',
+      getAccessToken: async () => sess.accessToken,
+      batchSize: 1,
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(init.body);
+        assert.equal(url, 'https://central.supabase.co/functions/v1/tray-registry-gateway');
+        assert.equal(init.headers.Authorization, 'Bearer jwt-1');
+        assert.equal(body.connectionId, 'c1');
+        assert.equal('url' in body, false);
+        assert.equal('projectCode' in body, false);
+        if (body.operation === 'pull') {
+          return makeJsonResponse({
+            rows: [{ unique_tag: 'CT01.01.01', sub_tipo: 'ESCALERA', tension: 'MT', esc_acc: 'Bandeja' }],
+          });
+        }
+        if (body.operation === 'push') {
+          return makeJsonResponse({ upsertedCount: body.rows.length });
+        }
+        return makeJsonResponse({ ok: true, projectCode: 'PA' });
+      },
+    });
+
+    const testRes = await gw.testConnection();
+    assert.equal(testRes.ok, true);
+    const pulled = await gw.fetchByProject('IGNORED');
+    assert.equal(pulled.length, 1);
+    const pushed = await gw.upsertRows('IGNORED', [{ uniqueTag: 'T1' }, { uniqueTag: 'T2' }], {
+      deleteTags: ['T-DEL'],
+    });
+    assert.equal(pushed.upsertedCount, 2);
+    assert.equal(pushed.deletedCount, 1);
+    assert.equal(pushed.confirmedChunks, 3);
   });
 });
