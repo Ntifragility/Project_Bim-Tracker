@@ -75,3 +75,14 @@ export {
   resolveCustomFieldEntries,
   isDimensionField,
 } from "./custom-tree.js";
+export {
+  collectOriginAwareNativeProperties,
+  buildEffectivePsetMap,
+  encodeFieldRef,
+  decodeFieldRef,
+  normalizeFieldRef,
+  resolveFieldValuesForRecord,
+  buildCustomFieldCatalog,
+  parseNativeLengthFilterToMm,
+  parseTypedNumericFilter,
+} from "./native-property-resolver.js";

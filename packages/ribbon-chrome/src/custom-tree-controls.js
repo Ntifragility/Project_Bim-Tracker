@@ -4,27 +4,34 @@
 // Zero Three.js / viewer-core imports.
 
 const DEFAULT_PINNED_FIELDS = [
-  { category: "CCP_TRAY_SYSTEM", property: "PLANO", label: "PLANO" },
-  { category: "CCP_TRAY_SYSTEM", property: "SUB_TIPO", label: "SUB_TIPO" },
-  { category: "CCP_TRAY_SYSTEM", property: "ESC/ACC", label: "ESC/ACC" },
-  { category: "CCP_TRAY_SYSTEM", property: "TENSION", label: "TENSION" },
-  { category: "CCP_TRAY_SYSTEM", property: "REV", label: "REV" },
-  { category: "CCP_TRAY_SYSTEM", property: "UNIQUE TAG", label: "UNIQUE TAG" },
-  { category: "CCP_TRAY_SYSTEM", property: "SYSTEM TAG", label: "SYSTEM TAG" },
-  { category: "CCP_TRAY_SYSTEM", property: "TIPO DE MATERIAL", label: "TIPO DE MATERIAL" },
-  { category: "Identity", property: "Model", label: "Model" },
-  { category: "Identity", property: "Name", label: "Name" },
-  { category: "Identity", property: "IFC Class", label: "IFC Class" },
-  { category: "Identity", property: "Family", label: "Family" },
-  { category: "Identity", property: "Type", label: "Type" },
-  { category: "Identity", property: "Storey", label: "Storey" },
-  { category: "Dimensions", property: "Width", label: "Width" },
-  { category: "Dimensions", property: "Height", label: "Height" },
-  { category: "Dimensions", property: "Length", label: "Length" },
-  { category: "Dimensions", property: "Diameter", label: "Diameter" },
+  { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "PLANO", label: "PLANO", kind: "text" },
+  { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "SUB_TIPO", label: "SUB_TIPO", kind: "text" },
+  { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "ESC/ACC", label: "ESC/ACC", kind: "text" },
+  { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "TENSION", label: "TENSION", kind: "text" },
+  { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "REV", label: "REV", kind: "text" },
+  { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "UNIQUE TAG", label: "UNIQUE TAG", kind: "text" },
+  { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "SYSTEM TAG", label: "SYSTEM TAG", kind: "text" },
+  { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "TIPO DE MATERIAL", label: "TIPO DE MATERIAL", kind: "text" },
+  { namespace: "identity", origin: "core", category: "Identity", property: "Model", label: "Model", kind: "text" },
+  { namespace: "identity", origin: "core", category: "Identity", property: "Name", label: "Name", kind: "text" },
+  { namespace: "identity", origin: "core", category: "Identity", property: "IFC Class", label: "IFC Class", kind: "text" },
+  { namespace: "identity", origin: "core", category: "Identity", property: "Family", label: "Family", kind: "text" },
+  { namespace: "identity", origin: "core", category: "Identity", property: "Type", label: "Type", kind: "text" },
+  { namespace: "identity", origin: "core", category: "Identity", property: "Storey", label: "Storey", kind: "text" },
+  { namespace: "dimensions", origin: "normalized", category: "Dimensions", property: "Width", label: "Width", kind: "length" },
+  { namespace: "dimensions", origin: "normalized", category: "Dimensions", property: "Height", label: "Height", kind: "length" },
+  { namespace: "dimensions", origin: "normalized", category: "Dimensions", property: "Length", label: "Length", kind: "length" },
+  { namespace: "dimensions", origin: "normalized", category: "Dimensions", property: "Diameter", label: "Diameter", kind: "length" },
 ];
 
-const CUSTOM_CONDITIONS = [
+const TEXT_CONDITIONS = [
+  { value: "=", label: "=" },
+  { value: "contains", label: "Contains" },
+  { value: "empty", label: "Is empty" },
+  { value: "populated", label: "Is populated" },
+];
+
+const NUMERIC_CONDITIONS = [
   { value: "=", label: "=" },
   { value: "contains", label: "Contains" },
   { value: ">", label: ">" },
@@ -35,14 +42,92 @@ const CUSTOM_CONDITIONS = [
   { value: "populated", label: "Is populated" },
 ];
 
-function fieldKey(category, property) {
-  return `${String(category || "").trim()}::${String(property || "").trim()}`;
+const NORMALIZED_DIM_PROPS = new Set(["width", "height", "length", "diameter"]);
+
+function normalizeLocalRef(raw = {}) {
+  const category = String(raw?.category ?? "").trim();
+  const property = String(raw?.property ?? "").trim();
+  const nsRaw = String(raw?.namespace ?? "").trim().toLowerCase();
+  const originRaw = String(raw?.origin ?? "").trim().toLowerCase();
+  if (!category && !property && !nsRaw) {
+    return { namespace: "", origin: "", category: "", property: "" };
+  }
+  if (nsRaw === "identity") return { namespace: "identity", origin: "core", category: category || "Identity", property };
+  if (nsRaw === "dimensions") return { namespace: "dimensions", origin: "normalized", category: category || "Dimensions", property };
+  if (nsRaw === "engineering") return { namespace: "engineering", origin: "effective", category: category || "CCP_TRAY_SYSTEM", property };
+  if (nsRaw === "native") {
+    const origin = ["instance", "type", "unknown", "effective"].includes(originRaw) ? originRaw : "effective";
+    return { namespace: "native", origin, category, property };
+  }
+  const catLower = category.toLowerCase();
+  if (catLower === "identity") return { namespace: "identity", origin: "core", category: "Identity", property };
+  if (catLower === "dimensions" && NORMALIZED_DIM_PROPS.has(property.toLowerCase())) {
+    return { namespace: "dimensions", origin: "normalized", category: "Dimensions", property };
+  }
+  if (catLower === "ccp_tray_system") return { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property };
+  return { namespace: "native", origin: "effective", category, property };
+}
+
+function fieldKey(fieldOrCat, maybeProp) {
+  const ref = typeof fieldOrCat === "object"
+    ? normalizeLocalRef(fieldOrCat)
+    : normalizeLocalRef({ category: fieldOrCat, property: maybeProp });
+  if (!ref.property && !ref.category) return "";
+  return JSON.stringify([ref.namespace, ref.origin, ref.category, ref.property]);
 }
 
 function parseFieldKey(key) {
-  const idx = String(key || "").indexOf("::");
-  if (idx < 0) return { category: "", property: "" };
-  return { category: key.slice(0, idx), property: key.slice(idx + 2) };
+  const str = String(key || "");
+  if (!str) return { namespace: "", origin: "", category: "", property: "" };
+  if (str.startsWith("[")) {
+    try {
+      const arr = JSON.parse(str);
+      if (Array.isArray(arr) && arr.length >= 4) {
+        return normalizeLocalRef({
+          namespace: arr[0],
+          origin: arr[1],
+          category: arr[2],
+          property: arr[3],
+        });
+      }
+    } catch {
+      /* fallback below */
+    }
+  }
+  const idx = str.indexOf("::");
+  if (idx >= 0) {
+    return normalizeLocalRef({ category: str.slice(0, idx), property: str.slice(idx + 2) });
+  }
+  return { namespace: "", origin: "", category: "", property: "" };
+}
+
+function formatOriginSuffix(origin) {
+  if (origin === "instance") return "Instance";
+  if (origin === "type") return "Type";
+  if (origin === "unknown") return "Unknown";
+  return "";
+}
+
+function formatFieldLabel(f) {
+  if (f.label && f.namespace === "native") return f.label;
+  if (f.namespace === "native") {
+    const orig = formatOriginSuffix(f.origin);
+    return orig ? `${f.property} · ${f.category} · ${orig}` : `${f.property} · ${f.category}`;
+  }
+  if (f.namespace === "dimensions") {
+    return `${f.label || f.property} · Dimensions (Normalized)`;
+  }
+  if (f.namespace === "engineering") {
+    return `${f.label || f.property} · Engineering`;
+  }
+  if (f.namespace === "identity") {
+    return `${f.label || f.property} · Identity`;
+  }
+  return `${f.label || f.property} (${f.category})`;
+}
+
+function isNumericKind(kind) {
+  return kind === "length" || kind === "number" || kind === "angle" || kind === "volume" || kind === "area";
 }
 
 export function createCustomTreeControls({
@@ -56,18 +141,26 @@ export function createCustomTreeControls({
   onIsolateMatches = () => {},
 } = {}) {
   const pinnedFields = Array.isArray(customTreeConfig?.pinnedFields) && customTreeConfig.pinnedFields.length > 0
-    ? customTreeConfig.pinnedFields
+    ? customTreeConfig.pinnedFields.map((p) => ({ ...normalizeLocalRef(p), label: p.label || p.property, kind: p.kind || (p.category === "Dimensions" ? "length" : "text") }))
     : DEFAULT_PINNED_FIELDS;
   const preferredDefaults = Array.isArray(customTreeConfig?.defaultGroupBy)
-    ? customTreeConfig.defaultGroupBy
+    ? customTreeConfig.defaultGroupBy.map((g) => normalizeLocalRef(g))
     : [
-        { category: "CCP_TRAY_SYSTEM", property: "PLANO" },
-        { category: "CCP_TRAY_SYSTEM", property: "SUB_TIPO" },
-        { category: "CCP_TRAY_SYSTEM", property: "ESC/ACC" },
+        { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "PLANO" },
+        { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "SUB_TIPO" },
+        { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "ESC/ACC" },
       ];
 
   let nextRowId = 1;
-  const makeEmptyRow = () => ({ id: `r${nextRowId++}`, category: "", property: "", condition: "=", value: "" });
+  const makeEmptyRow = () => ({
+    id: `r${nextRowId++}`,
+    namespace: "",
+    origin: "",
+    category: "",
+    property: "",
+    condition: "=",
+    value: "",
+  });
 
   let filterRows = [makeEmptyRow(), makeEmptyRow()];
   let groupBy = [];
@@ -202,47 +295,73 @@ export function createCustomTreeControls({
   root.append(filtersHeader, filtersBody, groupHeader, groupBody, issuesBox, summaryLine, bulkRow);
 
   function buildCatalogOptions() {
-    const catalog = inspector.getPropertyCatalog?.() || {};
+    const structuredCatalog = typeof inspector.getCustomFieldCatalog === "function"
+      ? inspector.getCustomFieldCatalog()
+      : null;
     const availableKeys = new Set();
+    const byKey = new Map();
     const allFields = [];
 
-    for (const [cat, props] of Object.entries(catalog)) {
-      for (const prop of Object.keys(props || {})) {
-        const k = fieldKey(cat, prop);
+    if (Array.isArray(structuredCatalog)) {
+      for (const item of structuredCatalog) {
+        const ref = normalizeLocalRef(item);
+        const k = fieldKey(ref);
+        if (!k) continue;
         availableKeys.add(k);
+        byKey.set(k, {
+          key: k,
+          ...ref,
+          label: item.label || formatFieldLabel(ref),
+          kind: item.kind || "text",
+          available: true,
+        });
+      }
+    } else {
+      const legacyCatalog = inspector.getPropertyCatalog?.() || {};
+      for (const [cat, props] of Object.entries(legacyCatalog)) {
+        for (const prop of Object.keys(props || {})) {
+          const ref = normalizeLocalRef({ category: cat, property: prop });
+          const k = fieldKey(ref);
+          availableKeys.add(k);
+          byKey.set(k, {
+            key: k,
+            ...ref,
+            label: formatFieldLabel(ref),
+            kind: ref.namespace === "dimensions" ? "length" : "text",
+            available: true,
+          });
+        }
       }
     }
 
     const added = new Set();
     for (const p of pinnedFields) {
-      const k = fieldKey(p.category, p.property);
-      if (availableKeys.has(k) || p.category === "Identity" || p.category === "Dimensions" || p.category === "CCP_TRAY_SYSTEM") {
+      const ref = normalizeLocalRef(p);
+      const k = fieldKey(ref);
+      const existing = byKey.get(k);
+      if (existing || ref.namespace === "identity" || ref.namespace === "dimensions" || ref.namespace === "engineering") {
         added.add(k);
-        allFields.push({
+        const entry = existing || {
           key: k,
-          category: p.category,
-          property: p.property,
-          label: `${p.label || p.property} (${p.category})`,
-          available: availableKeys.has(k) || p.property === "Model",
-        });
+          ...ref,
+          label: formatFieldLabel(p),
+          kind: p.kind || (ref.namespace === "dimensions" ? "length" : "text"),
+          available: availableKeys.has(k) || ref.property === "Model",
+        };
+        allFields.push(entry);
+        if (!byKey.has(k)) byKey.set(k, entry);
       }
     }
 
-    for (const [cat, props] of Object.entries(catalog)) {
-      for (const prop of Object.keys(props || {})) {
-        const k = fieldKey(cat, prop);
-        if (added.has(k)) continue;
-        added.add(k);
-        allFields.push({
-          key: k,
-          category: cat,
-          property: prop,
-          label: `${prop} (${cat})`,
-          available: true,
-        });
-      }
+    const remaining = Array.from(byKey.values())
+      .filter((f) => !added.has(f.key))
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" }));
+    for (const f of remaining) {
+      added.add(f.key);
+      allFields.push(f);
     }
-    return { allFields, availableKeys };
+
+    return { allFields, availableKeys, byKey };
   }
 
   function seedDefaultGroupByIfNeeded() {
@@ -252,8 +371,9 @@ export function createCustomTreeControls({
     defaultsSeeded = true;
     const seeded = [];
     for (const f of preferredDefaults) {
-      if (availableKeys.has(fieldKey(f.category, f.property))) {
-        seeded.push({ category: f.category, property: f.property });
+      const ref = normalizeLocalRef(f);
+      if (availableKeys.has(fieldKey(ref))) {
+        seeded.push(ref);
       }
     }
     groupBy = seeded;
@@ -277,7 +397,7 @@ export function createCustomTreeControls({
   }
 
   function renderFilterRows() {
-    const { allFields, availableKeys } = buildCatalogOptions();
+    const { allFields, byKey } = buildCatalogOptions();
     filtersRowsWrap.innerHTML = "";
 
     filterRows.forEach((row, idx) => {
@@ -300,7 +420,7 @@ export function createCustomTreeControls({
       emptyOpt.textContent = "Property…";
       propSel.appendChild(emptyOpt);
 
-      const curKey = row.property ? fieldKey(row.category, row.property) : "";
+      const curKey = row.property ? fieldKey(row) : "";
       let foundCur = !curKey;
       for (const f of allFields) {
         const opt = doc.createElement("option");
@@ -315,21 +435,35 @@ export function createCustomTreeControls({
       if (!foundCur && curKey) {
         const unavail = doc.createElement("option");
         unavail.value = curKey;
-        unavail.textContent = `(Unavailable) ${row.property} (${row.category})`;
+        unavail.textContent = `(Unavailable) ${formatFieldLabel(row)}`;
         unavail.selected = true;
         propSel.appendChild(unavail);
       }
+
+      const selectedMeta = curKey ? byKey.get(curKey) : null;
+      const condList = !selectedMeta || isNumericKind(selectedMeta.kind) ? NUMERIC_CONDITIONS : TEXT_CONDITIONS;
 
       const condSel = doc.createElement("select");
       condSel.setAttribute("aria-label", `Filter ${idx + 1} condition`);
       condSel.style.cssText =
         "width:74px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:3px 4px;font-size:10.5px;";
-      for (const c of CUSTOM_CONDITIONS) {
+      let hasCurCond = false;
+      for (const c of condList) {
         const opt = doc.createElement("option");
         opt.value = c.value;
         opt.textContent = c.label;
-        if (c.value === row.condition) opt.selected = true;
+        if (c.value === row.condition) {
+          opt.selected = true;
+          hasCurCond = true;
+        }
         condSel.appendChild(opt);
+      }
+      if (!hasCurCond && row.condition) {
+        const extra = doc.createElement("option");
+        extra.value = row.condition;
+        extra.textContent = row.condition;
+        extra.selected = true;
+        condSel.appendChild(extra);
       }
 
       const dlId = `nw-custom-dl-${row.id}`;
@@ -369,12 +503,18 @@ export function createCustomTreeControls({
       });
 
       propSel.addEventListener("change", () => {
-        const parsed = parseFieldKey(propSel.value);
-        row.category = parsed.category;
-        row.property = parsed.property;
-        if (!row.property) row.value = "";
+        const meta = byKey.get(propSel.value) || parseFieldKey(propSel.value);
+        row.namespace = meta.namespace || "";
+        row.origin = meta.origin || "";
+        row.category = meta.category || "";
+        row.property = meta.property || "";
+        if (!row.property) {
+          row.value = "";
+        } else if (meta.kind && !isNumericKind(meta.kind) && [">", ">=", "<", "<="].includes(row.condition)) {
+          row.condition = "=";
+        }
+        renderFilterRows();
         bumpQuery(false);
-        populateSuggestions();
       });
 
       condSel.addEventListener("change", () => {
@@ -407,7 +547,7 @@ export function createCustomTreeControls({
   }
 
   function renderGroupByControls() {
-    const { allFields } = buildCatalogOptions();
+    const { allFields, byKey } = buildCatalogOptions();
     groupBody.innerHTML = "";
 
     groupBy.forEach((g, idx) => {
@@ -421,8 +561,8 @@ export function createCustomTreeControls({
 
       const sel = doc.createElement("select");
       sel.setAttribute("aria-label", `Group level ${idx + 1}`);
-      sel.style.cssText = "background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:3px;padding:1px 3px;font-size:10.5px;max-width:125px;";
-      const curKey = fieldKey(g.category, g.property);
+      sel.style.cssText = "background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:3px;padding:1px 3px;font-size:10.5px;max-width:140px;";
+      const curKey = fieldKey(g);
       let found = false;
       for (const f of allFields) {
         const opt = doc.createElement("option");
@@ -437,13 +577,18 @@ export function createCustomTreeControls({
       if (!found && curKey) {
         const unavail = doc.createElement("option");
         unavail.value = curKey;
-        unavail.textContent = `(Unavailable) ${g.property}`;
+        unavail.textContent = `(Unavailable) ${formatFieldLabel(g)}`;
         unavail.selected = true;
         sel.appendChild(unavail);
       }
       sel.addEventListener("change", () => {
-        const parsed = parseFieldKey(sel.value);
-        groupBy[idx] = parsed;
+        const meta = byKey.get(sel.value) || parseFieldKey(sel.value);
+        groupBy[idx] = {
+          namespace: meta.namespace || "",
+          origin: meta.origin || "",
+          category: meta.category || "",
+          property: meta.property || "",
+        };
         renderGroupByControls();
         bumpQuery(false);
       });
@@ -496,9 +641,19 @@ export function createCustomTreeControls({
       btnAddLvl.style.cssText =
         "background:#1e293b;color:#7dd3fc;border:1px solid #334155;border-radius:4px;padding:2px 7px;font-size:10.5px;cursor:pointer;";
       btnAddLvl.addEventListener("click", () => {
-        const used = new Set(groupBy.map((g) => fieldKey(g.category, g.property)));
-        const nextField = allFields.find((f) => !used.has(f.key)) || { category: "Identity", property: "Model" };
-        groupBy.push({ category: nextField.category, property: nextField.property });
+        const used = new Set(groupBy.map((g) => fieldKey(g)));
+        const nextField = allFields.find((f) => !used.has(f.key)) || {
+          namespace: "identity",
+          origin: "core",
+          category: "Identity",
+          property: "Model",
+        };
+        groupBy.push({
+          namespace: nextField.namespace,
+          origin: nextField.origin,
+          category: nextField.category,
+          property: nextField.property,
+        });
         renderGroupByControls();
         bumpQuery(false);
       });
@@ -510,12 +665,19 @@ export function createCustomTreeControls({
     seedDefaultGroupByIfNeeded();
     return {
       rules: filterRows.map((r) => ({
+        namespace: r.namespace,
+        origin: r.origin,
         category: r.category,
         property: r.property,
         condition: r.condition,
         value: r.value,
       })),
-      groupBy: groupBy.map((g) => ({ category: g.category, property: g.property })),
+      groupBy: groupBy.map((g) => ({
+        namespace: g.namespace,
+        origin: g.origin,
+        category: g.category,
+        property: g.property,
+      })),
       filterText: getFilterText(),
     };
   }

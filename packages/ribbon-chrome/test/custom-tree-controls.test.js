@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNavisworksWorkspace } from '../src/navisworks-panels.js';
+import { createCustomTreeControls } from '../src/custom-tree-controls.js';
 
 function createDomStub() {
   const byId = new Map();
@@ -93,5 +94,50 @@ describe('Custom Selection Tree workspace opt-in', () => {
     });
     const selOptIn = stub2.byId.get('nw-tree-mode-select');
     assert.equal(selOptIn.options.some((o) => o.value === 'custom'), true);
+  });
+
+  it('renders origin-qualified native catalog options, emits structured field refs, and preserves unavailable fields on unload', () => {
+    const stub = createDomStub();
+    let catalog = [
+      { key: JSON.stringify(['native', 'instance', 'Vendor', 'Width']), namespace: 'native', origin: 'instance', category: 'Vendor', property: 'Width', label: 'Width · Vendor · Instance', kind: 'length' },
+      { key: JSON.stringify(['native', 'type', 'Vendor', 'Width']), namespace: 'native', origin: 'type', category: 'Vendor', property: 'Width', label: 'Width · Vendor · Type', kind: 'length' },
+      { key: JSON.stringify(['native', 'instance', 'Dimensions', 'Size']), namespace: 'native', origin: 'instance', category: 'Dimensions', property: 'Size', label: 'Size · Dimensions · Instance', kind: 'text' },
+    ];
+    const inspector = {
+      getCustomFieldCatalog: () => catalog,
+      getPropertyCatalog: () => ({}),
+      getCustomFieldSuggestions: () => [],
+    };
+    const controls = createCustomTreeControls({ doc: stub.doc, inspector });
+    controls.setVisible(true);
+
+    // Find first property <select>
+    const findSelects = (node, out = []) => {
+      if (node.tagName === 'SELECT') out.push(node);
+      for (const ch of node.children || []) findSelects(ch, out);
+      return out;
+    };
+    const selects = findSelects(controls.el);
+    const propSel = selects[0];
+    assert.ok(propSel.options.some((o) => o.textContent === 'Width · Vendor · Instance'));
+    assert.ok(propSel.options.some((o) => o.textContent === 'Width · Vendor · Type'));
+    assert.ok(propSel.options.some((o) => o.textContent === 'Size · Dimensions · Instance'));
+
+    // Select Vendor · Width · Instance
+    propSel.value = JSON.stringify(['native', 'instance', 'Vendor', 'Width']);
+    propSel.dispatchEvent({ type: 'change' });
+    const q = controls.getQuery();
+    assert.equal(q.rules[0].namespace, 'native');
+    assert.equal(q.rules[0].origin, 'instance');
+    assert.equal(q.rules[0].category, 'Vendor');
+    assert.equal(q.rules[0].property, 'Width');
+
+    // Simulate model unload removing Vendor.Width from catalog
+    catalog = [];
+    controls.refreshCatalogIfIdle();
+    const afterSelects = findSelects(controls.el);
+    const unavailOpt = afterSelects[0].options.find((o) => o.selected);
+    assert.ok(unavailOpt.textContent.startsWith('(Unavailable)'));
+    assert.equal(controls.getQuery().rules[0].property, 'Width');
   });
 });

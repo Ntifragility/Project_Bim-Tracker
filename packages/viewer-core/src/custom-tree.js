@@ -5,21 +5,20 @@
 import {
   makeElementKey,
   parseDimensionToMm,
-  formatMmBucket,
   evaluateFindItemsQuery,
-  lookupRawPropertyStrings,
-  getNumericDimensionMmForRecord,
 } from "./navisworks-query.js";
+import {
+  normalizeFieldRef,
+  encodeFieldRef,
+  resolveFieldValuesForRecord,
+  parseNativeLengthFilterToMm,
+  parseTypedNumericFilter,
+} from "./native-property-resolver.js";
 
 const MISSING_SENTINEL = "__MISSING__";
 const NUMERIC_CONDITIONS = new Set([">", ">=", "<", "<="]);
 const ALLOWED_CONDITIONS = new Set(["=", "contains", ">", ">=", "<", "<=", "empty", "populated"]);
-const DIM_PROP_NAMES = new Set([
-  "width", "nominalwidth", "overallwidth", "crosssectionwidth", "traywidth", "ancho", "estimated width",
-  "height", "nominalheight", "overallheight", "crosssectionheight", "depth", "trayheight", "alto", "altura", "estimated height",
-  "length", "nominallength", "grosslength", "netlength", "cutlength", "longitud", "largo", "estimated length",
-  "diameter", "nominaldiameter", "outerdiameter", "innerdiameter", "outside diameter", "pipesize", "conduitsize", "diametro",
-]);
+const NORMALIZED_DIM_PROPS = new Set(["width", "height", "length", "diameter"]);
 
 function compareNatural(a, b) {
   return String(a ?? "").localeCompare(String(b ?? ""), undefined, {
@@ -28,69 +27,43 @@ function compareNatural(a, b) {
   });
 }
 
-export function isDimensionField(category, property) {
-  const cat = String(category || "").trim().toLowerCase();
-  const prop = String(property || "").trim().toLowerCase();
-  return cat === "dimensions" || DIM_PROP_NAMES.has(prop);
+/**
+ * Returns true strictly for normalized viewer Dimensions (Width/Height/Length/Diameter),
+ * never for arbitrary native properties in a Dimensions or Vendor Pset.
+ */
+export function isDimensionField(category, property, namespace = "") {
+  const ref = normalizeFieldRef({ namespace, category, property });
+  return ref.namespace === "dimensions" && NORMALIZED_DIM_PROPS.has(ref.property.toLowerCase());
 }
 
 /**
- * Resolves usable populated values for a (category, property) field on a record.
+ * Infers the measurement kind for a field across visible records.
+ */
+function inferFieldKind(records, ref) {
+  if (ref.namespace === "dimensions") return "length";
+  if (ref.namespace === "identity" || ref.namespace === "engineering") return "text";
+  for (const rec of records || []) {
+    const resolved = resolveFieldValuesForRecord(rec, ref);
+    if (resolved.items.length > 0) {
+      return resolved.kind || "text";
+    }
+  }
+  return "text";
+}
+
+/**
+ * Resolves usable populated values for a field on a record via the centralized resolver.
  * Empty = missing, null, undefined, blank, or whitespace-only. Numeric 0 and boolean false are populated.
  */
 export function resolveCustomFieldEntries(record, field) {
-  const category = String(field?.category ?? "").trim();
-  const property = String(field?.property ?? "").trim();
-  if (!category && !property) return [];
-
-  if (category.toLowerCase() === "identity" && property.toLowerCase() === "model") {
-    const id = String(record?.modelId ?? "").trim();
-    if (!id) return [];
-    const label = String(record?.modelName || id).trim();
-    return [{ normKey: `m:${id}`, label, dimMm: null }];
-  }
-
-  const isDim = isDimensionField(category, property);
-  if (isDim) {
-    const mm = getNumericDimensionMmForRecord(record, category, property);
-    if (mm !== null && Number.isFinite(mm)) {
-      const label = formatMmBucket(mm);
-      return [{ normKey: `d:${Math.round(mm * 100)}`, label, dimMm: mm }];
-    }
-  }
-
-  const rawValues = lookupRawPropertyStrings(record, category, property, false);
-  const entries = [];
-  const seen = new Set();
-
-  const pushRaw = (val) => {
-    if (val === null || val === undefined) return;
-    if (Array.isArray(val)) {
-      for (const item of val) pushRaw(item);
-      return;
-    }
-    const str = String(val).trim();
-    if (!str) return;
-    if (isDim) {
-      const mm = parseDimensionToMm(str, { defaultUnit: "auto" });
-      if (mm !== null && Number.isFinite(mm)) {
-        const normKey = `d:${Math.round(mm * 100)}`;
-        if (!seen.has(normKey)) {
-          seen.add(normKey);
-          entries.push({ normKey, label: formatMmBucket(mm), dimMm: mm });
-        }
-        return;
-      }
-    }
-    const normKey = `v:${str.toLowerCase()}`;
-    if (!seen.has(normKey)) {
-      seen.add(normKey);
-      entries.push({ normKey, label: str, dimMm: null });
-    }
-  };
-
-  for (const rv of rawValues) pushRaw(rv);
-  return entries;
+  const resolved = resolveFieldValuesForRecord(record, field);
+  return (resolved.items || []).map((item) => ({
+    normKey: item.normKey,
+    label: item.label,
+    dimMm: item.lengthMm ?? null,
+    numericValue: item.numericValue ?? null,
+    kind: resolved.kind,
+  }));
 }
 
 function matchesQuickFilter(record, tokens) {
@@ -123,7 +96,7 @@ function matchesQuickFilter(record, tokens) {
   return true;
 }
 
-function validateAndClassifyRules(rules = []) {
+function validateAndClassifyRules(rules = [], records = []) {
   const issues = [];
   const activeFindRules = [];
   const activePresenceRules = [];
@@ -131,16 +104,15 @@ function validateAndClassifyRules(rules = []) {
   for (let i = 0; i < (rules || []).length; i++) {
     const r = rules[i];
     if (!r || typeof r !== "object") continue;
-    const category = String(r.category ?? "").trim();
-    const property = String(r.property ?? "").trim();
+    const ref = normalizeFieldRef(r);
     const condition = String(r.condition ?? "=").trim().toLowerCase();
     const value = String(r.value ?? "").trim();
 
     // Completely unused row is inert
-    if (!category && !property && !value && condition !== "empty" && condition !== "populated") {
+    if (!ref.category && !ref.property && !value && condition !== "empty" && condition !== "populated") {
       continue;
     }
-    if (!property) {
+    if (!ref.property) {
       issues.push(`Filter #${i + 1}: select a property.`);
       continue;
     }
@@ -149,32 +121,39 @@ function validateAndClassifyRules(rules = []) {
       continue;
     }
     if (condition === "empty" || condition === "populated") {
-      activePresenceRules.push({ category, property, condition });
+      activePresenceRules.push({ ...ref, condition });
       continue;
     }
     // Property selected with empty value -> incomplete unless user explicitly marked unused
     if (!value) {
       if (r.allowEmptyInert) continue;
-      issues.push(`Filter #${i + 1} (${property}): enter a value or choose "is empty".`);
+      issues.push(`Filter #${i + 1} (${ref.property}): enter a value or choose "is empty".`);
       continue;
     }
 
-    const dim = isDimensionField(category, property);
-    if (dim && condition !== "contains") {
-      const parsedMm = parseDimensionToMm(value, { defaultUnit: "mm" });
+    const kind = inferFieldKind(records, ref);
+    if (kind === "length" && condition !== "contains") {
+      const parsedMm =
+        ref.namespace === "dimensions"
+          ? parseDimensionToMm(value, { defaultUnit: "mm" })
+          : parseNativeLengthFilterToMm(value);
       if (parsedMm === null) {
-        issues.push(`Filter #${i + 1} (${property}): invalid dimension "${value}" (use mm, cm, m, in, or ft).`);
+        issues.push(`Filter #${i + 1} (${ref.property}): invalid length "${value}" (use mm, cm, m, in, or ft).`);
         continue;
       }
     } else if (NUMERIC_CONDITIONS.has(condition)) {
-      const n = Number(value.replace(",", "."));
-      if (!Number.isFinite(n)) {
-        issues.push(`Filter #${i + 1} (${property}): numeric value required for "${condition}".`);
+      if (kind === "text" || kind === "boolean") {
+        issues.push(`Filter #${i + 1} (${ref.property}): "${condition}" requires a numeric or length field.`);
+        continue;
+      }
+      const n = parseTypedNumericFilter(value, kind);
+      if (n === null) {
+        issues.push(`Filter #${i + 1} (${ref.property}): numeric value required for "${condition}".`);
         continue;
       }
     }
 
-    activeFindRules.push({ op: "AND", category, property, condition, value });
+    activeFindRules.push({ op: "AND", ...ref, condition, value });
   }
 
   return { issues, activeFindRules, activePresenceRules };
@@ -205,7 +184,7 @@ function filterRecordsByRules(records, { activeFindRules, activePresenceRules, f
   if (activePresenceRules.length > 0) {
     matched = matched.filter((rec) => {
       for (const pr of activePresenceRules) {
-        const populated = resolveCustomFieldEntries(rec, pr).length > 0;
+        const populated = resolveFieldValuesForRecord(rec, pr).items.length > 0;
         if (pr.condition === "empty" && populated) return false;
         if (pr.condition === "populated" && !populated) return false;
       }
@@ -246,15 +225,15 @@ function buildGroupedNodes(records, groupBy, level = 0, pathPrefix = "custom") {
   }
 
   const field = groupBy[level];
-  const fieldId = `${level}:${field.category}::${field.property}`;
-  const buckets = new Map(); // normKey -> { normKey, label, dimMm, isMissing, records: Map<key, rec> }
+  const fieldId = `${level}:${encodeFieldRef(field)}`;
+  const buckets = new Map(); // normKey -> { normKey, label, dimMm, numericValue, isMissing, records: Map<key, rec> }
 
   for (const rec of records) {
     const entries = resolveCustomFieldEntries(rec, field);
     if (entries.length === 0) {
       let b = buckets.get(MISSING_SENTINEL);
       if (!b) {
-        b = { normKey: MISSING_SENTINEL, label: "Unassigned", dimMm: null, isMissing: true, records: new Map() };
+        b = { normKey: MISSING_SENTINEL, label: "Unassigned", dimMm: null, numericValue: null, isMissing: true, records: new Map() };
         buckets.set(MISSING_SENTINEL, b);
       }
       b.records.set(rec.key, rec);
@@ -266,6 +245,7 @@ function buildGroupedNodes(records, groupBy, level = 0, pathPrefix = "custom") {
             normKey: entry.normKey,
             label: entry.label,
             dimMm: entry.dimMm,
+            numericValue: entry.numericValue,
             isMissing: false,
             records: new Map(),
           };
@@ -279,18 +259,28 @@ function buildGroupedNodes(records, groupBy, level = 0, pathPrefix = "custom") {
   const sortedBuckets = Array.from(buckets.values()).sort((a, b) => {
     if (a.isMissing !== b.isMissing) return a.isMissing ? 1 : -1;
     if (a.dimMm !== null && b.dimMm !== null && a.dimMm !== b.dimMm) return a.dimMm - b.dimMm;
+    if (a.numericValue !== null && b.numericValue !== null && a.numericValue !== b.numericValue) {
+      return a.numericValue - b.numericValue;
+    }
     return compareNatural(a.label, b.label);
   });
 
   return sortedBuckets.map((b) => {
     const nodeId = `${pathPrefix}/${fieldId}=${b.normKey}`;
     const bucketRecords = Array.from(b.records.values());
-    const elementKeys = Array.from(b.records.keys());
     const children = buildGroupedNodes(bucketRecords, groupBy, level + 1, nodeId);
+    // Parent elementKeys = deduplicated union of descendant keys
+    const unionKeys = new Set();
+    for (const ch of children) {
+      for (const k of ch.elementKeys || []) unionKeys.add(k);
+    }
+    const elementKeys = unionKeys.size > 0 ? Array.from(unionKeys) : Array.from(b.records.keys());
     return {
       id: nodeId,
       label: b.label,
       kind: "property-value",
+      namespace: field.namespace,
+      origin: field.origin,
       category: field.category,
       property: field.property,
       isMissingBucket: b.isMissing,
@@ -313,21 +303,20 @@ export function buildCustomTree(
   const rawGroupBy = Array.isArray(query?.groupBy) ? query.groupBy : [];
   const filterText = String(query?.filterText ?? "");
 
-  // Deduplicate groupBy up to 3 distinct levels
+  // Deduplicate groupBy up to 3 distinct levels using collision-free encoded field refs
   const groupBy = [];
   const seenGroup = new Set();
   for (const g of rawGroupBy) {
     if (!g || !g.property) continue;
-    const cat = String(g.category ?? "").trim();
-    const prop = String(g.property ?? "").trim();
-    const sig = `${cat.toLowerCase()}::${prop.toLowerCase()}`;
+    const ref = normalizeFieldRef(g);
+    const sig = encodeFieldRef(ref);
     if (seenGroup.has(sig)) continue;
     seenGroup.add(sig);
-    groupBy.push({ category: cat, property: prop });
+    groupBy.push(ref);
     if (groupBy.length >= 3) break;
   }
 
-  const { issues, activeFindRules, activePresenceRules } = validateAndClassifyRules(rules);
+  const { issues, activeFindRules, activePresenceRules } = validateAndClassifyRules(rules, records);
   if (issues.length > 0) {
     return {
       revision,
@@ -370,7 +359,7 @@ export function suggestCustomFieldValues(
   const otherRules = (rules || [])
     .filter((_, idx) => idx !== targetRuleIndex)
     .map((r) => ({ ...r, allowEmptyInert: true }));
-  const { issues, activeFindRules, activePresenceRules } = validateAndClassifyRules(otherRules);
+  const { issues, activeFindRules, activePresenceRules } = validateAndClassifyRules(otherRules, records);
   if (issues.length > 0) return [];
 
   const matched = filterRecordsByRules(records, {
@@ -394,6 +383,9 @@ export function suggestCustomFieldValues(
   return Array.from(byNorm.values())
     .sort((a, b) => {
       if (a.dimMm !== null && b.dimMm !== null && a.dimMm !== b.dimMm) return a.dimMm - b.dimMm;
+      if (a.numericValue !== null && b.numericValue !== null && a.numericValue !== b.numericValue) {
+        return a.numericValue - b.numericValue;
+      }
       return compareNatural(a.label, b.label);
     })
     .map((e) => e.label);

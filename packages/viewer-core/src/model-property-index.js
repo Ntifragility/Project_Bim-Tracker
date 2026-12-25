@@ -17,6 +17,7 @@ import {
   computeSelectSamePresets,
 } from "./navisworks-query.js";
 import { buildCustomTree, suggestCustomFieldValues } from "./custom-tree.js";
+import { buildCustomFieldCatalog } from "./native-property-resolver.js";
 
 const BATCH_SIZE = 400;
 const SAVED_SETS_STORAGE_KEY = "covillaf:navisworksSavedSets:v1";
@@ -76,11 +77,15 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
   let indexRevision = 0;
   let customTreeCacheRev = -1;
   const customTreeCache = new Map();
+  let customCatalogCacheRev = -1;
+  let customCatalogCache = null;
 
   function emitChange() {
     indexRevision += 1;
     customTreeCache.clear();
     customTreeCacheRev = indexRevision;
+    customCatalogCache = null;
+    customCatalogCacheRev = -1;
     for (const fn of listeners) {
       try {
         fn();
@@ -172,6 +177,36 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     };
   }
 
+  async function detectProjectLengthUnit(model) {
+    if (typeof model?.getItemsOfCategories !== "function" || typeof model?.getItemsData !== "function") {
+      return "";
+    }
+    try {
+      const unitCats = await model.getItemsOfCategories([/IFCSIUNIT/i, /IFCCONVERSIONBASEDUNIT/i]);
+      const ids = [];
+      for (const arr of Object.values(unitCats || {})) {
+        if (Array.isArray(arr)) {
+          for (const id of arr) {
+            const n = Number(id);
+            if (Number.isFinite(n) && n > 0) ids.push(n);
+          }
+        }
+      }
+      if (ids.length === 0) return "";
+      const items = await model.getItemsData(ids.slice(0, 32), { attributesDefault: true });
+      for (const item of items || []) {
+        const unitType = String(unwrapIfcValue(item?.UnitType) || "").trim().toUpperCase();
+        if (unitType !== "LENGTHUNIT") continue;
+        const prefix = String(unwrapIfcValue(item?.Prefix) || "").trim().toUpperCase();
+        const name = String(unwrapIfcValue(item?.Name) || "").trim().toUpperCase();
+        if (prefix || name) return prefix ? `${prefix}_${name}` : name;
+      }
+    } catch {
+      /* unit detection optional */
+    }
+    return "";
+  }
+
   async function indexModel(model, { modelId: explicitId = null, modelName: explicitName = null, visible = true } = {}) {
     if (!model) return null;
     const modelId = resolveModelId(model, explicitId);
@@ -193,7 +228,10 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     emitChange();
 
     try {
-      const { localIds, storeyById } = await discoverCandidateLocalIds(model);
+      const [{ localIds, storeyById }, projectLengthUnit] = await Promise.all([
+        discoverCandidateLocalIds(model),
+        detectProjectLengthUnit(model),
+      ]);
       if (modelsMap.get(modelId)?.generation !== gen) return null;
 
       entry.totalCount = localIds.length;
@@ -253,6 +291,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
             storey: storeyById.get(lid) || "",
             boxSizeM,
             extraProps,
+            projectLengthUnit,
           });
           entry.records.set(lid, record);
         }
@@ -584,6 +623,18 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     return suggestCustomFieldValues(getRecords({ visibleOnly: true }), opts);
   }
 
+  function getCustomFieldCatalog({ visibleOnly = true } = {}) {
+    if (visibleOnly && customCatalogCacheRev === indexRevision && customCatalogCache) {
+      return customCatalogCache;
+    }
+    const catalog = buildCustomFieldCatalog(getRecords({ visibleOnly }));
+    if (visibleOnly) {
+      customCatalogCacheRev = indexRevision;
+      customCatalogCache = catalog;
+    }
+    return catalog;
+  }
+
   function getRevision() {
     return indexRevision;
   }
@@ -604,6 +655,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     getTree,
     getCustomTree,
     getCustomFieldSuggestions,
+    getCustomFieldCatalog,
     getPropertyCatalog,
     findItems,
     getSelectSamePresets,

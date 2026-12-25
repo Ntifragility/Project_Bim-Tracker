@@ -1,0 +1,369 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { extractElementIdentityAndDimensions } from "../src/navisworks-query.js";
+import { createModelPropertyIndex } from "../src/model-property-index.js";
+
+const vectors = JSON.parse(
+  readFileSync(new URL("../../../spec/vectors/viewer/native-ifc-properties.json", import.meta.url), "utf8"),
+);
+
+function indexFromFixtureList(items) {
+  const idx = createModelPropertyIndex();
+  const byModel = new Map();
+  for (const item of items) {
+    const rec = extractElementIdentityAndDimensions(item.raw, {
+      modelId: item.modelId,
+      modelName: item.modelName,
+      localId: item.localId,
+    });
+    if (!byModel.has(item.modelId)) byModel.set(item.modelId, { modelName: item.modelName, rows: [] });
+    byModel.get(item.modelId).rows.push(rec);
+  }
+  for (const [mId, { modelName, rows }] of byModel.entries()) {
+    idx.ingestSyntheticRecords(mId, modelName, rows, { visible: true });
+  }
+  return idx;
+}
+
+describe("Native IFC property coverage & field resolution (N1-N5)", () => {
+  it("N1: exposes native Dimensions (Size, Rung Space, Angle, Volume, Bend Radius) and native Identity (Code) alongside normalized fields", () => {
+    const idx = indexFromFixtureList([vectors.N1]);
+    const fields = idx.getCustomFieldCatalog?.() || [];
+    const hasNative = (cat, prop) =>
+      fields.some((f) => f.namespace === "native" && f.category === cat && f.property === prop);
+
+    for (const prop of ["Size", "Rung Space", "Angle", "Volume", "Bend Radius"]) {
+      assert.equal(hasNative("Dimensions", prop), true, `Expected native Dimensions.${prop} in field catalog`);
+    }
+    assert.equal(hasNative("Identity", "Code"), true, "Expected native Identity.Code in field catalog");
+
+    // Viewer normalized identity & dimensions still exist
+    const resNorm = idx.getCustomTree({
+      rules: [{ namespace: "dimensions", origin: "normalized", category: "Dimensions", property: "Width", condition: "=", value: "900 mm" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(resNorm.matchKeys, ["A:100"]);
+  });
+
+  it("N2: Vendor.Width matches Vendor's width only, never normalized Dimensions.Width, independent of Pset order", () => {
+    const idx = indexFromFixtureList(vectors.N2);
+
+    const match300 = idx.getCustomTree({
+      rules: [{ category: "Vendor", property: "Width", condition: "=", value: "300 mm" }],
+      groupBy: [{ category: "Vendor", property: "Width" }],
+      filterText: "",
+    });
+    assert.deepEqual(match300.matchKeys, ["A:100"]);
+    assert.equal(match300.nodes[0]?.label, "300 mm");
+
+    const match900 = idx.getCustomTree({
+      rules: [{ category: "Vendor", property: "Width", condition: "=", value: "900 mm" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(match900.matchKeys, ["B:100"]);
+
+    const matchEmpty = idx.getCustomTree({
+      rules: [{ category: "Vendor", property: "Width", condition: "empty" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(matchEmpty.matchKeys, ["A:101"]);
+  });
+
+  it("N3: Size = 900x100, Angle = 90, Volume = 1.2 work without mm coercion while confirmed native length supports unit conversion", () => {
+    const idx = indexFromFixtureList([vectors.N1]);
+
+    const sizeExact = idx.getCustomTree({
+      rules: [{ category: "Dimensions", property: "Size", condition: "=", value: "900x100" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.equal(sizeExact.issues.length, 0);
+    assert.deepEqual(sizeExact.matchKeys, ["A:100"]);
+
+    const sizeContains = idx.getCustomTree({
+      rules: [{ category: "Dimensions", property: "Size", condition: "contains", value: "900x" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(sizeContains.matchKeys, ["A:100"]);
+
+    const rungEquivalentUnit = idx.getCustomTree({
+      rules: [{ namespace: "native", origin: "instance", category: "Dimensions", property: "Rung Space", condition: "=", value: "229 mm" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.equal(rungEquivalentUnit.issues.length, 0);
+    assert.deepEqual(rungEquivalentUnit.matchKeys, ["A:100"]);
+  });
+
+  it("N4: preserves both instance and type origins independently and prefers instance over type for effective lookup regardless of traversal order", () => {
+    const idx = indexFromFixtureList(vectors.N4);
+
+    const occOnly = idx.getCustomTree({
+      rules: [{ namespace: "native", origin: "instance", category: "Vendor", property: "Rating", condition: "=", value: "occurrence" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(occOnly.matchKeys, ["A:200"]);
+
+    const typeAll = idx.getCustomTree({
+      rules: [{ namespace: "native", origin: "type", category: "Vendor", property: "Rating", condition: "=", value: "type" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(typeAll.matchKeys.slice().sort(), ["A:200", "A:201"]);
+
+    const effectiveOcc = idx.getCustomTree({
+      rules: [{ namespace: "native", origin: "effective", category: "Vendor", property: "Rating", condition: "=", value: "occurrence" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(effectiveOcc.matchKeys, ["A:200"]);
+
+    const effectiveType = idx.getCustomTree({
+      rules: [{ namespace: "native", origin: "effective", category: "Vendor", property: "Rating", condition: "=", value: "type" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(effectiveType.matchKeys, ["A:201"]);
+  });
+
+  it("N5: keeps core Identity (Tray A, A.ifc, CORE-GUID-300) distinct from native Identity Data (Product A, Ladder, NATIVE-LABEL-GUID)", () => {
+    const idx = indexFromFixtureList([vectors.N5]);
+
+    const coreName = idx.getCustomTree({
+      rules: [{ namespace: "identity", origin: "core", category: "Identity", property: "Name", condition: "=", value: "Tray A" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(coreName.matchKeys, ["A:300"]);
+
+    const nativeName = idx.getCustomTree({
+      rules: [{ namespace: "native", origin: "instance", category: "Identity Data", property: "Name", condition: "=", value: "Product A" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(nativeName.matchKeys, ["A:300"]);
+
+    const coreModel = idx.getCustomTree({
+      rules: [{ namespace: "identity", origin: "core", category: "Identity", property: "Model", condition: "=", value: "A.ifc" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(coreModel.matchKeys, ["A:300"]);
+
+    const nativeModel = idx.getCustomTree({
+      rules: [{ namespace: "native", origin: "instance", category: "Identity Data", property: "Model", condition: "=", value: "Ladder" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(nativeModel.matchKeys, ["A:300"]);
+  });
+
+  it("N3b/N3c/N3d: Angle/Volume reject mm coercion & 1mm tolerance, Size rejects >, and projectLengthUnit=METRE converts >10m lengths", () => {
+    const idx = indexFromFixtureList([vectors.N1]);
+
+    // Angle = 90° and Angle = 90 match; Angle = 90.5 does NOT match (no 1mm tolerance); Angle = 0.09 m does NOT match
+    assert.deepEqual(
+      idx.getCustomTree({
+        rules: [{ namespace: "native", origin: "instance", category: "Dimensions", property: "Angle", condition: "=", value: "90°" }],
+        groupBy: [],
+        filterText: "",
+      }).matchKeys,
+      ["A:100"],
+    );
+    assert.deepEqual(
+      idx.getCustomTree({
+        rules: [{ namespace: "native", origin: "instance", category: "Dimensions", property: "Angle", condition: "=", value: "90.5" }],
+        groupBy: [],
+        filterText: "",
+      }).matchKeys,
+      [],
+    );
+    assert.deepEqual(
+      idx.getCustomTree({
+        rules: [{ namespace: "native", origin: "instance", category: "Dimensions", property: "Volume", condition: "=", value: "1.2 m³" }],
+        groupBy: [],
+        filterText: "",
+      }).matchKeys,
+      ["A:100"],
+    );
+    assert.deepEqual(
+      idx.getCustomTree({
+        rules: [{ namespace: "native", origin: "instance", category: "Dimensions", property: "Volume", condition: "=", value: "1200 mm" }],
+        groupBy: [],
+        filterText: "",
+      }).matchKeys,
+      [],
+    );
+    // Text field (Size) rejects numeric > visibly without broadening
+    const badOp = idx.getCustomTree({
+      rules: [{ namespace: "native", origin: "instance", category: "Dimensions", property: "Size", condition: ">", value: "500" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.ok(badOp.issues.length > 0);
+    assert.deepEqual(badOp.matchKeys, []);
+
+    // Metre-based IFC length > 10m (e.g. 11.514 m in P22114) converts accurately when projectLengthUnit = METRE
+    const longRec = extractElementIdentityAndDimensions(
+      {
+        _category: { value: "IFCCABLECARRIERSEGMENT" },
+        Name: { value: "LongTray" },
+        IsDefinedBy: [
+          {
+            _category: { value: "IFCPROPERTYSET" },
+            Name: { value: "Dimensions" },
+            HasProperties: [
+              { Name: { value: "Length" }, NominalValue: { value: 11.51466595, type: "IFCLENGTHMEASURE" } },
+            ],
+          },
+        ],
+      },
+      { modelId: "M", modelName: "M.ifc", localId: 500, projectLengthUnit: "METRE" },
+    );
+    const longIdx = createModelPropertyIndex();
+    longIdx.ingestSyntheticRecords("M", "M.ifc", [longRec], { visible: true });
+    assert.deepEqual(
+      longIdx.getCustomTree({
+        rules: [{ namespace: "native", origin: "instance", category: "Dimensions", property: "Length", condition: "=", value: "11.515 m" }],
+        groupBy: [],
+        filterText: "",
+      }).matchKeys,
+      ["M:500"],
+    );
+  });
+
+  it("N4b: deliberate blank instance override stays blank in effective lookup and explicit empty CCP overlay deletes saved tag", () => {
+    const rec = extractElementIdentityAndDimensions(
+      {
+        _category: { value: "IFCCABLECARRIERSEGMENT" },
+        Name: { value: "BlankOverrideTray" },
+        IsDefinedBy: [
+          {
+            _category: { value: "IFCPROPERTYSET" },
+            Name: { value: "Vendor" },
+            HasProperties: [{ Name: { value: "Rating" }, NominalValue: { value: "", type: "IFCLABEL" } }],
+          },
+          {
+            _category: { value: "IFCPROPERTYSET" },
+            Name: { value: "CCP_TRAY_SYSTEM" },
+            HasProperties: [{ Name: { value: "PLANO" }, NominalValue: { value: "LY-OLD", type: "IFCLABEL" } }],
+          },
+        ],
+        IsTypedBy: [
+          {
+            _category: { value: "IFCCABLECARRIERSEGMENTTYPE" },
+            HasPropertySets: [
+              {
+                _category: { value: "IFCPROPERTYSET" },
+                Name: { value: "Vendor" },
+                HasProperties: [{ Name: { value: "Rating" }, NominalValue: { value: "type-val", type: "IFCLABEL" } }],
+              },
+            ],
+          },
+        ],
+      },
+      { modelId: "A", modelName: "A.ifc", localId: 400, extraProps: { CCP_TRAY_SYSTEM: { PLANO: "" } } },
+    );
+    const idx = createModelPropertyIndex();
+    idx.ingestSyntheticRecords("A", "A.ifc", [rec], { visible: true });
+
+    // Effective lookup honors blank instance override (empty!)
+    assert.deepEqual(
+      idx.getCustomTree({
+        rules: [{ namespace: "native", origin: "effective", category: "Vendor", property: "Rating", condition: "empty" }],
+        groupBy: [],
+        filterText: "",
+      }).matchKeys,
+      ["A:400"],
+    );
+    // Type origin still exposes type-val
+    assert.deepEqual(
+      idx.getCustomTree({
+        rules: [{ namespace: "native", origin: "type", category: "Vendor", property: "Rating", condition: "=", value: "type-val" }],
+        groupBy: [],
+        filterText: "",
+      }).matchKeys,
+      ["A:400"],
+    );
+    // Explicit empty CCP_TRAY_SYSTEM overlay stays empty (never revives LY-OLD)
+    assert.deepEqual(
+      idx.getCustomTree({
+        rules: [{ namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "PLANO", condition: "empty" }],
+        groupBy: [],
+        filterText: "",
+      }).matchKeys,
+      ["A:400"],
+    );
+  });
+
+  it("N6: two-rule native Dimensions.Size + Vendor.Width combined and grouped by a type-origin field", () => {
+    const makeItem = (modelId, localId, size, vendorWidth, typeSeries) => ({
+      modelId,
+      modelName: `${modelId}.ifc`,
+      localId,
+      raw: {
+        _category: { value: "IFCCABLECARRIERSEGMENT" },
+        Name: { value: `Tray-${modelId}-${localId}` },
+        IsDefinedBy: [
+          {
+            _category: { value: "IFCPROPERTYSET" },
+            Name: { value: "Dimensions" },
+            HasProperties: [
+              { Name: { value: "Width" }, NominalValue: { value: "900 mm", type: "IFCLABEL" } },
+              { Name: { value: "Size" }, NominalValue: { value: size, type: "IFCTEXT" } },
+            ],
+          },
+          {
+            _category: { value: "IFCPROPERTYSET" },
+            Name: { value: "Vendor" },
+            HasProperties: [
+              { Name: { value: "Width" }, NominalValue: { value: vendorWidth, type: "IFCLABEL" } },
+            ],
+          },
+        ],
+        IsTypedBy: [
+          {
+            _category: { value: "IFCCABLECARRIERSEGMENTTYPE" },
+            HasPropertySets: [
+              {
+                _category: { value: "IFCPROPERTYSET" },
+                Name: { value: "Catalog" },
+                HasProperties: [{ Name: { value: "Series" }, NominalValue: { value: typeSeries, type: "IFCLABEL" } }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const idx = indexFromFixtureList([
+      makeItem("A", 100, "900x100", "300 mm", "HD-1"),
+      makeItem("B", 100, "900x100", "300 mm", "HD-2"),
+      makeItem("A", 101, "900x100", "600 mm", "HD-1"),
+      makeItem("A", 102, "600x100", "300 mm", "HD-1"),
+    ]);
+
+    const res = idx.getCustomTree({
+      rules: [
+        { namespace: "native", origin: "instance", category: "Dimensions", property: "Size", condition: "=", value: "900x100" },
+        { namespace: "native", origin: "instance", category: "Vendor", property: "Width", condition: "=", value: "300 mm" },
+      ],
+      groupBy: [{ namespace: "native", origin: "type", category: "Catalog", property: "Series" }],
+      filterText: "",
+    });
+
+    assert.equal(res.issues.length, 0);
+    assert.deepEqual(res.matchKeys.slice().sort(), ["A:100", "B:100"]);
+    assert.equal(res.nodes.length, 2);
+    assert.equal(res.nodes[0].label, "HD-1");
+    assert.deepEqual(res.nodes[0].elementKeys, ["A:100"]);
+    assert.equal(res.nodes[1].label, "HD-2");
+    assert.deepEqual(res.nodes[1].elementKeys, ["B:100"]);
+  });
+});

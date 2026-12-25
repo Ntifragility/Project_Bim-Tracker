@@ -3,6 +3,15 @@
 // builder (Standard | Compact | Properties | Sets), Find Items rule evaluator, and
 // Select Same preset generator. Zero DOM / Three.js dependencies.
 
+import {
+  collectOriginAwareNativeProperties,
+  buildEffectivePsetMap,
+  normalizeFieldRef,
+  resolveFieldValuesForRecord,
+  parseNativeLengthFilterToMm,
+  parseTypedNumericFilter,
+} from "./native-property-resolver.js";
+
 const SPATIAL_CONTAINER_CATEGORIES = new Set([
   "IFCPROJECT",
   "IFCSITE",
@@ -286,6 +295,7 @@ export function extractElementIdentityAndDimensions(
     storey = "",
     boxSizeM = null,
     extraProps = null,
+    projectLengthUnit = "",
   } = {},
 ) {
   const rawCat = String(
@@ -332,10 +342,8 @@ export function extractElementIdentityAndDimensions(
   }
   if (!resolvedStorey) resolvedStorey = "Unassigned Level";
 
-  const psetGroups = new Map();
-  collectPropertySetsRecursive(rawItem?.IsDefinedBy, psetGroups);
-  collectPropertySetsRecursive(rawItem?.IsTypedBy, psetGroups);
-  collectPropertySetsRecursive(rawItem?.DefinesOccurrence, psetGroups);
+  const nativeProperties = collectOriginAwareNativeProperties(rawItem, { projectLengthUnit });
+  const psetGroups = buildEffectivePsetMap(nativeProperties);
 
   const sortedBoxAxesM =
     boxSizeM &&
@@ -354,7 +362,14 @@ export function extractElementIdentityAndDimensions(
   let diameterMm = null;
   let dimensionSource = "none";
 
-  for (const entries of psetGroups.values()) {
+  // Prefer Dimensions Pset first so arbitrary vendor Psets never hijack normalized dimensions
+  const orderedPsetEntries = Array.from(psetGroups.entries()).sort(([a], [b]) => {
+    const aDim = a.toLowerCase() === "dimensions" ? 0 : 1;
+    const bDim = b.toLowerCase() === "dimensions" ? 0 : 1;
+    return aDim - bDim;
+  });
+
+  for (const [, entries] of orderedPsetEntries) {
     for (const [propKey, propVal] of Object.entries(entries)) {
       const lower = propKey.trim().toLowerCase();
       if (widthMm === null && WIDTH_KEYS.has(lower)) {
@@ -421,6 +436,7 @@ export function extractElementIdentityAndDimensions(
   }
 
   // Merge live overlay properties (e.g. CCP_TRAY_SYSTEM tag register fields)
+  // Explicit empty/null overlay keys delete saved values so cleared tags never revive.
   if (extraProps && typeof extraProps === "object") {
     for (const [cat, entries] of Object.entries(extraProps)) {
       if (!entries || typeof entries !== "object") continue;
@@ -428,7 +444,12 @@ export function extractElementIdentityAndDimensions(
       for (const [k, v] of Object.entries(entries)) {
         if (v !== undefined && v !== null && String(v).trim() !== "") {
           properties[cat][k] = String(v);
+        } else if (v === "" || v === null) {
+          delete properties[cat][k];
         }
+      }
+      if (Object.keys(properties[cat]).length === 0) {
+        delete properties[cat];
       }
     }
   }
@@ -453,6 +474,7 @@ export function extractElementIdentityAndDimensions(
     },
     dimensionSource,
     properties,
+    nativeProperties,
   };
 }
 
@@ -703,10 +725,6 @@ export function getNumericDimensionMmForRecord(record, category, property) {
     if (propLower === "length" || LENGTH_KEYS.has(propLower)) return record.dimensionsMm?.length ?? null;
     if (propLower === "diameter" || DIAMETER_KEYS.has(propLower)) return record.dimensionsMm?.diameter ?? null;
   }
-  if (WIDTH_KEYS.has(propLower) && record.dimensionsMm?.width != null) return record.dimensionsMm.width;
-  if (HEIGHT_KEYS.has(propLower) && record.dimensionsMm?.height != null) return record.dimensionsMm.height;
-  if (LENGTH_KEYS.has(propLower) && record.dimensionsMm?.length != null) return record.dimensionsMm.length;
-  if (DIAMETER_KEYS.has(propLower) && record.dimensionsMm?.diameter != null) return record.dimensionsMm.diameter;
   return null;
 }
 
@@ -753,82 +771,117 @@ export function evaluateSingleFindRule(
   const property = String(rule?.property ?? "").trim();
   const condition = String(rule?.condition || "=").trim().toLowerCase();
   const targetRaw = String(rule?.value ?? "").trim();
+  const normStr = (s) => (matchCase ? String(s) : String(s).toLowerCase());
 
+  // Structured or non-wildcard field resolution through the single centralized resolver
+  const isWildcard = !property || property === "*" || (!rule?.namespace && (!category || category === "*"));
+  if (!isWildcard) {
+    const ref = normalizeFieldRef(rule);
+    const resolved = resolveFieldValuesForRecord(record, ref);
+    const items = resolved.items || [];
+    const isDefined = items.length > 0;
+
+    if (condition === "defined" || condition === "populated") return isDefined;
+    if (condition === "undefined" || condition === "empty") return !isDefined;
+    if (!isDefined) return condition === "!=";
+
+    if (resolved.kind === "length" && condition !== "contains") {
+      const targetMm =
+        ref.namespace === "dimensions"
+          ? parseDimensionToMm(targetRaw, { defaultUnit: "mm" })
+          : parseNativeLengthFilterToMm(targetRaw);
+      if (targetMm !== null) {
+        const tol = Math.max(0, Number(toleranceMm) || 0);
+        const lengthItems = items.filter((it) => it.lengthMm !== null && Number.isFinite(it.lengthMm));
+        if (lengthItems.length > 0) {
+          switch (condition) {
+            case "=":
+              return lengthItems.some((it) => Math.abs(it.lengthMm - targetMm) <= tol);
+            case "!=":
+              return lengthItems.every((it) => Math.abs(it.lengthMm - targetMm) > tol);
+            case ">":
+              return lengthItems.some((it) => it.lengthMm > targetMm + tol);
+            case ">=":
+              return lengthItems.some((it) => it.lengthMm >= targetMm - tol);
+            case "<":
+              return lengthItems.some((it) => it.lengthMm < targetMm - tol);
+            case "<=":
+              return lengthItems.some((it) => it.lengthMm <= targetMm + tol);
+          }
+        }
+      }
+    }
+
+    if (
+      (resolved.kind === "angle" || resolved.kind === "volume" || resolved.kind === "area" || resolved.kind === "number") &&
+      condition !== "contains"
+    ) {
+      const tNum = parseTypedNumericFilter(targetRaw, resolved.kind);
+      if (tNum !== null) {
+        const numItems = items.filter((it) => it.numericValue !== null && Number.isFinite(it.numericValue));
+        if (numItems.length > 0) {
+          const eps = 1e-5;
+          switch (condition) {
+            case "=":
+              return numItems.some((it) => Math.abs(it.numericValue - tNum) <= eps);
+            case "!=":
+              return numItems.every((it) => Math.abs(it.numericValue - tNum) > eps);
+            case ">":
+              return numItems.some((it) => it.numericValue > tNum + eps);
+            case ">=":
+              return numItems.some((it) => it.numericValue >= tNum - eps);
+            case "<":
+              return numItems.some((it) => it.numericValue < tNum - eps);
+            case "<=":
+              return numItems.some((it) => it.numericValue <= tNum + eps);
+          }
+        }
+      } else if ([">", ">=", "<", "<="].includes(condition)) {
+        return false;
+      }
+    }
+
+    const targetNorm = normStr(targetRaw);
+    if (condition === "=") return items.some((it) => normStr(it.label) === targetNorm);
+    if (condition === "!=") return items.every((it) => normStr(it.label) !== targetNorm);
+    if (condition === "contains") return items.some((it) => normStr(it.label).includes(targetNorm));
+    return false;
+  }
+
+  // Legacy wildcard category/property search path
   const rawValues = lookupRawPropertyStrings(record, category, property, matchCase);
   const actualDimMm = getNumericDimensionMmForRecord(record, category, property);
   const isDefined = rawValues.length > 0 || actualDimMm !== null;
 
-  if (condition === "defined") return isDefined;
-  if (condition === "undefined") return !isDefined;
+  if (condition === "defined" || condition === "populated") return isDefined;
+  if (condition === "undefined" || condition === "empty") return !isDefined;
   if (!isDefined) return condition === "!=";
 
-  // Dimension-aware numeric comparison (user typing "200" or "200 mm" or "0.2 m")
-  const isDimProp =
-    actualDimMm !== null ||
-    String(category).toLowerCase() === "dimensions" ||
-    WIDTH_KEYS.has(property.toLowerCase()) ||
-    HEIGHT_KEYS.has(property.toLowerCase()) ||
-    LENGTH_KEYS.has(property.toLowerCase()) ||
-    DIAMETER_KEYS.has(property.toLowerCase());
-
-  if (isDimProp && condition !== "contains") {
-    // Bare numbers entered by user in Find Items default to mm (e.g. "200" -> 200 mm),
-    // while explicit suffixes ("0.2 m", "20 cm", "8 in") convert accurately.
+  if (actualDimMm !== null && condition !== "contains") {
     const targetMm = parseDimensionToMm(targetRaw, { defaultUnit: "mm" });
-    const candidateMm =
-      actualDimMm !== null
-        ? actualDimMm
-        : rawValues.length > 0
-          ? parseDimensionToMm(rawValues[0], { defaultUnit: "auto" })
-          : null;
-
-    if (targetMm !== null && candidateMm !== null) {
+    if (targetMm !== null) {
       const tol = Math.max(0, Number(toleranceMm) || 0);
       switch (condition) {
         case "=":
-          return Math.abs(candidateMm - targetMm) <= tol;
+          return Math.abs(actualDimMm - targetMm) <= tol;
         case "!=":
-          return Math.abs(candidateMm - targetMm) > tol;
+          return Math.abs(actualDimMm - targetMm) > tol;
         case ">":
-          return candidateMm > targetMm + tol;
+          return actualDimMm > targetMm + tol;
         case ">=":
-          return candidateMm >= targetMm - tol;
+          return actualDimMm >= targetMm - tol;
         case "<":
-          return candidateMm < targetMm - tol;
+          return actualDimMm < targetMm - tol;
         case "<=":
-          return candidateMm <= targetMm + tol;
+          return actualDimMm <= targetMm + tol;
       }
     }
   }
 
-  // Generic numeric fallback for non-dimension numeric properties
-  if ([">", ">=", "<", "<="].includes(condition)) {
-    const tNum = Number(targetRaw.replace(",", "."));
-    if (Number.isFinite(tNum)) {
-      return rawValues.some((v) => {
-        const cNum = Number(String(v).replace(/[^\d.,+-]/g, "").replace(",", "."));
-        if (!Number.isFinite(cNum)) return false;
-        if (condition === ">") return cNum > tNum;
-        if (condition === ">=") return cNum >= tNum;
-        if (condition === "<") return cNum < tNum;
-        return cNum <= tNum;
-      });
-    }
-  }
-
-  const norm = (s) => (matchCase ? String(s) : String(s).toLowerCase());
-  const targetNorm = norm(targetRaw);
-
-  if (condition === "=") {
-    return rawValues.some((v) => norm(v) === targetNorm);
-  }
-  if (condition === "!=") {
-    return rawValues.every((v) => norm(v) !== targetNorm);
-  }
-  if (condition === "contains") {
-    return rawValues.some((v) => norm(v).includes(targetNorm));
-  }
-
+  const targetNorm = normStr(targetRaw);
+  if (condition === "=") return rawValues.some((v) => normStr(v) === targetNorm);
+  if (condition === "!=") return rawValues.every((v) => normStr(v) !== targetNorm);
+  if (condition === "contains") return rawValues.some((v) => normStr(v).includes(targetNorm));
   return false;
 }
 
