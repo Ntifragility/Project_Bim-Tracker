@@ -86,22 +86,32 @@ Deno.serve(async (req) => {
   const conn = Array.isArray(membership.connections) ? membership.connections[0] : membership.connections;
   const targetUrl = String(conn.target_url || '').replace(/\/+$/, '');
   const projectCode = String(conn.project_code || '').trim();
-  const secretRef = String(conn.secret_ref || '').trim();
+  // Never send a caller token to a URL supplied by a connection.
+  const local = targetUrl === centralUrl.replace(/\/+$/, '');
+  if (local) {
+    const { data: access, error } = await userClient.from('tray_local_access')
+      .select('can_read,can_write').eq('id', connectionId).eq('project_code', projectCode).maybeSingle();
+    if (error) return json({ error: 'Local registry permissions unavailable' }, 503);
+    if (!access?.can_read || (needWrite && !access.can_write)) {
+      return json({ error: 'Insufficient local registry permissions' }, 403);
+    }
+  }
+  const secretRef = local ? '' : String(conn.secret_ref || '').trim();
   const targetKey = secretRef ? Deno.env.get(secretRef) ?? '' : '';
-  if (!targetUrl || !projectCode || !targetKey) {
+  if (!targetUrl || !projectCode || (!local && !targetKey)) {
     return json({ error: 'Connection target secret unavailable' }, 500);
   }
 
   const targetHeaders = {
-    apikey: targetKey,
-    Authorization: `Bearer ${targetKey}`,
+    apikey: local ? centralAnonKey : targetKey,
+    Authorization: local ? authHeader : `Bearer ${targetKey}`,
     Accept: 'application/json',
   };
-  const tableUrl = `${targetUrl}/rest/v1/tray_tag_registry`;
+  const tableUrl = `${local ? centralUrl.replace(/\/+$/, '') : targetUrl}/rest/v1/tray_tag_registry`;
 
   // 3. Execute fixed-target operation without ever leaking target URL or key
   if (operation === 'test') {
-    const res = await fetch(`${tableUrl}?select=unique_tag&limit=1`, { headers: targetHeaders });
+    const res = await fetch(`${tableUrl}?select=unique_tag&project_code=eq.${encodeURIComponent(projectCode)}&limit=1`, { headers: targetHeaders });
     if (res.status === 404) return json({ error: 'Table missing' }, 404);
     if (!res.ok) return json({ error: 'Target connection check failed' }, 502);
     return json({ ok: true, projectCode });
