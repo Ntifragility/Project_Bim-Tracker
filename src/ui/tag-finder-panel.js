@@ -20,7 +20,7 @@ import {
   resolveContextSelectionForItems,
 } from '../tagging/tag-search.js';
 
-export function initTagFinderPanel(ctx, dom, api) {
+export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = {}) {
   if (typeof document === 'undefined') return null;
 
   let isOpen = false;
@@ -31,6 +31,9 @@ export function initTagFinderPanel(ctx, dom, api) {
   let subTipoFilter = '';
   let currentMatches = [];
   const expandedGroups = new Set(); // group keys expanded in Tree view
+  let hostRef = null;
+  let hostPane = null;
+  let savedScrollTop = 0;
 
   const panel = document.createElement('div');
   panel.id = 'tray-tag-finder-panel';
@@ -45,6 +48,7 @@ export function initTagFinderPanel(ctx, dom, api) {
   }
 
   function positionBelowRibbon() {
+    if (hostPane) return;
     const ribbon = document.getElementById('ribbon');
     const bottom = ribbon ? Math.ceil(ribbon.getBoundingClientRect().bottom) : 148;
     panel.style.top = `${Math.max(16, bottom + 10)}px`;
@@ -297,10 +301,12 @@ export function initTagFinderPanel(ctx, dom, api) {
     const groups = groupItemsByField(matches, groupBy);
     const selMap = api.getSelectedModelIdMap?.() || {};
 
+    const isHosted = Boolean(hostPane);
     for (const grp of groups) {
       const grpWrap = document.createElement('div');
-      grpWrap.style.cssText =
-        'border:1px solid #334155;border-radius:5px;background:rgba(30,41,59,0.45);overflow:hidden;';
+      grpWrap.style.cssText = isHosted
+        ? 'border-bottom:1px solid var(--rs-border);background:var(--rs-bg);overflow:hidden;'
+        : 'border:1px solid #334155;border-radius:5px;background:rgba(30,41,59,0.45);overflow:hidden;';
 
       const selectedInGroup = grp.items.filter((it) => isItemSelected(selMap, it)).length;
       const allSelected = selectedInGroup === grp.items.length && grp.items.length > 0;
@@ -309,13 +315,18 @@ export function initTagFinderPanel(ctx, dom, api) {
 
       const grpHeader = document.createElement('div');
       grpHeader.dataset.tagGroup = grp.key;
-      grpHeader.style.cssText =
-        'display:flex;align-items:center;gap:6px;padding:5px 7px;cursor:pointer;' +
-        'background:rgba(30,41,59,0.85);user-select:none;';
+      grpHeader.style.cssText = isHosted
+        ? 'display:flex;align-items:center;gap:5px;min-height:23px;padding:1px 6px;cursor:pointer;background:var(--rs-chrome);color:var(--rs-text);user-select:none;'
+        : 'display:flex;align-items:center;gap:6px;padding:5px 7px;cursor:pointer;background:rgba(30,41,59,0.85);user-select:none;';
 
       const arrow = document.createElement('span');
-      arrow.textContent = isExpanded ? '▼' : '▶';
-      arrow.style.cssText = 'font-size:9px;color:#94a3b8;width:10px;text-align:center;';
+      if (isHosted) {
+        arrow.className = 'rc-rs-disclosure-box';
+        arrow.textContent = isExpanded ? '−' : '+';
+      } else {
+        arrow.textContent = isExpanded ? '▼' : '▶';
+        arrow.style.cssText = 'font-size:9px;color:#94a3b8;width:10px;text-align:center;';
+      }
 
       const grpCheck = document.createElement('input');
       grpCheck.type = 'checkbox';
@@ -334,24 +345,24 @@ export function initTagFinderPanel(ctx, dom, api) {
       const grpTitle = document.createElement('span');
       grpTitle.textContent = grp.label;
       grpTitle.title = `${grp.label} (${grp.items.length} elements)`;
-      grpTitle.style.cssText =
-        `flex:1;font-weight:700;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;` +
-        `color:${grp.isUnassigned ? '#94a3b8' : '#f8fafc'};`;
+      grpTitle.style.cssText = isHosted
+        ? `flex:1;font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${grp.isUnassigned ? 'var(--rs-muted)' : 'var(--rs-text)'};`
+        : `flex:1;font-weight:700;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${grp.isUnassigned ? '#94a3b8' : '#f8fafc'};`;
 
       const grpCount = document.createElement('span');
       grpCount.textContent = selectedInGroup > 0 ? `${selectedInGroup}/${grp.items.length}` : String(grp.items.length);
-      grpCount.style.cssText =
-        'font:600 10px/1 monospace;padding:2px 5px;border-radius:8px;background:#0f172a;' +
-        `color:${selectedInGroup > 0 ? '#38bdf8' : '#94a3b8'};`;
+      grpCount.style.cssText = isHosted
+        ? `font:500 11px/1 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;color:${selectedInGroup > 0 ? 'var(--rs-accent)' : 'var(--rs-muted)'};padding:0 4px;`
+        : `font:600 10px/1 monospace;padding:2px 5px;border-radius:8px;background:#0f172a;color:${selectedInGroup > 0 ? '#38bdf8' : '#94a3b8'};`;
 
       const mkTinyBtn = (txt, title, onClick) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.textContent = txt;
         b.title = title;
-        b.style.cssText =
-          'background:#0f172a;color:#cbd5e1;border:1px solid #475569;border-radius:3px;' +
-          'padding:1px 5px;font-size:9px;font-weight:600;cursor:pointer;';
+        b.style.cssText = isHosted
+          ? 'background:var(--rs-btn-bg);color:var(--rs-text);border:1px solid var(--rs-border);border-radius:0;padding:1px 5px;font-size:10px;cursor:pointer;'
+          : 'background:#0f172a;color:#cbd5e1;border:1px solid #475569;border-radius:3px;padding:1px 5px;font-size:9px;font-weight:600;cursor:pointer;';
         b.addEventListener('click', (e) => {
           e.stopPropagation();
           onClick();
@@ -388,16 +399,17 @@ export function initTagFinderPanel(ctx, dom, api) {
           const checked = isItemSelected(selMap, item);
           const childRow = document.createElement('div');
           childRow.dataset.tagRow = 'tree';
+          childRow.dataset.modelId = item.modelId;
           childRow.dataset.localId = String(item.localId);
           childRow.dataset.selected = checked ? 'true' : 'false';
-          childRow.style.cssText =
-            `display:flex;align-items:center;gap:6px;padding:3px 5px;border-radius:3px;cursor:pointer;` +
-            `background:${checked ? 'rgba(56,189,248,0.18)' : 'transparent'};`;
+          childRow.style.cssText = isHosted
+            ? `display:flex;align-items:center;gap:6px;min-height:22px;padding:1px 5px;cursor:pointer;background:${checked ? 'var(--rs-selected)' : 'transparent'};color:${checked ? 'var(--rs-selected-text)' : 'var(--rs-text)'};`
+            : `display:flex;align-items:center;gap:6px;padding:3px 5px;border-radius:3px;cursor:pointer;background:${checked ? 'rgba(56,189,248,0.18)' : 'transparent'};`;
 
           const itemCheck = document.createElement('input');
           itemCheck.type = 'checkbox';
           itemCheck.checked = checked;
-          itemCheck.style.cssText = 'cursor:pointer;accent-color:#38bdf8;';
+          itemCheck.style.cssText = 'cursor:pointer;accent-color:var(--rs-accent,#38bdf8);';
           itemCheck.addEventListener('click', (e) => e.stopPropagation());
           itemCheck.addEventListener('change', async () => {
             const current = api.getSelectedModelIdMap?.() || {};
@@ -408,16 +420,18 @@ export function initTagFinderPanel(ctx, dom, api) {
 
           const tagSpan = document.createElement('span');
           tagSpan.textContent = item.elementTag || item.componentId || `#${item.localId}`;
-          tagSpan.style.cssText =
-            'font:700 11px/1.2 monospace;color:#7dd3fc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+          tagSpan.style.cssText = isHosted
+            ? 'font:500 12px/1.2 "Segoe UI",system-ui,sans-serif;color:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'
+            : 'font:700 11px/1.2 monospace;color:#7dd3fc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
 
           const metaSpan = document.createElement('span');
           const secondary = groupBy === 'plano'
             ? (item.subTipo || item.systemTag || '')
             : (item.plano || item.subTipo || '');
           metaSpan.textContent = secondary;
-          metaSpan.style.cssText =
-            'margin-left:auto;font-size:10px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;';
+          metaSpan.style.cssText = isHosted
+            ? 'margin-left:auto;font-size:11px;color:var(--rs-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;'
+            : 'margin-left:auto;font-size:10px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;';
 
           childRow.addEventListener('click', async () => {
             const current = api.getSelectedModelIdMap?.() || {};
@@ -538,22 +552,30 @@ export function initTagFinderPanel(ctx, dom, api) {
     family.root.style.display = isOpen && isFamily ? 'flex' : 'none';
     if (!isOpen) return;
     positionBelowRibbon();
-    btnFamily.style.background = isFamily ? '#0284c7' : 'transparent';
+    const isHostedMode = Boolean(hostPane);
+    const activeBg = isHostedMode ? 'var(--rs-selected)' : '#0284c7';
+    const activeFg = isHostedMode ? 'var(--rs-selected-text)' : '#f8fafc';
+    const idleBg = isHostedMode ? 'transparent' : 'transparent';
+    const idleFg = isHostedMode ? 'var(--rs-text)' : '#94a3b8';
+
+    btnFamily.style.background = isFamily ? activeBg : idleBg;
+    btnFamily.style.color = isFamily ? activeFg : idleFg;
     for (const el of [searchWrap,actionRow,listEl]) el.style.display = isFamily ? 'none' : 'flex';
     footerHint.style.display = isFamily ? 'none' : '';
     if (isFamily) {
       for (const el of [groupByRow,filterRow,listHeader]) el.style.display = 'none';
-      btnModeSearch.style.background = btnModeTree.style.background = 'transparent';
+      btnModeSearch.style.background = btnModeTree.style.background = idleBg;
+      btnModeSearch.style.color = btnModeTree.style.color = idleFg;
       family.render();
       return;
     }
 
     // Update mode toggle pills
     const isTree = viewMode === 'tree';
-    btnModeTree.style.background = isTree ? '#0284c7' : 'transparent';
-    btnModeTree.style.color = isTree ? '#f8fafc' : '#94a3b8';
-    btnModeSearch.style.background = !isTree ? '#0284c7' : 'transparent';
-    btnModeSearch.style.color = !isTree ? '#f8fafc' : '#94a3b8';
+    btnModeTree.style.background = isTree ? activeBg : idleBg;
+    btnModeTree.style.color = isTree ? activeFg : idleFg;
+    btnModeSearch.style.background = !isTree ? activeBg : idleBg;
+    btnModeSearch.style.color = !isTree ? activeFg : idleFg;
 
     groupByRow.style.display = isTree ? 'flex' : 'none';
     filterRow.style.display = isTree ? 'none' : 'grid';
@@ -564,9 +586,15 @@ export function initTagFinderPanel(ctx, dom, api) {
 
     for (const b of [btnGroupPlano, btnGroupSystem, btnGroupSubTipo]) {
       const active = b.dataset.groupBy === groupBy;
-      b.style.background = active ? '#0f766e' : '#1e293b';
-      b.style.color = active ? '#f0fdfa' : '#94a3b8';
-      b.style.border = active ? '1px solid #2dd4bf' : '1px solid #334155';
+      if (isHostedMode) {
+        b.style.background = active ? 'var(--rs-selected)' : 'var(--rs-btn-bg)';
+        b.style.color = active ? 'var(--rs-selected-text)' : 'var(--rs-text)';
+        b.style.border = active ? '1px solid var(--rs-accent)' : '1px solid var(--rs-border)';
+      } else {
+        b.style.background = active ? '#0f766e' : '#1e293b';
+        b.style.color = active ? '#f0fdfa' : '#94a3b8';
+        b.style.border = active ? '1px solid #2dd4bf' : '1px solid #334155';
+      }
     }
 
     const allItems = getAllSearchableItems();
@@ -578,6 +606,10 @@ export function initTagFinderPanel(ctx, dom, api) {
       subTipoFilter: isTree ? '' : subTipoFilter,
     });
 
+    const isHosted = Boolean(hostPane);
+    if (isHosted) {
+      hostPane.setTitle('Find Tags', `(${currentMatches.length})`);
+    }
     countBadge.textContent = `${currentMatches.length} / ${allItems.length}`;
 
     const hasMatches = currentMatches.length > 0;
@@ -676,21 +708,83 @@ export function initTagFinderPanel(ctx, dom, api) {
     }
   });
 
+  function attachToHost(sidebarHost) {
+    if (!sidebarHost || typeof sidebarHost.registerPane !== 'function') return;
+    hostRef = sidebarHost;
+    hostPane = sidebarHost.registerPane('tags', {
+      title: 'Find Tags',
+      countText: '',
+      onShow: () => {
+        isOpen = true;
+        render();
+        if (savedScrollTop > 0) listEl.scrollTop = savedScrollTop;
+        api.refreshRibbon?.();
+      },
+      onHide: () => {
+        savedScrollTop = listEl.scrollTop || 0;
+        if (isOpen) {
+          isOpen = false;
+          panel.style.display = 'none';
+          api.refreshRibbon?.();
+        }
+      },
+    });
+    panel.style.cssText =
+      'display:flex;flex-direction:column;gap:5px;width:100%;height:100%;min-height:0;' +
+      'background:var(--rs-bg);color:var(--rs-text);padding:6px 8px;border:none;border-radius:0;' +
+      'box-shadow:none;backdrop-filter:none;font:12px/1.35 "Segoe UI",system-ui,sans-serif;overflow:hidden;';
+    titleWrap.style.display = 'none';
+    btnClose.style.display = 'none';
+    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:4px;flex-shrink:0;';
+    modeSeg.style.cssText =
+      'display:inline-flex;background:var(--rs-chrome);border:1px solid var(--rs-border);border-radius:0;padding:1px;gap:1px;';
+    btnModeTree.style.borderRadius = btnModeSearch.style.borderRadius = btnFamily.style.borderRadius = '0';
+    btnGroupPlano.style.borderRadius = btnGroupSystem.style.borderRadius = btnGroupSubTipo.style.borderRadius = '0';
+    groupLabel.style.color = 'var(--rs-muted)';
+    searchInput.className = 'rc-rs-input';
+    searchInput.style.cssText = 'flex:1;';
+    btnReset.className = 'rc-rs-btn';
+    btnReset.style.cssText = '';
+    planoSelect.className = 'rc-rs-select';
+    planoSelect.style.cssText = '';
+    subTipoSelect.className = 'rc-rs-select';
+    subTipoSelect.style.cssText = '';
+    for (const b of [btnSelectAll, btnClearSel, btnIsolate, btnHide, btnFocus]) {
+      b.className = 'rc-rs-btn';
+      b.style.cssText = 'flex:1;height:23px;padding:0 6px;font-size:11px;';
+    }
+    listEl.className = 'rc-rs-scroll';
+    listEl.style.cssText = 'flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:1px;';
+    footerHint.style.cssText = 'font-size:10.5px;color:var(--rs-muted);text-align:center;padding-top:2px;flex-shrink:0;';
+    hostPane.paneEl.appendChild(panel);
+  }
+
+  if (rightSidebarHost) attachToHost(rightSidebarHost);
+
   const finderApi = {
+    attachToHost,
     open(mode = null) {
       if (mode === 'tree' || mode === 'search') viewMode = mode;
-      api.navisworks?.closeTree?.();
       isOpen = true;
-      render();
-      api.refreshRibbon?.();
+      if (hostRef) {
+        hostRef.activate('tags');
+      } else {
+        api.navisworks?.closeTree?.();
+        render();
+        api.refreshRibbon?.();
+      }
       if (viewMode === 'family') return;
       searchInput.focus();
       searchInput.select();
     },
     close() {
       isOpen = false;
-      render();
-      api.refreshRibbon?.();
+      if (hostRef) {
+        if (hostRef.getActiveId() === 'tags') hostRef.close();
+      } else {
+        render();
+        api.refreshRibbon?.();
+      }
     },
     toggleSearch() {
       if (isOpen && viewMode === 'search') this.close();

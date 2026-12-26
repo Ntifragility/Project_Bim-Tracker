@@ -1,0 +1,238 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { createRightSidebarHost, createNavisworksWorkspace } from "../src/index.js";
+
+function createDomStub() {
+  const byId = new Map();
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const styleProps = {};
+    const style = new Proxy(styleProps, {
+      get(target, prop) {
+        if (prop === "setProperty") return (k, v) => { target[k] = String(v); };
+        return target[prop] ?? "";
+      },
+      set(target, prop, val) {
+        target[prop] = val;
+        return true;
+      },
+    });
+    const el = {
+      tagName: tag.toUpperCase(),
+      _id: "",
+      get id() { return this._id; },
+      set id(v) { this._id = v; if (v) byId.set(v, this); },
+      className: "",
+      type: "",
+      value: "",
+      hidden: false,
+      disabled: false,
+      textContent: "",
+      scrollTop: 0,
+      children: [],
+      options: [],
+      style,
+      dataset: {},
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      removeEventListener(ev, fn) {
+        if (!listeners.has(ev)) return;
+        listeners.set(ev, listeners.get(ev).filter((f) => f !== fn));
+      },
+      dispatchEvent(ev) {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      append(...nodes) {
+        for (const n of nodes) this.appendChild(n);
+      },
+      appendChild(n) {
+        if (!n) return n;
+        this.children.push(n);
+        if (n.tagName === "OPTION") this.options.push(n);
+        return n;
+      },
+      contains(target) {
+        if (target === this) return true;
+        return this.children.some((c) => c === target || c.contains?.(target));
+      },
+      remove() {
+        this._removed = true;
+      },
+      set innerHTML(v) {
+        this._innerHTML = v;
+        if (v === "") { this.children = []; this.options = []; }
+      },
+      get innerHTML() { return this._innerHTML || ""; },
+      querySelector(sel) {
+        if (sel.startsWith("#")) return byId.get(sel.slice(1)) ?? null;
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const matchAttr = /^\[([^\]]+)\]$/.exec(sel);
+        const walk = (node) => {
+          for (const ch of node.children || []) {
+            if (matchAttr && ch.getAttribute?.(matchAttr[1]) !== null) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      getBoundingClientRect: () => ({ bottom: 148, left: 0, top: 0, right: 0, width: 330, height: 600 }),
+      focus() {
+        doc.activeElement = this;
+        this._focused = true;
+      },
+      blur() {
+        if (doc.activeElement === this) doc.activeElement = null;
+      },
+    };
+    return el;
+  };
+  const head = makeEl("head");
+  const body = makeEl("body");
+  const doc = {
+    head,
+    body,
+    activeElement: null,
+    createElement: (t) => makeEl(t),
+    getElementById: (id) => byId.get(id) ?? null,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  body.ownerDocument = doc;
+  return { doc, byId };
+}
+
+describe("Shared Navisworks Right Sidebar Host", () => {
+  it("enforces panel exclusivity, preserves pane DOM/state across switches, and restores focus on close", () => {
+    const { doc } = createDomStub();
+    const opener = doc.createElement("button");
+    doc.activeElement = opener;
+
+    let closeCalls = 0;
+    const host = createRightSidebarHost({
+      host: doc.body,
+      defaultWidth: 330,
+      minWidth: 260,
+      maxWidth: 560,
+      onClose: () => { closeCalls += 1; },
+    });
+
+    const events = [];
+    const pTree = host.registerPane("tree", {
+      title: "Selection Tree",
+      onShow: () => events.push("tree:show"),
+      onHide: () => events.push("tree:hide"),
+    });
+    const pTags = host.registerPane("tags", {
+      title: "Find Tags",
+      onShow: () => events.push("tags:show"),
+      onHide: () => events.push("tags:hide"),
+    });
+    const pVp = host.registerPane("viewpoints", {
+      title: "Saved Viewpoints",
+      onShow: () => events.push("vp:show"),
+      onHide: () => events.push("vp:hide"),
+    });
+
+    const marker = doc.createElement("div");
+    pTree.paneEl.appendChild(marker);
+
+    host.activate("tree");
+    assert.equal(host.isOpen(), true);
+    assert.equal(host.getActiveId(), "tree");
+    assert.equal(pTree.paneEl.hidden, false);
+    assert.equal(pTags.paneEl.hidden, true);
+    assert.equal(pVp.paneEl.hidden, true);
+
+    host.activate("tags");
+    assert.equal(host.getActiveId(), "tags");
+    assert.equal(pTree.paneEl.hidden, true);
+    assert.equal(pTags.paneEl.hidden, false);
+    // Tree pane DOM preserved without destruction
+    assert.equal(pTree.paneEl.children.includes(marker), true);
+
+    host.activate("viewpoints");
+    assert.equal(host.getActiveId(), "viewpoints");
+    assert.equal(pTags.paneEl.hidden, true);
+    assert.equal(pVp.paneEl.hidden, false);
+
+    // Close restores focus to opener and guards against duplicate close calls
+    assert.equal(host.close({ restoreFocus: true }), true);
+    assert.equal(host.close({ restoreFocus: true }), false);
+    assert.equal(closeCalls, 1);
+    assert.equal(host.isOpen(), false);
+    assert.equal(doc.activeElement, opener);
+
+    // Resize bounds clamping & dock/float toggle
+    host.setWidth(120);
+    assert.equal(host.getWidth(), 260);
+    host.setWidth(999);
+    assert.equal(host.getWidth(), 560);
+    assert.equal(host.isDocked(), true);
+    host.toggleDocked();
+    assert.equal(host.isDocked(), false);
+    assert.equal(host.el.getAttribute("data-docked"), "false");
+
+    // Teardown removes host cleanly
+    host.destroy();
+    assert.equal(host.el._removed, true);
+  });
+
+  it("hosted Selection Tree disclosure click expands/collapses without selecting elements", () => {
+    const { doc } = createDomStub();
+    const host = createRightSidebarHost({ host: doc.body });
+    const selections = [];
+
+    const fakeInspector = {
+      getStatus: () => ({ indexedCount: 2, indexing: false }),
+      getTree: () => [
+        {
+          id: "root/m1",
+          label: "Model.ifc",
+          kind: "model",
+          count: 2,
+          elementKeys: ["m1:1", "m1:2"],
+          children: [
+            { id: "root/m1/c1", label: "Tray 1", kind: "instance", count: 1, elementKeys: ["m1:1"], children: [] },
+          ],
+        },
+      ],
+      getPropertyCatalog: () => ({}),
+      getRecords: () => [],
+      getSavedSets: () => [],
+      onChange: () => () => {},
+    };
+
+    const nw = createNavisworksWorkspace({
+      host: doc.body,
+      inspector: fakeInspector,
+      rightSidebarHost: host,
+      onSelectKeys: (keys) => selections.push(keys),
+    });
+
+    nw.openTree("standard");
+    assert.equal(host.getActiveId(), "tree");
+    const treeRows = host.el.querySelectorAll("[data-tree-node-id]");
+    assert.ok(treeRows.length >= 1);
+
+    // Find disclosure button on first row and click it with stopPropagation
+    const discBtn = treeRows[0].children.find((c) => c.className === "rc-rs-disclosure");
+    assert.ok(discBtn, "Expected outlined disclosure button on parent node");
+    let stopped = false;
+    discBtn.dispatchEvent({ type: "click", stopPropagation: () => { stopped = true; } });
+    assert.equal(stopped, true);
+    assert.equal(selections.length, 0, "Disclosure click must never trigger element selection");
+
+    nw.destroy();
+    host.destroy();
+  });
+});

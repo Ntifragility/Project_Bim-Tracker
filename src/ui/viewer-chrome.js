@@ -16,7 +16,7 @@ import { bindPickingPolicy } from './picking-policy.js';
 
 import * as OBC from '@thatopen/components';
 import * as THREE from 'three';
-import { createRibbon, createXyzTriad, createReviztoToolbar, createNavisworksWorkspace } from 'ribbon-chrome';
+import { createRibbon, createXyzTriad, createReviztoToolbar, createNavisworksWorkspace, createRightSidebarHost } from 'ribbon-chrome';
 import { mountChunkedBundlePanel, mountPerfHud, mountViewpointsPanel, elementKeysToModelIdMap, makeElementKey } from 'viewer-core';
 import { createTrayRibbonDef } from './tray-adapter.js';
 
@@ -375,22 +375,88 @@ export function initViewerChrome(ctx, dom, api) {
       }
     });
 
-    // Saved Viewpoints floating panel + Ctrl+Shift+V toggle
+    // Unified Navisworks-style right sidebar host (Cable Tray only: Selection Tree, Find Tags, Saved Viewpoints)
+    const rightSidebarHost = dom.container
+      ? createRightSidebarHost({
+          host: document.body,
+          defaultWidth: 330,
+          minWidth: 260,
+          maxWidth: 560,
+          onResize: () => {
+            if (ctx.world?.renderer?.resize) ctx.world.renderer.resize();
+          },
+          onClose: () => api.refreshRibbon?.(),
+        })
+      : null;
+    api.rightSidebarHost = rightSidebarHost;
+
+    // Attach Find Tags into the shared right sidebar host
+    if (rightSidebarHost && api.tagFinder?.attachToHost) {
+      api.tagFinder.attachToHost(rightSidebarHost);
+    }
+
+    // Saved Viewpoints hosted inside the shared right sidebar + Ctrl+Shift+V toggle
     if (dom.container && ctx.engine?.viewpoints) {
-      const vpPanel = mountViewpointsPanel(dom.container, ctx.engine.viewpoints, {
+      let vpPanel = null;
+      let vpPane = null;
+      if (rightSidebarHost) {
+        vpPane = rightSidebarHost.registerPane('viewpoints', {
+          title: 'Saved Viewpoints',
+          countText: `(${ctx.engine.viewpoints.getState?.()?.count ?? 0})`,
+          onShow: () => {
+            vpPanel?.open({ silent: true });
+            api.refreshRibbon?.();
+          },
+          onHide: () => {
+            vpPanel?.close({ silent: true });
+            api.refreshRibbon?.();
+          },
+        });
+      }
+      vpPanel = mountViewpointsPanel(dom.container, ctx.engine.viewpoints, {
         chunkedManager: api.chunkedPanel?.manager,
-        onOpenChange: () => api.refreshRibbon?.(),
+        showSavePill: false,
+        mountTarget: vpPane?.paneEl || null,
+        hosted: Boolean(vpPane),
+        onCountChange: (count) => vpPane?.setTitle('Saved Viewpoints', `(${count})`),
+        onOpenChange: (open) => {
+          if (rightSidebarHost) {
+            if (open) rightSidebarHost.activate('viewpoints');
+            else if (rightSidebarHost.getActiveId() === 'viewpoints') rightSidebarHost.close();
+          }
+          api.refreshRibbon?.();
+        },
       });
+      if (vpPane && vpPanel.getHeaderControls) {
+        vpPane.setActions(vpPanel.getHeaderControls());
+      }
       api.viewpointsPanel = vpPanel;
-      api.toggleViewpointsPanel = () => vpPanel.toggle();
-      const onViewpointsKeyDown = (ev) => {
-        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'v') {
-          ev.preventDefault();
+      api.toggleViewpointsPanel = () => {
+        if (rightSidebarHost) {
+          if (rightSidebarHost.getActiveId() === 'viewpoints' && rightSidebarHost.isOpen()) {
+            rightSidebarHost.close();
+          } else {
+            rightSidebarHost.activate('viewpoints');
+          }
+        } else {
           vpPanel.toggle();
         }
       };
+      const onViewpointsKeyDown = (ev) => {
+        const t = ev.target;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) {
+          return;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'v') {
+          ev.preventDefault();
+          api.toggleViewpointsPanel();
+        }
+      };
       window.addEventListener('keydown', onViewpointsKeyDown);
-      api.disposeViewpointsShortcut = () => window.removeEventListener('keydown', onViewpointsKeyDown);
+      api.disposeViewpointsShortcut = () => {
+        window.removeEventListener('keydown', onViewpointsKeyDown);
+        rightSidebarHost?.destroy?.();
+      };
     }
 
     // Navisworks Selection Tree (Right-docked opposite Properties) + Find Items + Select Same
@@ -430,6 +496,7 @@ export function initViewerChrome(ctx, dom, api) {
       const navisworks = createNavisworksWorkspace({
         host: document.body,
         inspector: ctx.engine.modelIndex,
+        rightSidebarHost,
         customTree: {
           enabled: true,
           defaultGroupBy: [

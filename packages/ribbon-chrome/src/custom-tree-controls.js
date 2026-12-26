@@ -174,8 +174,8 @@ export function createCustomTreeControls({
   const root = doc.createElement("div");
   root.id = "nw-custom-tree-controls";
   root.style.cssText =
-    "display:none;flex-direction:column;gap:6px;padding:6px 10px;border-bottom:1px solid #1e293b;" +
-    "background:#0b1220;flex-shrink:0;font-size:11px;color:#cbd5e1;";
+    "display:none;flex-direction:column;gap:5px;padding:6px 8px;border-bottom:1px solid var(--rs-border,#1e293b);" +
+    "background:var(--rs-chrome,#0b1220);flex-shrink:0;font-size:11.5px;color:var(--rs-text,#cbd5e1);max-height:42vh;overflow-y:auto;";
 
   // Escape inside custom dropdowns/inputs closes/blurs without leaking to viewer Escape
   root.addEventListener("keydown", (e) => {
@@ -270,25 +270,27 @@ export function createCustomTreeControls({
   // Summary & Bulk Actions
   const summaryLine = doc.createElement("div");
   summaryLine.id = "nw-custom-summary";
-  summaryLine.style.cssText = "font-size:11px;color:#94a3b8;font-family:monospace;";
+  summaryLine.style.cssText = "font-size:11px;color:var(--rs-muted,#94a3b8);font-variant-numeric:tabular-nums;";
   summaryLine.textContent = "0 matches · 0 selected";
 
   const bulkRow = doc.createElement("div");
-  bulkRow.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
+  bulkRow.style.cssText = "display:flex;gap:4px;flex-wrap:wrap;";
   const btnSelectMatches = doc.createElement("button");
   btnSelectMatches.type = "button";
   btnSelectMatches.id = "nw-custom-select-matches";
   btnSelectMatches.textContent = "Select matches";
+  btnSelectMatches.className = "rc-rs-btn";
   btnSelectMatches.style.cssText =
-    "flex:1;min-width:110px;background:#0284c7;color:#f8fafc;border:none;border-radius:4px;padding:4px 8px;font-size:11px;font-weight:600;cursor:pointer;";
+    "flex:1;min-width:100px;background:var(--rs-btn-bg,#0284c7);color:var(--rs-text,#f8fafc);border:1px solid var(--rs-border,#334155);border-radius:0;padding:3px 8px;font-size:11.5px;font-weight:500;cursor:pointer;";
   btnSelectMatches.addEventListener("click", () => onSelectMatches());
 
   const btnIsolateMatches = doc.createElement("button");
   btnIsolateMatches.type = "button";
   btnIsolateMatches.id = "nw-custom-isolate-matches";
   btnIsolateMatches.textContent = "Isolate matches";
+  btnIsolateMatches.className = "rc-rs-btn";
   btnIsolateMatches.style.cssText =
-    "flex:1;min-width:110px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:4px 8px;font-size:11px;font-weight:600;cursor:pointer;";
+    "flex:1;min-width:100px;background:var(--rs-btn-bg,#1e293b);color:var(--rs-text,#e2e8f0);border:1px solid var(--rs-border,#475569);border-radius:0;padding:3px 8px;font-size:11.5px;font-weight:500;cursor:pointer;";
   btnIsolateMatches.addEventListener("click", () => onIsolateMatches());
   bulkRow.append(btnSelectMatches, btnIsolateMatches);
 

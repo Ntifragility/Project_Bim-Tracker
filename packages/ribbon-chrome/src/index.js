@@ -16,3 +16,4 @@ export {
 } from './revizto-toolbar.js';
 export { createSharedModelTab } from './shared-model-tab.js';
 export { createNavisworksWorkspace } from './navisworks-panels.js';
+export { createRightSidebarHost, RS_SVG_ICONS } from './right-sidebar-host.js';
