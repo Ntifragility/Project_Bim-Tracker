@@ -1000,8 +1000,6 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     listHeader.style.cssText =
       'display:grid;grid-template-columns:1.25fr 0.9fr 1fr;gap:6px;padding:4px 6px;' +
       'font-size:10.5px;font-weight:700;color:var(--rs-muted);border-bottom:1px solid var(--rs-border);background:var(--rs-chrome);text-transform:uppercase;flex-shrink:0;';
-    planoWrap.style.color = 'var(--rs-muted)';
-    subTipoWrap.style.color = 'var(--rs-muted)';
     listEl.className = 'rc-rs-scroll';
     listEl.style.cssText = 'flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:1px;';
     footerHint.style.cssText = 'font-size:10.5px;color:var(--rs-muted);text-align:center;padding-top:2px;flex-shrink:0;';
