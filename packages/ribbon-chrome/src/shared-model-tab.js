@@ -117,7 +117,7 @@ export function createSharedModelTab({
             {
               id: ids.saveViewpoint || `${prefix}.save-viewpoint`,
               label: 'Save View',
-              icon: 'views',
+              icon: 'save-viewpoint',
               size: 'small',
               keytip: keytips.saveViewpoint || 'MVS',
               tooltip: 'Save current camera viewpoint (1-click)',
