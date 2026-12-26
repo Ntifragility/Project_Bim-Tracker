@@ -83,6 +83,7 @@ export {
   normalizeFieldRef,
   resolveFieldValuesForRecord,
   buildCustomFieldCatalog,
+  inheritParentAggregateProperties,
   parseNativeLengthFilterToMm,
   parseTypedNumericFilter,
 } from "./native-property-resolver.js";

@@ -366,4 +366,119 @@ describe("Native IFC property coverage & field resolution (N1-N5)", () => {
     assert.equal(res.nodes[1].label, "HD-2");
     assert.deepEqual(res.nodes[1].elementKeys, ["B:100"]);
   });
+
+  it("N7: aggregated 3D child inherits parent Revizto/Revit Psets (Other, Dimensions, General) while keeping child tags and child values first", async () => {
+    const parentRaw = {
+      _category: { value: "IFCBUILDINGELEMENTPART" },
+      Name: { value: "BANDEJA - Horizontal_Bend_90" },
+      GlobalId: { value: "PARENT-GUID-36959" },
+      IsDefinedBy: [
+        {
+          _category: { value: "IFCPROPERTYSET" },
+          Name: { value: "Other" },
+          HasProperties: [
+            { Name: { value: "Category" }, NominalValue: { value: "Cable Tray Fittings", type: "IFCTEXT" } },
+            { Name: { value: "Bend or Fitting" }, NominalValue: { value: 2, type: "IFCINTEGER" } },
+            { Name: { value: "Bend Radius Label" }, NominalValue: { value: "1050", type: "IFCTEXT" } },
+            { Name: { value: "Arc Length" }, NominalValue: { value: "1649", type: "IFCTEXT" } },
+            { Name: { value: "Angle 1" }, NominalValue: { value: 45, type: "IFCPLANEANGLEMEASURE" } },
+          ],
+        },
+        {
+          _category: { value: "IFCPROPERTYSET" },
+          Name: { value: "Dimensions" },
+          HasProperties: [
+            { Name: { value: "Size" }, NominalValue: { value: "900x100-900x100", type: "IFCTEXT" } },
+            { Name: { value: "Rung Space" }, NominalValue: { value: "229", type: "IFCTEXT" } },
+            { Name: { value: "Angle" }, NominalValue: { value: 89.9999999999, type: "IFCPLANEANGLEMEASURE" } },
+          ],
+        },
+      ],
+    };
+
+    const childRaw = {
+      _category: { value: "IFCBUILDINGELEMENTPART" },
+      Name: { value: "BANDEJA - Horizontal_Bend_90" },
+      GlobalId: { value: "CHILD-GUID-37102" },
+      IsDefinedBy: [
+        {
+          _category: { value: "IFCPROPERTYSET" },
+          Name: { value: "Other" },
+          HasProperties: [
+            { Name: { value: "Category" }, NominalValue: { value: "Cable Tray Fittings", type: "IFCTEXT" } },
+            { Name: { value: "Family Name" }, NominalValue: { value: "BANDEJA - Horizontal_Bend_90", type: "IFCTEXT" } },
+          ],
+        },
+      ],
+    };
+
+    const fakeModel = {
+      modelId: "P22114",
+      name: "P22114.ifc",
+      async getSpatialStructure() {
+        return {
+          category: "IFCPROJECT",
+          children: [
+            {
+              category: "IFCBUILDINGSTOREY",
+              localId: 10,
+              name: "Level 1",
+              children: [
+                {
+                  category: "IFCBUILDINGELEMENTPART",
+                  localId: 36959,
+                  name: "BANDEJA - Horizontal_Bend_90",
+                  children: [
+                    {
+                      category: "IFCBUILDINGELEMENTPART",
+                      localId: 37102,
+                      name: "BANDEJA - Horizontal_Bend_90",
+                      children: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+      },
+      async getItemsData(ids) {
+        return ids.map((id) => (id === 36959 ? parentRaw : id === 37102 ? childRaw : {}));
+      },
+      async getBoxes(ids) {
+        return ids.map(() => null);
+      },
+    };
+
+    const idx = createModelPropertyIndex();
+    idx.setOverlayPropertiesProvider((mId, lid) =>
+      lid === 37102 ? { CCP_TRAY_SYSTEM: { PLANO: "LY-011", "UNIQUE TAG": "PT4.02.04" } } : null,
+    );
+    await idx.indexModel(fakeModel, { modelId: "P22114", modelName: "P22114.ifc" });
+
+    // Parent chain lookup works for Properties sidebar
+    assert.deepEqual(idx.getParentElementChain?.("P22114", 37102), [36959]);
+
+    // Combined filter: parent's Other.Arc Length + child's CCP_TRAY_SYSTEM.PLANO matches child 37102!
+    const combined = idx.getCustomTree({
+      rules: [
+        { namespace: "native", origin: "instance", category: "Other", property: "Arc Length", condition: "=", value: "1649" },
+        { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "PLANO", condition: "=", value: "LY-011" },
+      ],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(combined.matchKeys, ["P22114:37102"]);
+
+    // Parent's Dimensions.Size also inherited onto 37102
+    const sizeMatch = idx.getCustomTree({
+      rules: [
+        { namespace: "native", origin: "instance", category: "Dimensions", property: "Size", condition: "=", value: "900x100-900x100" },
+        { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "UNIQUE TAG", condition: "=", value: "PT4.02.04" },
+      ],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.deepEqual(sizeMatch.matchKeys, ["P22114:37102"]);
+  });
 });

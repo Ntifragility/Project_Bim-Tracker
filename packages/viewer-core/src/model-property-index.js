@@ -17,7 +17,7 @@ import {
   computeSelectSamePresets,
 } from "./navisworks-query.js";
 import { buildCustomTree, suggestCustomFieldValues } from "./custom-tree.js";
-import { buildCustomFieldCatalog } from "./native-property-resolver.js";
+import { buildCustomFieldCatalog, inheritParentAggregateProperties } from "./native-property-resolver.js";
 
 const BATCH_SIZE = 400;
 const SAVED_SETS_STORAGE_KEY = "covillaf:navisworksSavedSets:v1";
@@ -42,9 +42,18 @@ function savePersistedSets(sets) {
   }
 }
 
-function collectSpatialStoreyMap(node, currentStorey = "", storeyById = new Map(), allIds = new Set()) {
+function collectSpatialStoreyMap(
+  node,
+  currentStorey = "",
+  storeyById = new Map(),
+  allIds = new Set(),
+  parentElementId = null,
+  parentElementById = new Map(),
+  inheritedCat = "",
+) {
   if (!node || typeof node !== "object") return;
-  const cat = String(unwrapIfcValue(node.category) || "").trim().toUpperCase();
+  const ownCat = String(unwrapIfcValue(node.category) || "").trim().toUpperCase();
+  const cat = ownCat || inheritedCat;
   const localId = Number(unwrapIfcValue(node.localId));
   const rawName = String(unwrapIfcValue(node.name) || "").trim();
 
@@ -53,16 +62,24 @@ function collectSpatialStoreyMap(node, currentStorey = "", storeyById = new Map(
     nextStorey = rawName || (Number.isFinite(localId) ? `Storey #${localId}` : "Storey");
   }
 
-  if (Number.isFinite(localId) && localId > 0 && !isSpatialContainerCategory(cat)) {
+  const isSpatial = isSpatialContainerCategory(cat);
+  let nextParentElementId = isSpatial ? null : parentElementId;
+  if (Number.isFinite(localId) && localId > 0 && !isSpatial) {
     allIds.add(localId);
     if (nextStorey && !storeyById.has(localId)) {
       storeyById.set(localId, nextStorey);
     }
+    if (parentElementId !== null && parentElementId !== localId && !parentElementById.has(localId)) {
+      parentElementById.set(localId, parentElementId);
+    }
+    nextParentElementId = localId;
   }
 
+  // Category wrapper nodes (localId == null, ownCat != "") pass ownCat down to their direct children
+  const childInheritedCat = !Number.isFinite(localId) || localId <= 0 ? ownCat : "";
   if (Array.isArray(node.children)) {
     for (const child of node.children) {
-      collectSpatialStoreyMap(child, nextStorey, storeyById, allIds);
+      collectSpatialStoreyMap(child, nextStorey, storeyById, allIds, nextParentElementId, parentElementById, childInheritedCat);
     }
   }
 }
@@ -107,11 +124,12 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
   async function discoverCandidateLocalIds(model) {
     const storeyById = new Map();
     const candidateSet = new Set();
+    const parentElementById = new Map();
 
     if (typeof model?.getSpatialStructure === "function") {
       try {
         const tree = await model.getSpatialStructure();
-        collectSpatialStoreyMap(tree, "", storeyById, candidateSet);
+        collectSpatialStoreyMap(tree, "", storeyById, candidateSet, null, parentElementById);
       } catch {
         /* spatial structure optional on raw chunks */
       }
@@ -174,6 +192,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     return {
       localIds: Array.from(candidateSet).sort((a, b) => a - b),
       storeyById,
+      parentElementById,
     };
   }
 
@@ -222,19 +241,21 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
       indexedCount: 0,
       totalCount: 0,
       records: new Map(),
+      parentElementById: new Map(),
       generation: gen,
     };
     modelsMap.set(modelId, entry);
     emitChange();
 
     try {
-      const [{ localIds, storeyById }, projectLengthUnit] = await Promise.all([
+      const [{ localIds, storeyById, parentElementById }, projectLengthUnit] = await Promise.all([
         discoverCandidateLocalIds(model),
         detectProjectLengthUnit(model),
       ]);
       if (modelsMap.get(modelId)?.generation !== gen) return null;
 
       entry.totalCount = localIds.length;
+      entry.parentElementById = parentElementById || new Map();
 
       for (let offset = 0; offset < localIds.length; offset += BATCH_SIZE) {
         if (modelsMap.get(modelId)?.generation !== gen) return null;
@@ -304,6 +325,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
       }
 
       if (modelsMap.get(modelId)?.generation === gen) {
+        inheritParentAggregateProperties(entry.records, entry.parentElementById);
         entry.status = "ready";
         emitChange();
       }
@@ -311,6 +333,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     } catch (err) {
       console.warn(`[ModelPropertyIndex] Failed indexing model ${modelId}:`, err);
       if (modelsMap.get(modelId)?.generation === gen) {
+        inheritParentAggregateProperties(entry.records, entry.parentElementById);
         entry.status = "ready";
         emitChange();
       }
@@ -635,6 +658,21 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     return catalog;
   }
 
+  function getParentElementChain(modelId, localId) {
+    const entry = modelsMap.get(String(modelId));
+    const pMap = entry?.parentElementById;
+    if (!pMap || pMap.size === 0) return [];
+    const chain = [];
+    const visited = new Set([Number(localId)]);
+    let cur = pMap.get(Number(localId));
+    while (cur !== undefined && cur !== null && !visited.has(cur) && chain.length < 4) {
+      visited.add(cur);
+      chain.push(cur);
+      cur = pMap.get(cur);
+    }
+    return chain;
+  }
+
   function getRevision() {
     return indexRevision;
   }
@@ -650,6 +688,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     getRecords,
     getRecord,
     getRecordByKey,
+    getParentElementChain,
     getStatus,
     getRevision,
     getTree,

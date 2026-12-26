@@ -761,3 +761,86 @@ export function buildCustomFieldCatalog(records = []) {
 
   return Array.from(fieldsMap.values());
 }
+
+/**
+ * Inherits native IFC properties (and missing normalized Pset dimensions) from
+ * aggregated parent elements (IFCRELAGGREGATES / Decomposes) onto their 3D child
+ * elements (e.g. Revizto fitting assemblies where the parent holds Dimensions/Other/General
+ * and the child holds the clickable 3D mesh).
+ *
+ * Child-owned properties always keep precedence; CCP_TRAY_SYSTEM engineering tags
+ * are never inherited from parent elements.
+ */
+export function inheritParentAggregateProperties(recordsMap, parentElementById) {
+  if (!recordsMap || !parentElementById || parentElementById.size === 0) return;
+
+  for (const [childId, childRec] of recordsMap.entries()) {
+    if (!childRec) continue;
+    let curId = parentElementById.get(childId);
+    if (curId === undefined || curId === null) continue;
+
+    const visited = new Set([childId]);
+    const ancestors = [];
+    while (curId !== undefined && curId !== null && !visited.has(curId) && ancestors.length < 4) {
+      visited.add(curId);
+      const pRec = recordsMap.get(curId);
+      if (pRec) ancestors.push(pRec);
+      curId = parentElementById.get(curId);
+    }
+    if (ancestors.length === 0) continue;
+
+    if (!Array.isArray(childRec.nativeProperties)) childRec.nativeProperties = [];
+    const existingSlots = new Set();
+    for (const e of childRec.nativeProperties) {
+      if (e.isBlank) continue;
+      existingSlots.add(`${e.origin}\0${e.psetName.toLowerCase()}\0${e.propertyName.toLowerCase()}`);
+    }
+
+    for (const parentRec of ancestors) {
+      for (const pe of parentRec.nativeProperties || []) {
+        if (pe.isBlank) continue;
+        if (pe.psetName.toUpperCase() === "CCP_TRAY_SYSTEM") continue;
+        const slot = `${pe.origin}\0${pe.psetName.toLowerCase()}\0${pe.propertyName.toLowerCase()}`;
+        if (existingSlots.has(slot)) continue;
+        existingSlots.add(slot);
+        childRec.nativeProperties.push({
+          ...pe,
+          inheritedFromParentId: parentRec.localId,
+        });
+      }
+
+      // Merge non-colliding legacy Psets for Properties tree & legacy consumers
+      for (const [cat, bag] of Object.entries(parentRec.properties || {})) {
+        if (cat === "Identity" || cat === "Dimensions" || cat.toUpperCase() === "CCP_TRAY_SYSTEM") continue;
+        if (!bag || typeof bag !== "object") continue;
+        if (!childRec.properties[cat]) childRec.properties[cat] = {};
+        for (const [k, v] of Object.entries(bag)) {
+          if (!(k in childRec.properties[cat]) && v !== undefined && v !== null && String(v).trim() !== "") {
+            childRec.properties[cat][k] = v;
+          }
+        }
+      }
+
+      // Inherit normalized Pset dimensions if child had none or only bbox estimate
+      if (
+        (childRec.dimensionSource === "none" || childRec.dimensionSource === "bbox") &&
+        parentRec.dimensionSource === "pset" &&
+        parentRec.dimensionsMm
+      ) {
+        childRec.dimensionsMm = {
+          width: childRec.dimensionSource === "none" ? parentRec.dimensionsMm.width : (parentRec.dimensionsMm.width ?? childRec.dimensionsMm.width),
+          height: childRec.dimensionSource === "none" ? parentRec.dimensionsMm.height : (parentRec.dimensionsMm.height ?? childRec.dimensionsMm.height),
+          length: childRec.dimensionSource === "none" ? parentRec.dimensionsMm.length : (parentRec.dimensionsMm.length ?? childRec.dimensionsMm.length),
+          diameter: childRec.dimensionSource === "none" ? parentRec.dimensionsMm.diameter : (parentRec.dimensionsMm.diameter ?? childRec.dimensionsMm.diameter),
+        };
+        childRec.dimensionSource = "pset";
+        if (parentRec.properties?.Dimensions) {
+          childRec.properties.Dimensions = {
+            ...parentRec.properties.Dimensions,
+            ...(childRec.properties.Dimensions || {}),
+          };
+        }
+      }
+    }
+  }
+}

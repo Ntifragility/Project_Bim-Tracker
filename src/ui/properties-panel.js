@@ -156,7 +156,11 @@ export function initPropertiesPanel(ctx, dom, api) {
         originsByProp.get(lower).add(item.origin || 'Instance');
       }
 
-      const existingRows = Array.isArray(parameters[group.name]) ? parameters[group.name] : null;
+      const existingRows = Array.isArray(parameters[group.name])
+        ? (group.name === 'Dimensions'
+            ? parameters[group.name].filter((r) => r.value !== '-' && r.value !== '')
+            : parameters[group.name])
+        : null;
       const existingNames = new Set((existingRows || []).map((r) => String(r.name || '').toLowerCase()));
 
       const nativeRows = rawItems.map((item) => {
@@ -465,12 +469,17 @@ export function initPropertiesPanel(ctx, dom, api) {
   }
 
   async function displayElementPropertiesModern(model, localId, modelName, current) {
-    const results = await model.getItemsData([localId], {
+    const modelId = model.modelId || model.uuid;
+    const parentIds = ctx.engine?.modelIndex?.getParentElementChain?.(modelId, localId) || [];
+    const queryIds = [localId, ...parentIds];
+
+    const results = await model.getItemsData(queryIds, {
       attributesDefault: true,
       relations: {
         IsDefinedBy: { attributes: true, relations: true },
         IsTypedBy: { attributes: true, relations: true },
         DefinesOccurrence: { attributes: true, relations: true },
+        Decomposes: { attributes: true, relations: false },
         ContainedInStructure: { attributes: true, relations: false },
         HasAssociations: { attributes: true, relations: true },
       },
@@ -479,6 +488,37 @@ export function initPropertiesPanel(ctx, dom, api) {
     if (!current()) return;
     const itemData = results?.[0];
     if (!itemData) throw new Error(`No IFC data found for local ID ${localId}.`);
+    const parentDataList = Array.isArray(results) ? results.slice(1).filter(Boolean) : [];
+
+    // Fallback when modelIndex hasn't finished indexing yet: follow Decomposes directly
+    if (parentDataList.length === 0 && Array.isArray(itemData.Decomposes)) {
+      const SPATIAL = new Set(['IFCPROJECT', 'IFCSITE', 'IFCBUILDING', 'IFCBUILDINGSTOREY', 'IFCSPACE']);
+      const fallbackParentIds = [];
+      for (const rel of itemData.Decomposes) {
+        const pid = Number(unwrapItemValue(rel?._localId));
+        const pcat = String(unwrapItemValue(rel?._category) || '').trim().toUpperCase();
+        if (Number.isFinite(pid) && pid > 0 && pid !== Number(localId) && !SPATIAL.has(pcat)) {
+          fallbackParentIds.push(pid);
+        }
+      }
+      if (fallbackParentIds.length > 0) {
+        try {
+          const pRes = await model.getItemsData(fallbackParentIds, {
+            attributesDefault: true,
+            relations: {
+              IsDefinedBy: { attributes: true, relations: true },
+              IsTypedBy: { attributes: true, relations: true },
+              DefinesOccurrence: { attributes: true, relations: true },
+            },
+            relationsDefault: { attributes: false, relations: false },
+          });
+          if (!current()) return;
+          if (Array.isArray(pRes)) parentDataList.push(...pRes.filter(Boolean));
+        } catch {
+          /* fallback optional */
+        }
+      }
+    }
 
     const name = unwrapItemValue(itemData.Name);
     const globalId = unwrapItemValue(itemData.GlobalId ?? itemData._guid);
@@ -510,6 +550,38 @@ export function initPropertiesPanel(ctx, dom, api) {
 
     const groups = new Map();
     collectModernPropertySets(itemData, groups);
+
+    // Inherit parent-aggregate Psets (IFCRELAGGREGATES / Revizto assemblies) without overwriting child values
+    for (const parentData of parentDataList) {
+      const parentGroups = new Map();
+      collectModernPropertySets(parentData, parentGroups);
+      for (const [gKey, pGroup] of parentGroups.entries()) {
+        if (!pGroup?.name || pGroup.name.trim().toUpperCase() === 'CCP_TRAY_SYSTEM') continue;
+        if (!groups.has(gKey)) {
+          groups.set(gKey, {
+            name: pGroup.name,
+            entries: { ...pGroup.entries },
+            originEntries: [...(pGroup.originEntries || [])],
+            seenOriginKeys: new Set(pGroup.seenOriginKeys || []),
+            isQuantity: pGroup.isQuantity,
+          });
+          continue;
+        }
+        const target = groups.get(gKey);
+        const existingLower = new Set((target.originEntries || []).map((e) => String(e.name || '').toLowerCase()));
+        for (const item of pGroup.originEntries || []) {
+          const lower = String(item.name || '').toLowerCase();
+          if (!existingLower.has(lower)) {
+            existingLower.add(lower);
+            target.originEntries.push(item);
+            if (!(item.name in target.entries)) target.entries[item.name] = item.value;
+          } else if (pGroup.name === 'ElementId' && String(target.entries[item.name]) !== String(item.value)) {
+            target.originEntries.push({ name: `${item.name} (Parent)`, value: item.value, origin: 'Parent' });
+          }
+        }
+      }
+    }
+
     groups.forEach(({ name: groupName, entries, isQuantity }) => {
       renderPsetGroup(groupName, entries, isQuantity);
     });
