@@ -5,7 +5,11 @@
 
 import { computePerfHudTopOffset } from "./perf-hud.js";
 
-export function mountViewpointsPanel(container, controller, { chunkedManager = null, onOpenChange = null } = {}) {
+export function mountViewpointsPanel(
+  container,
+  controller,
+  { chunkedManager = null, onOpenChange = null, showSavePill = false } = {},
+) {
   if (!container || !controller || typeof document === "undefined") {
     return {
       open() {},
@@ -63,15 +67,17 @@ export function mountViewpointsPanel(container, controller, { chunkedManager = n
 
   const stopProp = (e) => e.stopPropagation();
 
-  // Always-visible Revizto-style quick-capture pill in top-right of viewport:
-  // [ Camera+ Save Viewpoint ] [ Viewpoints (N) ▾ ]
+  // Optional floating pill in top-right of viewport:
+  // By default, Save View and Saved Viewpoints live in the main Ribbon (Model -> VIEWS),
+  // so this floating pill stays hidden unless chunked-bundle Load Area controls are active
+  // (or showSavePill is explicitly enabled).
   const quickPill = document.createElement("div");
   quickPill.className = "vc-viewpoints-pill";
   quickPill.style.cssText = [
     "position:absolute",
     "top:128px",
     "right:14px",
-    "display:flex",
+    `display:${showSavePill ? "flex" : "none"}`,
     "align-items:center",
     "gap:2px",
     "background:rgba(16,19,25,0.92)",
@@ -85,8 +91,13 @@ export function mountViewpointsPanel(container, controller, { chunkedManager = n
     "z-index:107",
   ].join(";");
 
+  const areaBorderStyle = showSavePill
+    ? "padding-right:4px;margin-right:2px;border-right:1px solid rgba(148,163,184,0.22);"
+    : "";
+  const saveControlsDisplay = showSavePill ? "flex" : "none";
+
   quickPill.innerHTML = `
-    <div data-vp-area-wrap style="display:none;align-items:center;gap:3px;padding-right:4px;margin-right:2px;border-right:1px solid rgba(148,163,184,0.22);">
+    <div data-vp-area-wrap style="display:none;align-items:center;gap:3px;${areaBorderStyle}">
       <button type="button" data-vp-load-area title="Load & pin all chunks within radius around your current view" style="display:flex;align-items:center;gap:4px;background:#0f766e;border:none;color:#ffffff;border-radius:6px;padding:5px 9px;font-weight:600;cursor:pointer;white-space:nowrap;">
         <span data-vp-load-area-label>Load Area</span>
       </button>
@@ -98,11 +109,11 @@ export function mountViewpointsPanel(container, controller, { chunkedManager = n
       </select>
       <button type="button" data-vp-clear-area title="Unload pinned area chunks (keep Principal)" style="display:none;background:rgba(51,65,85,0.75);border:1px solid rgba(148,163,184,0.25);color:#cbd5e1;border-radius:5px;padding:4px 7px;font-size:11px;cursor:pointer;white-space:nowrap;">Clear</button>
     </div>
-    <button type="button" data-vp-quick-save title="Save Viewpoint (1-click)" style="display:flex;align-items:center;gap:5px;background:#2563eb;border:none;color:#ffffff;border-radius:6px;padding:5px 9px;font-weight:600;cursor:pointer;white-space:nowrap;">
+    <button type="button" data-vp-quick-save title="Save Viewpoint (1-click)" style="display:${saveControlsDisplay};align-items:center;gap:5px;background:#2563eb;border:none;color:#ffffff;border-radius:6px;padding:5px 9px;font-weight:600;cursor:pointer;white-space:nowrap;">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/><line x1="12" y1="10" x2="12" y2="16"/><line x1="9" y1="13" x2="15" y2="13"/></svg>
       <span data-vp-quick-label>Save View</span>
     </button>
-    <button type="button" data-vp-toggle title="Saved Viewpoints (Ctrl+Shift+V)" style="display:flex;align-items:center;gap:4px;background:transparent;border:none;color:#e2e8f0;border-radius:6px;padding:5px 8px;font-weight:500;cursor:pointer;white-space:nowrap;">
+    <button type="button" data-vp-toggle title="Saved Viewpoints (Ctrl+Shift+V)" style="display:${saveControlsDisplay};align-items:center;gap:4px;background:transparent;border:none;color:#e2e8f0;border-radius:6px;padding:5px 8px;font-weight:500;cursor:pointer;white-space:nowrap;">
       <span data-vp-pill-count>0</span>
       <span style="font-size:10px;opacity:0.75;">▾</span>
     </button>
@@ -112,6 +123,11 @@ export function mountViewpointsPanel(container, controller, { chunkedManager = n
     quickPill.addEventListener(evt, stopProp);
   }
   container.appendChild(quickPill);
+
+  let chunkedActive = false;
+  function isQuickPillVisible() {
+    return Boolean(showSavePill || chunkedActive);
+  }
 
   function syncTopOffset() {
     try {
@@ -125,7 +141,7 @@ export function mountViewpointsPanel(container, controller, { chunkedManager = n
         gapPx: 10,
       });
       quickPill.style.top = `${topPx}px`;
-      root.style.top = `${topPx + 42}px`;
+      root.style.top = `${isQuickPillVisible() ? topPx + 42 : topPx}px`;
     } catch { /* headless */ }
   }
   syncTopOffset();
@@ -151,7 +167,10 @@ export function mountViewpointsPanel(container, controller, { chunkedManager = n
 
   let areaBusy = false;
   function syncChunkedState(st) {
-    if (!st || !st.active) {
+    chunkedActive = Boolean(st && st.active);
+    quickPill.style.display = isQuickPillVisible() ? "flex" : "none";
+    syncTopOffset();
+    if (!chunkedActive) {
       areaWrap.style.display = "none";
       return;
     }
