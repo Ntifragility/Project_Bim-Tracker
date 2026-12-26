@@ -13,6 +13,7 @@ import {
   UNASSIGNED_FILTER,
   getDistinctPropertyValues,
   filterTaggedItems,
+  indexedTagItems,
   buildModelIdMapFromItems,
   groupItemsByField,
   toggleItemsInSelectionMap,
@@ -56,7 +57,7 @@ export function initTagFinderPanel(ctx, dom, api) {
   const titleWrap = document.createElement('div');
   titleWrap.style.cssText = 'display:flex;align-items:center;gap:6px;';
   const titleEl = document.createElement('strong');
-  titleEl.textContent = 'Buscador de TAGs';
+  titleEl.textContent = 'Find Tags';
   titleEl.style.cssText = 'font-size:12px;color:#f8fafc;letter-spacing:0.2px;';
   const countBadge = document.createElement('span');
   countBadge.style.cssText =
@@ -195,7 +196,7 @@ export function initTagFinderPanel(ctx, dom, api) {
 
   function getAllSearchableItems() {
     if (typeof api.getAllAnnotatedElements === 'function') {
-      return api.getAllAnnotatedElements();
+      return indexedTagItems(ctx.engine?.modelIndex, api.getAllAnnotatedElements());
     }
     const byKey = new Map();
     const effective = api.getEffectiveTaggedElements?.() || [];
@@ -463,6 +464,7 @@ export function initTagFinderPanel(ctx, dom, api) {
       const baseBorder = isSelected ? 'rgba(56,189,248,0.55)' : 'transparent';
       const row = document.createElement('div');
       row.dataset.tagRow = 'search';
+      row.dataset.modelId = item.modelId;
       row.dataset.localId = String(item.localId);
       row.dataset.selected = isSelected ? 'true' : 'false';
       row.style.cssText =
@@ -636,8 +638,7 @@ export function initTagFinderPanel(ctx, dom, api) {
     searchInput.focus();
   });
   btnClose.addEventListener('click', () => {
-    isOpen = false;
-    render();
+    finderApi.close();
   });
 
   btnSelectAll.addEventListener('click', async () => {
@@ -678,8 +679,10 @@ export function initTagFinderPanel(ctx, dom, api) {
   const finderApi = {
     open(mode = null) {
       if (mode === 'tree' || mode === 'search') viewMode = mode;
+      api.navisworks?.closeTree?.();
       isOpen = true;
       render();
+      api.refreshRibbon?.();
       if (viewMode === 'family') return;
       searchInput.focus();
       searchInput.select();
@@ -687,6 +690,11 @@ export function initTagFinderPanel(ctx, dom, api) {
     close() {
       isOpen = false;
       render();
+      api.refreshRibbon?.();
+    },
+    toggleSearch() {
+      if (isOpen && viewMode === 'search') this.close();
+      else this.open('search');
     },
     toggle() {
       if (isOpen) this.close();

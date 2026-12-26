@@ -297,6 +297,18 @@ export function initViewerChrome(ctx, dom, api) {
     // The ribbon joins the guard list: it is an overlay after setupRibbonShell
     // moves the control subtrees into it (same nodes, new parent).
     const ribbonEl = document.getElementById('ribbon');
+    let toolbarObserver;
+    // The viewport fills the app behind the ribbon. Keep its floating toolbar
+    // below the actual ribbon edge, including collapsed and wrapped layouts.
+    if (ribbonEl && reviztoToolbar?.element && typeof ResizeObserver !== 'undefined') {
+      const positionToolbar = () => {
+        const top = ribbonEl.getBoundingClientRect().bottom - dom.container.getBoundingClientRect().top;
+        reviztoToolbar.element.style.top = `${Math.max(0, top) + 10}px`;
+      };
+      toolbarObserver = new ResizeObserver(positionToolbar);
+      toolbarObserver.observe(ribbonEl);
+      positionToolbar();
+    }
     for (const overlay of [ribbonEl, dom.sidebar, dom.excelPanel, dom.viewerSettingsPanel, dom.viewerContextMenu, reviztoToolbar?.element]) {
       if (!overlay) continue;
       picking.guard(overlay);
@@ -386,7 +398,6 @@ export function initViewerChrome(ctx, dom, api) {
       const projected = new Set();
       ctx.tagAssignments.onChange = () => {
         ctx.engine.modelIndex.refreshOverlayProperties();
-        api.tagFinder?.refresh?.();
       };
       ctx.engine.modelIndex.setOverlayPropertiesProvider((modelId, localId) => {
         const key = makeElementKey(modelId, localId);
@@ -446,10 +457,14 @@ export function initViewerChrome(ctx, dom, api) {
             await ctx.engine.focusOnSelection?.(map);
           }
         },
-        onOpenStateChange: () => api.refreshRibbon?.(),
+        onOpenStateChange: () => {
+          if (api.navisworks?.isTreeOpen?.() && api.tagFinder?.isOpen?.()) api.tagFinder.close();
+          api.refreshRibbon?.();
+        },
       });
 
       api.navisworks = navisworks;
+      const unsubscribeFinder = ctx.engine.modelIndex.onChange(() => api.tagFinder?.refresh?.());
 
       const onNavisworksKeyDown = (ev) => {
         const t = ev.target;
@@ -458,14 +473,18 @@ export function initViewerChrome(ctx, dom, api) {
         }
         if ((ev.ctrlKey || ev.metaKey) && ev.key === 'F12') {
           ev.preventDefault();
-          navisworks.toggleTree();
+          navisworks.toggleBrowse();
         } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'f') {
           ev.preventDefault();
           navisworks.toggleFind();
         }
       };
       window.addEventListener('keydown', onNavisworksKeyDown);
-      api.disposeNavisworksShortcut = () => window.removeEventListener('keydown', onNavisworksKeyDown);
+      api.disposeNavisworksShortcut = () => {
+        toolbarObserver?.disconnect();
+        unsubscribeFinder();
+        window.removeEventListener('keydown', onNavisworksKeyDown);
+      };
     }
   }
 

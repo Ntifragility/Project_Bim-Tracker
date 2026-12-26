@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { setupMockDom } from './dom-mock.js';
@@ -78,4 +79,35 @@ describe('ribbon-chrome / Navisworks Select & Search ribbon group + panels', () 
 
     ws.destroy();
   });
+});
+
+const searchVector = JSON.parse(readFileSync(new URL('../../../spec/vectors/viewer/select-search.json', import.meta.url)));
+it('opts into five Model commands without changing Conduit', () => {
+  const calls = [];
+  const handlers = Object.fromEntries(['selectionTree','findTags','findItems','selectSame','sets']
+    .map(key => [key, () => calls.push(key)]));
+  const group = createSharedModelTab({prefix:'tray', handlers}).groups[2];
+  const buttons = group.columns.flat();
+  assert.deepEqual(buttons.map(b => b.id), searchVector.order);
+  assert.equal(new Set(buttons.map(b => b.keytip)).size, 5);
+  buttons.forEach(b => b.run());
+  assert.deepEqual(calls, Object.keys(handlers));
+  assert.equal(createSharedModelTab({prefix:'conduit'}).groups[2].columns.flat().length, 3);
+});
+
+it('Sets shares one panel and restores browsing mode without selecting', () => {
+  const {doc} = setupMockDom();
+  const ws = createNavisworksWorkspace({host:doc.body, inspector:createModelPropertyIndex(),
+    onSelectKeys:()=>assert.fail('navigation changed selection')});
+  const mode = doc.getElementById('nw-tree-mode-select');
+  const modes = [];
+  for (const action of [()=>ws.toggleTree(),()=>ws.toggleSets(),()=>ws.openTree('properties'),()=>ws.toggleSets(),()=>ws.toggleBrowse()]) {
+    action();
+    assert.ok(ws.isTreeOpen());
+    modes.push(mode.value);
+  }
+  assert.deepEqual(modes,searchVector.modes);
+  ws.toggleTree();
+  assert.equal(ws.isTreeOpen(),false);
+  ws.destroy();
 });

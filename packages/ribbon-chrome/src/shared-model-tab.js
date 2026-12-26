@@ -154,6 +154,16 @@ export function createSharedModelTab({
             },
           ],
           [
+            ...(handlers.findTags ? [{
+              id: ids.findTags || `${prefix}.model-find-tags`,
+              label: 'Find Tags',
+              icon: 'tag',
+              size: 'small',
+              keytip: keytips.findTags || 'MNQ',
+              tooltip: 'Search engineering tags, systems, PLANO and SUB_TIPO (Ctrl+F)',
+              active: active.findTags,
+              run: handlers.findTags,
+            }] : []),
             {
               id: ids.findItems || `${prefix}.find-items`,
               label: 'Find Items',
@@ -178,6 +188,16 @@ export function createSharedModelTab({
               run: handlers.selectSame || (() => {}),
             },
           ],
+          ...(handlers.sets ? [[{
+            id: ids.sets || `${prefix}.sets`,
+            label: 'Sets',
+            icon: 'metadata',
+            size: 'big',
+            keytip: keytips.sets || 'MNG',
+            tooltip: 'Open saved selections and searches in the Selection Tree',
+            active: active.sets,
+            run: handlers.sets,
+          }]] : []),
         ],
       },
       {

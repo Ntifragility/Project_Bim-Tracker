@@ -82,6 +82,9 @@ export function createNavisworksWorkspace({
       openTree() {},
       closeTree() {},
       toggleTree() {},
+      toggleBrowse() {},
+      toggleSets() {},
+      isSetsOpen: () => false,
       openFind() {},
       closeFind() {},
       toggleFind() {},
@@ -659,7 +662,11 @@ export function createNavisworksWorkspace({
       lastCustomResult = res;
       return res;
     }
-    const nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+    let nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+    if (treeMode === "sets" && treeFilter.trim()) {
+      const term = treeFilter.trim().toLowerCase();
+      nodes = nodes.filter(node => node.label.toLowerCase().includes(term));
+    }
     return { revision: 0, nodes, matchKeys: [], issues: [], indexing: false };
   }
 
@@ -689,7 +696,8 @@ export function createNavisworksWorkspace({
 
     const isCustom = treeMode === "custom" && Boolean(customControls);
     customControls?.setVisible(isCustom);
-    treeFilterInput.placeholder = isCustom
+    btnExpandTop.hidden = btnCollapseAll.hidden = treeMode === "sets";
+    treeFilterInput.placeholder = treeMode === "sets" ? "Filter saved sets by name…" : isCustom
       ? "Search within matches…"
       : "Quick filter family, 200 mm, storey...";
 
@@ -716,7 +724,7 @@ export function createNavisworksWorkspace({
           : isCustom
             ? "0 matches for the current filters."
             : treeMode === "sets"
-              ? "No saved Search Sets or Selection Sets yet. Save one from Find Items or '+ Set'."
+              ? treeFilter.trim() ? "No saved sets match this name." : "No saved Search Sets or Selection Sets yet. Save one from Find Items or '+ Set'."
               : status.indexedCount === 0
                 ? "Load an IFC or .frag model to browse its Selection Tree."
                 : "No elements match the quick filter.";
@@ -1277,10 +1285,26 @@ export function createNavisworksWorkspace({
   }
 
   // ── WIRE CONTROLS ──
+  let browseMode = "standard";
+  const filtersByMode = new Map();
+  function switchMode(mode) {
+    if (!modeOptions.some(([value]) => value === mode)) return;
+    if (mode !== treeMode) {
+      if (customSearchDebounce !== null) clearTimeout(customSearchDebounce);
+      customSearchDebounce = null;
+      filtersByMode.set(treeMode, treeFilter);
+      treeFilter = filtersByMode.get(mode) || "";
+      treeFilterInput.value = treeFilter;
+      if (mode !== "custom") expandedTreeIds.clear();
+    }
+    treeMode = modeSelect.value = mode;
+    if (mode !== "sets") browseMode = mode;
+  }
+
   modeSelect.addEventListener("change", () => {
-    treeMode = modeSelect.value;
-    if (treeMode !== "custom") expandedTreeIds.clear();
+    switchMode(modeSelect.value);
     renderSelectionTree();
+    onOpenStateChange?.();
   });
 
   btnPinDock.addEventListener("click", () => {
@@ -1410,7 +1434,9 @@ export function createNavisworksWorkspace({
   });
 
   // ── PUBLIC WORKSPACE API ──
-  function openTree() {
+  function openTree(mode = treeMode) {
+    switchMode(mode);
+    selectedKeySet = new Set(getSelectedKeys());
     treeOpen = true;
     applyTreePanelGeometry();
     renderSelectionTree();
@@ -1475,7 +1501,7 @@ export function createNavisworksWorkspace({
       showPopupMenuAt(x, y, [
         { label: "Select an element in 3D to match Same…", disabled: true },
         { divider: true },
-        { label: "🌳 Open Selection Tree", onClick: () => openTree() },
+        { label: "🌳 Open Selection Tree", onClick: () => openTree(browseMode) },
         { label: "🔍 Open Find Items…", onClick: () => openFind() },
       ]);
       return;
@@ -1562,6 +1588,9 @@ export function createNavisworksWorkspace({
 
   return {
     isTreeOpen: () => treeOpen,
+    isSetsOpen: () => treeOpen && treeMode === "sets",
+    toggleSets: () => treeOpen && treeMode === "sets" ? closeTree() : openTree("sets"),
+    toggleBrowse: () => treeOpen && treeMode !== "sets" ? closeTree() : openTree(browseMode),
     isFindOpen: () => findOpen,
     isPopupOpen: () => popupMenu.style.display !== "none",
     openTree,
