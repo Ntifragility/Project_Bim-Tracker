@@ -20,6 +20,34 @@ export function getDistinctPropertyValues(items = [], field = 'plano') {
   return Array.from(seen.values()).sort(compareNaturalTags);
 }
 
+// Project the same visible records used by the tree into the tag finder's row shape.
+// Pending annotations take precedence, including explicit clears. Retain unindexed
+// annotations while the model is loading and for elements absent from the index.
+export function indexedTagItems(index, annotations) {
+  if (!index?.getRecords) return annotations;
+  const key = row => `${row.modelId}:${Number(row.localId)}`;
+  const pending = new Map(annotations.map(row => [key(row), row]));
+  const rows = [];
+  for (const rec of index.getRecords({visibleOnly: true})) {
+    const data = rec.properties?.CCP_TRAY_SYSTEM;
+    const id = key(rec);
+    const annotation = pending.get(id);
+    if (!data && !annotation) continue;
+    pending.delete(id);
+    const fields = annotation || {
+      elementTag: data['UNIQUE TAG'], systemTag: data['SYSTEM TAG'],
+      plano: data.PLANO, subTipo: data.SUB_TIPO,
+    };
+    if (!(fields.elementTag || fields.componentId || fields.systemTag || fields.plano || fields.subTipo)) continue;
+    rows.push({modelId: rec.modelId, localId: rec.localId, name: rec.name,
+      type: rec.ifcClass, globalId: rec.globalId, ...fields});
+  }
+  for (const row of pending.values()) {
+    if (!index.getRecord?.(row.modelId, row.localId)) rows.push(row);
+  }
+  return rows;
+}
+
 /**
  * Filters and naturally sorts tagged/annotated elements using:
  * - space-separated multi-term AND text query across TAG UNICO, PLANO, SUB_TIPO, systemTag, type, name, globalId
@@ -48,7 +76,7 @@ export function filterTaggedItems(items = [], {
     const subTipo = String(item.subTipo || '').trim();
 
     // Include elements that have at least a tag, plano, or subTipo
-    if (!tag && !plano && !subTipo) continue;
+    if (!tag && !plano && !subTipo && !String(item.systemTag || '').trim()) continue;
 
     if (pFilter) {
       if (pFilter === UNASSIGNED_FILTER) {

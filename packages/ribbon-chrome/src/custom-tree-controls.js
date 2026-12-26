@@ -174,8 +174,8 @@ export function createCustomTreeControls({
   const root = doc.createElement("div");
   root.id = "nw-custom-tree-controls";
   root.style.cssText =
-    "display:none;flex-direction:column;gap:6px;padding:6px 10px;border-bottom:1px solid #1e293b;" +
-    "background:#0b1220;flex-shrink:0;font-size:11px;color:#cbd5e1;";
+    "display:none;flex-direction:column;gap:5px;padding:6px 8px;border-bottom:1px solid var(--rs-border,#1e293b);" +
+    "background:var(--rs-chrome,#0b1220);flex-shrink:0;font-size:11.5px;color:var(--rs-text,#cbd5e1);max-height:42vh;overflow-y:auto;";
 
   // Escape inside custom dropdowns/inputs closes/blurs without leaking to viewer Escape
   root.addEventListener("keydown", (e) => {
@@ -191,13 +191,13 @@ export function createCustomTreeControls({
   filtersHeader.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:4px;";
   const filtersTitle = doc.createElement("strong");
   filtersTitle.textContent = "Filters";
-  filtersTitle.style.cssText = "font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:0.04em;";
+  filtersTitle.style.cssText = "font-size:11px;color:var(--rs-muted,#94a3b8);text-transform:uppercase;letter-spacing:0.04em;";
   const btnToggleFilters = doc.createElement("button");
   btnToggleFilters.type = "button";
   btnToggleFilters.textContent = "−";
   btnToggleFilters.setAttribute("aria-label", "Toggle Filters section");
   btnToggleFilters.style.cssText =
-    "background:transparent;color:#94a3b8;border:1px solid #334155;border-radius:3px;padding:0 5px;font-size:11px;cursor:pointer;";
+    "background:var(--rs-btn-bg,transparent);color:var(--rs-text,#94a3b8);border:1px solid var(--rs-border,#334155);border-radius:0;padding:0 5px;font-size:11px;cursor:pointer;";
   btnToggleFilters.addEventListener("click", () => {
     filtersCollapsed = !filtersCollapsed;
     btnToggleFilters.textContent = filtersCollapsed ? "+" : "−";
@@ -216,8 +216,9 @@ export function createCustomTreeControls({
   const btnAddFilter = doc.createElement("button");
   btnAddFilter.type = "button";
   btnAddFilter.textContent = "+ Add filter";
+  btnAddFilter.className = "rc-rs-btn";
   btnAddFilter.style.cssText =
-    "background:#1e293b;color:#7dd3fc;border:1px solid #334155;border-radius:4px;padding:2px 7px;font-size:10.5px;cursor:pointer;";
+    "background:var(--rs-btn-bg,#1e293b);color:var(--rs-text,#7dd3fc);border:1px solid var(--rs-border,#334155);border-radius:0;padding:2px 7px;font-size:11px;cursor:pointer;";
   btnAddFilter.addEventListener("click", () => {
     filterRows.push(makeEmptyRow());
     renderFilterRows();
@@ -226,8 +227,9 @@ export function createCustomTreeControls({
   const btnClear = doc.createElement("button");
   btnClear.type = "button";
   btnClear.textContent = "Clear";
+  btnClear.className = "rc-rs-btn";
   btnClear.style.cssText =
-    "background:transparent;color:#94a3b8;border:1px solid #334155;border-radius:4px;padding:2px 7px;font-size:10.5px;cursor:pointer;";
+    "background:var(--rs-btn-bg,transparent);color:var(--rs-text,#94a3b8);border:1px solid var(--rs-border,#334155);border-radius:0;padding:2px 7px;font-size:11px;cursor:pointer;";
   btnClear.addEventListener("click", () => {
     filterRows = [makeEmptyRow(), makeEmptyRow()];
     staleWarningText = "";
@@ -243,13 +245,13 @@ export function createCustomTreeControls({
   groupHeader.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:2px;";
   const groupTitle = doc.createElement("strong");
   groupTitle.textContent = "Group by";
-  groupTitle.style.cssText = "font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:0.04em;";
+  groupTitle.style.cssText = "font-size:11px;color:var(--rs-muted,#94a3b8);text-transform:uppercase;letter-spacing:0.04em;";
   const btnToggleGroup = doc.createElement("button");
   btnToggleGroup.type = "button";
   btnToggleGroup.textContent = "−";
   btnToggleGroup.setAttribute("aria-label", "Toggle Group by section");
   btnToggleGroup.style.cssText =
-    "background:transparent;color:#94a3b8;border:1px solid #334155;border-radius:3px;padding:0 5px;font-size:11px;cursor:pointer;";
+    "background:var(--rs-btn-bg,transparent);color:var(--rs-text,#94a3b8);border:1px solid var(--rs-border,#334155);border-radius:0;padding:0 5px;font-size:11px;cursor:pointer;";
   btnToggleGroup.addEventListener("click", () => {
     groupByCollapsed = !groupByCollapsed;
     btnToggleGroup.textContent = groupByCollapsed ? "+" : "−";
@@ -270,25 +272,27 @@ export function createCustomTreeControls({
   // Summary & Bulk Actions
   const summaryLine = doc.createElement("div");
   summaryLine.id = "nw-custom-summary";
-  summaryLine.style.cssText = "font-size:11px;color:#94a3b8;font-family:monospace;";
+  summaryLine.style.cssText = "font-size:11px;color:var(--rs-muted,#94a3b8);font-variant-numeric:tabular-nums;";
   summaryLine.textContent = "0 matches · 0 selected";
 
   const bulkRow = doc.createElement("div");
-  bulkRow.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
+  bulkRow.style.cssText = "display:flex;gap:4px;flex-wrap:wrap;";
   const btnSelectMatches = doc.createElement("button");
   btnSelectMatches.type = "button";
   btnSelectMatches.id = "nw-custom-select-matches";
   btnSelectMatches.textContent = "Select matches";
+  btnSelectMatches.className = "rc-rs-btn";
   btnSelectMatches.style.cssText =
-    "flex:1;min-width:110px;background:#0284c7;color:#f8fafc;border:none;border-radius:4px;padding:4px 8px;font-size:11px;font-weight:600;cursor:pointer;";
+    "flex:1;min-width:100px;background:var(--rs-btn-bg,#0284c7);color:var(--rs-text,#f8fafc);border:1px solid var(--rs-border,#334155);border-radius:0;padding:3px 8px;font-size:11.5px;font-weight:500;cursor:pointer;";
   btnSelectMatches.addEventListener("click", () => onSelectMatches());
 
   const btnIsolateMatches = doc.createElement("button");
   btnIsolateMatches.type = "button";
   btnIsolateMatches.id = "nw-custom-isolate-matches";
   btnIsolateMatches.textContent = "Isolate matches";
+  btnIsolateMatches.className = "rc-rs-btn";
   btnIsolateMatches.style.cssText =
-    "flex:1;min-width:110px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:4px 8px;font-size:11px;font-weight:600;cursor:pointer;";
+    "flex:1;min-width:100px;background:var(--rs-btn-bg,#1e293b);color:var(--rs-text,#e2e8f0);border:1px solid var(--rs-border,#475569);border-radius:0;padding:3px 8px;font-size:11.5px;font-weight:500;cursor:pointer;";
   btnIsolateMatches.addEventListener("click", () => onIsolateMatches());
   bulkRow.append(btnSelectMatches, btnIsolateMatches);
 
@@ -401,20 +405,28 @@ export function createCustomTreeControls({
     filtersRowsWrap.innerHTML = "";
 
     filterRows.forEach((row, idx) => {
-      const line = doc.createElement("div");
-      line.style.cssText = "display:flex;align-items:center;gap:4px;flex-wrap:wrap;";
+      const ruleCard = doc.createElement("div");
+      ruleCard.setAttribute("data-custom-rule-row", String(idx));
+      ruleCard.style.cssText =
+        "display:flex;flex-direction:column;gap:3px;padding:4px;background:var(--rs-bg,#0f172a);" +
+        "border:1px solid var(--rs-border,#334155);";
+
+      const topLine = doc.createElement("div");
+      topLine.style.cssText = "display:flex;align-items:center;gap:4px;min-width:0;";
 
       if (idx > 0) {
         const andBadge = doc.createElement("span");
         andBadge.textContent = "AND";
-        andBadge.style.cssText = "font-size:9.5px;color:#38bdf8;font-weight:700;min-width:24px;";
-        line.appendChild(andBadge);
+        andBadge.style.cssText = "font-size:10px;color:var(--rs-accent,#38bdf8);font-weight:700;flex-shrink:0;";
+        topLine.appendChild(andBadge);
       }
 
       const propSel = doc.createElement("select");
+      propSel.className = "rc-rs-select";
       propSel.setAttribute("aria-label", `Filter ${idx + 1} property`);
       propSel.style.cssText =
-        "flex:1.2;min-width:110px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:3px 4px;font-size:10.5px;";
+        "flex:1;min-width:0;width:100%;height:24px;background:var(--rs-input-bg,#1e293b);color:var(--rs-text,#f8fafc);" +
+        "border:1px solid var(--rs-border,#475569);border-radius:0;padding:2px 4px;font-size:11.5px;";
       const emptyOpt = doc.createElement("option");
       emptyOpt.value = "";
       emptyOpt.textContent = "Property…";
@@ -422,6 +434,7 @@ export function createCustomTreeControls({
 
       const curKey = row.property ? fieldKey(row) : "";
       let foundCur = !curKey;
+      let selectedLabel = "";
       for (const f of allFields) {
         const opt = doc.createElement("option");
         opt.value = f.key;
@@ -429,24 +442,33 @@ export function createCustomTreeControls({
         if (f.key === curKey) {
           opt.selected = true;
           foundCur = true;
+          selectedLabel = f.label;
         }
         propSel.appendChild(opt);
       }
       if (!foundCur && curKey) {
         const unavail = doc.createElement("option");
         unavail.value = curKey;
-        unavail.textContent = `(Unavailable) ${formatFieldLabel(row)}`;
+        selectedLabel = `(Unavailable) ${formatFieldLabel(row)}`;
+        unavail.textContent = selectedLabel;
         unavail.selected = true;
         propSel.appendChild(unavail);
       }
+      propSel.title = selectedLabel || "Select property";
+      topLine.appendChild(propSel);
+
+      const bottomLine = doc.createElement("div");
+      bottomLine.style.cssText = "display:flex;align-items:center;gap:4px;min-width:0;flex-wrap:nowrap;";
 
       const selectedMeta = curKey ? byKey.get(curKey) : null;
       const condList = !selectedMeta || isNumericKind(selectedMeta.kind) ? NUMERIC_CONDITIONS : TEXT_CONDITIONS;
 
       const condSel = doc.createElement("select");
+      condSel.className = "rc-rs-select";
       condSel.setAttribute("aria-label", `Filter ${idx + 1} condition`);
       condSel.style.cssText =
-        "width:74px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:3px 4px;font-size:10.5px;";
+        "width:78px;flex-shrink:0;height:24px;background:var(--rs-input-bg,#1e293b);color:var(--rs-text,#f8fafc);" +
+        "border:1px solid var(--rs-border,#475569);border-radius:0;padding:2px 4px;font-size:11.5px;";
       let hasCurCond = false;
       for (const c of condList) {
         const opt = doc.createElement("option");
@@ -469,13 +491,16 @@ export function createCustomTreeControls({
       const dlId = `nw-custom-dl-${row.id}`;
       const valInput = doc.createElement("input");
       valInput.type = "text";
+      valInput.className = "rc-rs-input";
       valInput.value = row.value;
+      valInput.title = row.value || "Filter value";
       valInput.placeholder = "Value…";
       valInput.setAttribute("aria-label", `Filter ${idx + 1} value`);
       valInput.setAttribute("list", dlId);
       valInput.disabled = row.condition === "empty" || row.condition === "populated";
       valInput.style.cssText =
-        "flex:1;min-width:84px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:3px 6px;font-size:10.5px;" +
+        "flex:1;min-width:0;height:24px;background:var(--rs-input-bg,#1e293b);color:var(--rs-text,#f8fafc);" +
+        "border:1px solid var(--rs-border,#475569);border-radius:0;padding:2px 6px;font-size:11.5px;" +
         (valInput.disabled ? "opacity:0.45;" : "");
 
       const dl = doc.createElement("datalist");
@@ -499,6 +524,7 @@ export function createCustomTreeControls({
       valInput.addEventListener("focus", populateSuggestions);
       valInput.addEventListener("input", () => {
         row.value = valInput.value;
+        valInput.title = row.value || "Filter value";
         bumpQuery(true);
       });
 
@@ -524,6 +550,7 @@ export function createCustomTreeControls({
         if (valInput.disabled) {
           row.value = "";
           valInput.value = "";
+          valInput.title = "";
         }
         bumpQuery(false);
       });
@@ -531,9 +558,12 @@ export function createCustomTreeControls({
       const btnRem = doc.createElement("button");
       btnRem.type = "button";
       btnRem.textContent = "×";
+      btnRem.title = `Remove filter ${idx + 1}`;
       btnRem.setAttribute("aria-label", `Remove filter ${idx + 1}`);
       btnRem.style.cssText =
-        "background:transparent;color:#94a3b8;border:none;font-size:13px;cursor:pointer;padding:0 4px;";
+        "width:24px;height:24px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;" +
+        "background:var(--rs-btn-bg,transparent);color:var(--rs-text,#94a3b8);border:1px solid var(--rs-border,#334155);" +
+        "border-radius:0;font-size:13px;cursor:pointer;padding:0;";
       btnRem.addEventListener("click", () => {
         filterRows.splice(idx, 1);
         if (filterRows.length === 0) filterRows.push(makeEmptyRow());
@@ -541,8 +571,9 @@ export function createCustomTreeControls({
         bumpQuery(false);
       });
 
-      line.append(propSel, condSel, valInput, dl, btnRem);
-      filtersRowsWrap.appendChild(line);
+      bottomLine.append(condSel, valInput, dl, btnRem);
+      ruleCard.append(topLine, bottomLine);
+      filtersRowsWrap.appendChild(ruleCard);
     });
   }
 
@@ -553,15 +584,16 @@ export function createCustomTreeControls({
     groupBy.forEach((g, idx) => {
       const chip = doc.createElement("div");
       chip.style.cssText =
-        "display:flex;align-items:center;gap:3px;background:#1e293b;border:1px solid #334155;border-radius:4px;padding:2px 4px;";
+        "display:flex;align-items:center;gap:3px;background:var(--rs-bg,#1e293b);border:1px solid var(--rs-border,#334155);border-radius:0;padding:2px 4px;max-width:100%;";
 
       const num = doc.createElement("span");
       num.textContent = String(idx + 1);
-      num.style.cssText = "font-size:9.5px;color:#38bdf8;font-weight:700;";
+      num.style.cssText = "font-size:10px;color:var(--rs-accent,#38bdf8);font-weight:700;";
 
       const sel = doc.createElement("select");
+      sel.className = "rc-rs-select";
       sel.setAttribute("aria-label", `Group level ${idx + 1}`);
-      sel.style.cssText = "background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:3px;padding:1px 3px;font-size:10.5px;max-width:140px;";
+      sel.style.cssText = "background:var(--rs-input-bg,#0f172a);color:var(--rs-text,#f8fafc);border:1px solid var(--rs-border,#475569);border-radius:0;padding:1px 3px;font-size:11px;max-width:150px;height:22px;";
       const curKey = fieldKey(g);
       let found = false;
       for (const f of allFields) {
@@ -638,8 +670,9 @@ export function createCustomTreeControls({
       const btnAddLvl = doc.createElement("button");
       btnAddLvl.type = "button";
       btnAddLvl.textContent = "+ Level";
+      btnAddLvl.className = "rc-rs-btn";
       btnAddLvl.style.cssText =
-        "background:#1e293b;color:#7dd3fc;border:1px solid #334155;border-radius:4px;padding:2px 7px;font-size:10.5px;cursor:pointer;";
+        "background:var(--rs-btn-bg,#1e293b);color:var(--rs-text,#7dd3fc);border:1px solid var(--rs-border,#334155);border-radius:0;padding:2px 7px;font-size:11px;cursor:pointer;";
       btnAddLvl.addEventListener("click", () => {
         const used = new Set(groupBy.map((g) => fieldKey(g)));
         const nextField = allFields.find((f) => !used.has(f.key)) || {

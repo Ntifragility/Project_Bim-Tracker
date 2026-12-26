@@ -136,7 +136,9 @@ export function createTrayRibbonDef(ctx) {
           visibility: 'model-visibility',
         },
         active: {
-          selectionTree: () => Boolean(api.navisworks?.isTreeOpen?.()),
+          selectionTree: () => Boolean(api.navisworks?.isTreeOpen?.() && !api.navisworks.isSetsOpen?.()),
+          sets: () => Boolean(api.navisworks?.isSetsOpen?.()),
+          findTags: () => Boolean(api.tagFinder?.isOpen?.()),
           findItems: () => Boolean(api.navisworks?.isFindOpen?.()),
         },
         keytips: {
@@ -144,6 +146,7 @@ export function createTrayRibbonDef(ctx) {
           saveFrag: 'MF',
         },
         tooltips: {
+          selectionTree: 'Browse the IFC hierarchy, properties and Custom filters (Ctrl+F12)',
           openIfc: 'Open native IFC file (retained in memory for tagging & pure IFC re-export)',
           openFrag: 'Open pre-converted optimized binary cache (.frag) instantaneously',
           saveFrag: 'Save loaded model as optimized .frag FlatBuffers cache (~90% smaller)',
@@ -194,7 +197,11 @@ export function createTrayRibbonDef(ctx) {
             api.toggleViewpointsPanel?.();
           },
           selectionTree: () => {
-            api.navisworks?.toggleTree?.();
+            api.navisworks?.toggleBrowse?.();
+          },
+          sets: () => api.navisworks?.toggleSets?.(),
+          findTags: () => {
+            api.tagFinder?.toggleSearch?.();
           },
           findItems: () => {
             api.navisworks?.toggleFind?.();
@@ -438,9 +445,10 @@ export function createTrayRibbonDef(ctx) {
                   icon: 'highlight',
                   size: 'big',
                   keytip: 'TF',
-                  tooltip: 'Open Buscador de TAGs (search by TAG UNICO, PLANO, SUB_TIPO — Ctrl+F)',
+                  tooltip: 'Search tags, PLANO and SUB_TIPO (Ctrl+F)',
+                  active: () => Boolean(api.tagFinder?.isOpen?.()),
                   run: () => {
-                    api.tagFinder?.toggle?.();
+                    api.tagFinder?.toggleSearch?.();
                   },
                 },
               ],

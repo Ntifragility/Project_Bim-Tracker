@@ -127,7 +127,8 @@ export function initEscapeHandler(ctx, dom, api) {
       if (isTypingTarget(event.target)) return;
       if (api.tagFinder) {
         event.preventDefault();
-        api.tagFinder.toggle();
+        if (api.tagFinder.toggleSearch) api.tagFinder.toggleSearch();
+        else api.tagFinder.toggle();
         return;
       }
     }

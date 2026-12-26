@@ -3,6 +3,15 @@
 // #sidebar.rc-dock-left), Find Items 2-pane rule builder, and Select Same popover menu.
 // Zero Three.js / That Open engine imports (strict boundary compliance).
 import { createCustomTreeControls } from "./custom-tree-controls.js";
+import { RS_SVG_ICONS } from "./right-sidebar-host.js";
+
+function resolveSvgIconForKind(kind) {
+  if (kind === "model") return RS_SVG_ICONS.file;
+  if (kind === "instance") return RS_SVG_ICONS.object;
+  if (kind === "selection-set") return RS_SVG_ICONS.set;
+  if (kind === "search-set") return RS_SVG_ICONS.search;
+  return RS_SVG_ICONS.group;
+}
 
 const NODE_ICONS = {
   model: "📁",
@@ -73,6 +82,7 @@ export function createNavisworksWorkspace({
   onViewportAction = null,
   onOpenStateChange = null,
   customTree = null,
+  rightSidebarHost = null,
 } = {}) {
   const doc = host?.ownerDocument || (typeof document !== "undefined" ? document : null);
   if (!doc || !inspector) {
@@ -82,6 +92,9 @@ export function createNavisworksWorkspace({
       openTree() {},
       closeTree() {},
       toggleTree() {},
+      toggleBrowse() {},
+      toggleSets() {},
+      isSetsOpen: () => false,
       openFind() {},
       closeFind() {},
       toggleFind() {},
@@ -119,15 +132,25 @@ export function createNavisworksWorkspace({
   let lastFindMatches = [];
   let findCycleIndex = -1;
 
+  const hostedTree = Boolean(rightSidebarHost && typeof rightSidebarHost.registerPane === "function");
+  let treePaneHandle = null;
+  let treeScrollTopSaved = 0;
+
   // ─────────────────────────────────────────────────────────────
   // 1. RIGHT-SIDE SELECTION TREE PANEL
   // ─────────────────────────────────────────────────────────────
   const treePanel = doc.createElement("aside");
   treePanel.id = "nw-selection-tree-panel";
   treePanel.setAttribute("aria-label", "Navisworks Selection Tree");
-  stopOverlayEvents(treePanel);
+  if (!hostedTree) stopOverlayEvents(treePanel);
 
   function applyTreePanelGeometry() {
+    if (hostedTree) {
+      treePanel.style.cssText =
+        "display:flex;flex-direction:column;width:100%;height:100%;min-height:0;" +
+        "background:var(--rs-bg);color:var(--rs-text);";
+      return;
+    }
     const topPx = resolveRibbonBottomPx(doc);
     if (treeDockedRight) {
       treePanel.style.cssText =
@@ -341,8 +364,58 @@ export function createNavisworksWorkspace({
       })
     : null;
 
-  appendAll(treePanel, treeHeader, treeFilterRow, customControls?.el, treeBody, treeFooter);
-  mountRoot.appendChild(treePanel);
+  if (hostedTree) {
+    treeResizeGrip.style.display = "none";
+    treeHeader.style.display = "none";
+    const hostedControls = doc.createElement("div");
+    hostedControls.className = "rc-rs-controls";
+    modeSelect.className = "rc-rs-select";
+    modeSelect.style.cssText = "width:100%;";
+    treeFilterRow.className = "rc-rs-row";
+    treeFilterRow.style.cssText = "";
+    treeFilterInput.className = "rc-rs-input";
+    treeFilterInput.style.cssText = "flex:1;";
+    for (const b of [btnExpandTop, btnCollapseAll, btnSaveSelSet]) {
+      b.className = "rc-rs-btn";
+      b.style.cssText = b === btnSaveSelSet ? "display:none;" : "min-width:24px;padding:0 6px;";
+    }
+    btnExpandTop.textContent = "+";
+    btnCollapseAll.textContent = "−";
+    appendAll(hostedControls, modeSelect, treeFilterRow);
+    treeBody.className = "rc-rs-scroll";
+    treeBody.style.cssText = "";
+    treeBody.setAttribute("role", "tree");
+    treeFooter.className = "rc-rs-footer";
+    treeFooter.style.cssText = "";
+    treeSelSummary.style.cssText = "font-size:11px;color:var(--rs-muted);font-variant-numeric:tabular-nums;";
+    for (const b of [btnTreeFind, btnTreeGhost, btnTreeIsolate, btnTreeHide, btnTreeFocus]) {
+      b.className = "rc-rs-btn";
+      b.style.cssText = "height:22px;padding:0 6px;font-size:11px;";
+    }
+    btnTreeFind.textContent = "Find";
+
+    treePaneHandle = rightSidebarHost.registerPane("tree", {
+      title: "Selection Tree",
+      countText: "",
+      onShow: () => {
+        treeOpen = true;
+        renderSelectionTree();
+        if (treeScrollTopSaved > 0) treeBody.scrollTop = treeScrollTopSaved;
+      },
+      onHide: () => {
+        treeScrollTopSaved = treeBody.scrollTop || 0;
+        if (treeOpen) {
+          treeOpen = false;
+          onOpenStateChange?.();
+        }
+      },
+    });
+    appendAll(treePanel, hostedControls, customControls?.el, treeBody, treeFooter);
+    treePaneHandle.paneEl.appendChild(treePanel);
+  } else {
+    appendAll(treePanel, treeHeader, treeFilterRow, customControls?.el, treeBody, treeFooter);
+    mountRoot.appendChild(treePanel);
+  }
 
   // ─────────────────────────────────────────────────────────────
   // 2. FLOATING NODE CONTEXT MENU & SELECT SAME POPOVER
@@ -659,7 +732,11 @@ export function createNavisworksWorkspace({
       lastCustomResult = res;
       return res;
     }
-    const nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+    let nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+    if (treeMode === "sets" && treeFilter.trim()) {
+      const term = treeFilter.trim().toLowerCase();
+      nodes = nodes.filter(node => node.label.toLowerCase().includes(term));
+    }
     return { revision: 0, nodes, matchKeys: [], issues: [], indexing: false };
   }
 
@@ -681,15 +758,20 @@ export function createNavisworksWorkspace({
     applyTreePanelGeometry();
 
     const status = inspector.getStatus?.() || { indexing: false, indexedCount: 0 };
-    treeCountBadge.textContent = status.indexing
+    const statusText = status.indexing
       ? `Indexing ${status.indexedCount}…`
       : `${status.indexedCount} items`;
-    btnSaveSelSet.style.display = treeMode === "sets" ? "inline-block" : "none";
+    treeCountBadge.textContent = statusText;
+    if (hostedTree && treePaneHandle) {
+      treePaneHandle.setTitle(treeMode === "sets" ? "Sets" : "Selection Tree", treeMode === "sets" ? "" : `(${status.indexedCount})`);
+    }
+    btnSaveSelSet.style.display = treeMode === "sets" ? "inline-flex" : "none";
     treeSelSummary.textContent = `${selectedKeySet.size} selected`;
 
     const isCustom = treeMode === "custom" && Boolean(customControls);
     customControls?.setVisible(isCustom);
-    treeFilterInput.placeholder = isCustom
+    btnExpandTop.hidden = btnCollapseAll.hidden = treeMode === "sets";
+    treeFilterInput.placeholder = treeMode === "sets" ? "Filter saved sets by name…" : isCustom
       ? "Search within matches…"
       : "Quick filter family, 200 mm, storey...";
 
@@ -716,7 +798,7 @@ export function createNavisworksWorkspace({
           : isCustom
             ? "0 matches for the current filters."
             : treeMode === "sets"
-              ? "No saved Search Sets or Selection Sets yet. Save one from Find Items or '+ Set'."
+              ? treeFilter.trim() ? "No saved sets match this name." : "No saved Search Sets or Selection Sets yet. Save one from Find Items or '+ Set'."
               : status.indexedCount === 0
                 ? "Load an IFC or .frag model to browse its Selection Tree."
                 : "No elements match the quick filter.";
@@ -741,46 +823,125 @@ export function createNavisworksWorkspace({
 
         const row = doc.createElement("div");
         row.setAttribute("data-tree-node-id", node.id);
-        row.style.cssText =
-          `display:flex;align-items:center;gap:5px;padding:3px 6px 3px ${6 + depth * 13}px;` +
-          "border-radius:4px;cursor:pointer;user-select:none;" +
-          (selState === "all"
-            ? "background:#0369a1;color:#f8fafc;"
-            : selState === "partial"
-              ? "background:rgba(2,132,199,0.22);border-left:2px solid #38bdf8;"
-              : "background:transparent;");
+        row.setAttribute("role", "treeitem");
+        row.setAttribute("tabindex", "0");
+        if (hasChildren) row.setAttribute("aria-expanded", expanded ? "true" : "false");
 
-        const caret = doc.createElement("span");
-        caret.textContent = hasChildren ? (expanded ? "▾" : "▸") : " ";
-        caret.style.cssText = "width:12px;text-align:center;color:#94a3b8;font-size:10px;flex-shrink:0;";
-        if (hasChildren) {
-          caret.addEventListener("click", (e) => {
-            e.stopPropagation();
-            if (expSet.has(node.id)) expSet.delete(node.id);
-            else expSet.add(node.id);
+        if (hostedTree) {
+          row.className = "rc-rs-tree-row";
+          row.style.setProperty("--rs-depth", String(depth));
+          row.setAttribute("data-selected", selState);
+          if (node.kind === "model") row.setAttribute("data-root", "true");
+
+          for (let g = 0; g < depth; g++) {
+            const guide = doc.createElement("span");
+            guide.className = "rc-rs-guide";
+            guide.style.left = `${13 + g * 16}px`;
+            row.appendChild(guide);
+          }
+
+          if (hasChildren) {
+            const disc = doc.createElement("button");
+            disc.type = "button";
+            disc.className = "rc-rs-disclosure";
+            disc.setAttribute("aria-label", expanded ? `Collapse ${node.label}` : `Expand ${node.label}`);
+            const box = doc.createElement("span");
+            box.className = "rc-rs-disclosure-box";
+            box.textContent = expanded ? "−" : "+";
+            disc.appendChild(box);
+            disc.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (expSet.has(node.id)) expSet.delete(node.id);
+              else expSet.add(node.id);
+              renderSelectionTree();
+            });
+            row.appendChild(disc);
+          } else {
+            const leafGap = doc.createElement("span");
+            leafGap.className = "rc-rs-disclosure-leaf";
+            row.appendChild(leafGap);
+          }
+
+          const icon = doc.createElement("span");
+          icon.className = "rc-rs-icon";
+          icon.innerHTML = resolveSvgIconForKind(node.kind);
+
+          const lbl = doc.createElement("span");
+          lbl.className = "rc-rs-label";
+          lbl.textContent = node.label;
+          lbl.title = `${node.label} (${node.count} elements)`;
+
+          appendAll(row, icon, lbl);
+
+          if (node.kind !== "instance") {
+            const pill = doc.createElement("span");
+            pill.className = "rc-rs-row-count";
+            pill.textContent = String(node.count);
+            row.appendChild(pill);
+          }
+        } else {
+          row.style.cssText =
+            `display:flex;align-items:center;gap:5px;padding:3px 6px 3px ${6 + depth * 13}px;` +
+            "border-radius:4px;cursor:pointer;user-select:none;" +
+            (selState === "all"
+              ? "background:#0369a1;color:#f8fafc;"
+              : selState === "partial"
+                ? "background:rgba(2,132,199,0.22);border-left:2px solid #38bdf8;"
+                : "background:transparent;");
+
+          const caret = doc.createElement("span");
+          caret.textContent = hasChildren ? (expanded ? "▾" : "▸") : " ";
+          caret.style.cssText = "width:12px;text-align:center;color:#94a3b8;font-size:10px;flex-shrink:0;";
+          if (hasChildren) {
+            caret.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (expSet.has(node.id)) expSet.delete(node.id);
+              else expSet.add(node.id);
+              renderSelectionTree();
+            });
+          }
+
+          const icon = doc.createElement("span");
+          icon.textContent = NODE_ICONS[node.kind] || "•";
+          icon.style.cssText = "font-size:11px;flex-shrink:0;";
+
+          const lbl = doc.createElement("span");
+          lbl.textContent = node.label;
+          lbl.title = `${node.label} (${node.count} elements)`;
+          lbl.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;";
+
+          appendAll(row, caret, icon, lbl);
+
+          if (node.kind !== "instance") {
+            const pill = doc.createElement("span");
+            pill.textContent = String(node.count);
+            pill.style.cssText =
+              "font-size:10px;padding:0 5px;border-radius:8px;font-family:monospace;flex-shrink:0;" +
+              (selState === "all" ? "background:rgba(15,23,42,0.5);color:#e0f2fe;" : "background:#1e293b;color:#94a3b8;");
+            row.appendChild(pill);
+          }
+        }
+
+        row.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            row.click();
+          } else if (e.key === "ArrowRight" && hasChildren && !expanded) {
+            e.preventDefault();
+            expSet.add(node.id);
             renderSelectionTree();
-          });
-        }
-
-        const icon = doc.createElement("span");
-        icon.textContent = NODE_ICONS[node.kind] || "•";
-        icon.style.cssText = "font-size:11px;flex-shrink:0;";
-
-        const lbl = doc.createElement("span");
-        lbl.textContent = node.label;
-        lbl.title = `${node.label} (${node.count} elements)`;
-        lbl.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;";
-
-        appendAll(row, caret, icon, lbl);
-
-        if (node.kind !== "instance") {
-          const pill = doc.createElement("span");
-          pill.textContent = String(node.count);
-          pill.style.cssText =
-            "font-size:10px;padding:0 5px;border-radius:8px;font-family:monospace;flex-shrink:0;" +
-            (selState === "all" ? "background:rgba(15,23,42,0.5);color:#e0f2fe;" : "background:#1e293b;color:#94a3b8;");
-          row.appendChild(pill);
-        }
+          } else if (e.key === "ArrowLeft" && hasChildren && expanded) {
+            e.preventDefault();
+            expSet.delete(node.id);
+            renderSelectionTree();
+          } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            const allRows = Array.from(treeBody.querySelectorAll?.("[data-tree-node-id]") || []);
+            const idx = allRows.indexOf(row);
+            const next = e.key === "ArrowDown" ? allRows[idx + 1] : allRows[idx - 1];
+            next?.focus?.();
+          }
+        });
 
         row.addEventListener("click", (e) => {
           const toggle = e.ctrlKey || e.metaKey;
@@ -1023,12 +1184,99 @@ export function createNavisworksWorkspace({
     renderScopeNodes(nodes, 0);
   }
 
+  function buildFindItemsCatalogBuckets() {
+    const structured = typeof inspector.getCustomFieldCatalog === "function"
+      ? inspector.getCustomFieldCatalog()
+      : null;
+    const buckets = new Map(); // bucketKey -> { key, label, namespace, origin, category, props: Set<string> }
+
+    const ensureBucket = (namespace, origin, category, label) => {
+      const key = JSON.stringify([namespace, origin, category]);
+      if (!buckets.has(key)) {
+        buckets.set(key, { key, label, namespace, origin, category, props: new Set() });
+      }
+      return buckets.get(key);
+    };
+
+    // Always seed pinned normalized buckets first
+    const idBucket = ensureBucket("identity", "core", "Identity", "Identity");
+    for (const p of ["Family", "Type", "IFC Class", "Storey", "Name", "Model", "GlobalId"]) idBucket.props.add(p);
+    const dimBucket = ensureBucket("dimensions", "normalized", "Dimensions", "Dimensions (Normalized)");
+    for (const p of ["Width", "Height", "Length", "Diameter"]) dimBucket.props.add(p);
+
+    if (Array.isArray(structured) && structured.length > 0) {
+      for (const f of structured) {
+        if (!f?.property) continue;
+        const ns = f.namespace || "native";
+        const orig = f.origin || "effective";
+        const cat = f.category || "";
+        let label = cat;
+        if (ns === "identity") label = "Identity";
+        else if (ns === "dimensions") label = "Dimensions (Normalized)";
+        else if (ns === "engineering") label = cat || "CCP_TRAY_SYSTEM";
+        else {
+          const origSuffix = orig === "instance" ? "Instance" : orig === "type" ? "Type" : orig === "unknown" ? "Unknown" : "Effective";
+          label = `${cat} · ${origSuffix}`;
+        }
+        ensureBucket(ns, orig, cat, label).props.add(f.property);
+      }
+    } else {
+      const legacy = inspector.getPropertyCatalog?.() || {};
+      for (const [cat, propsObj] of Object.entries(legacy)) {
+        const isId = cat === "Identity";
+        const isDim = cat === "Dimensions";
+        const isEng = cat === "CCP_TRAY_SYSTEM";
+        const b = ensureBucket(
+          isId ? "identity" : isDim ? "dimensions" : isEng ? "engineering" : "native",
+          isId ? "core" : isDim ? "normalized" : "effective",
+          cat,
+          isDim ? "Dimensions (Normalized)" : cat,
+        );
+        for (const p of Object.keys(propsObj || {})) b.props.add(p);
+      }
+    }
+
+    // Sort: Identity, Dimensions (Normalized), CCP_TRAY_SYSTEM, then native alphabetically
+    const pinnedKeys = [
+      JSON.stringify(["identity", "core", "Identity"]),
+      JSON.stringify(["dimensions", "normalized", "Dimensions"]),
+      JSON.stringify(["engineering", "effective", "CCP_TRAY_SYSTEM"]),
+    ];
+    return Array.from(buckets.values()).sort((a, b) => {
+      const ia = pinnedKeys.indexOf(a.key);
+      const ib = pinnedKeys.indexOf(b.key);
+      if (ia !== -1 || ib !== -1) {
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      }
+      return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" });
+    });
+  }
+
+  function resolveRuleBucketKey(rule, bucketList) {
+    if (rule.namespace && rule.origin) {
+      const exact = JSON.stringify([rule.namespace, rule.origin, rule.category || ""]);
+      if (bucketList.some((b) => b.key === exact)) return exact;
+    }
+    const cat = String(rule.category || "").trim();
+    if (cat === "Identity") return JSON.stringify(["identity", "core", "Identity"]);
+    if (cat === "Dimensions" && ["width", "height", "length", "diameter"].includes(String(rule.property || "").toLowerCase())) {
+      return JSON.stringify(["dimensions", "normalized", "Dimensions"]);
+    }
+    if (cat === "CCP_TRAY_SYSTEM") return JSON.stringify(["engineering", "effective", "CCP_TRAY_SYSTEM"]);
+    // Prefer native instance bucket if available for a category
+    const instKey = JSON.stringify(["native", "instance", cat]);
+    if (bucketList.some((b) => b.key === instKey)) return instKey;
+    const anyMatch = bucketList.find((b) => b.category === cat);
+    return anyMatch ? anyMatch.key : JSON.stringify(["native", rule.origin || "effective", cat]);
+  }
+
   function renderFindRulesTable() {
     if (!findOpen) return;
-    const catalog = inspector.getPropertyCatalog?.() || {};
-    const catNames = Object.keys(catalog);
-    if (!catNames.includes("Identity")) catNames.unshift("Identity");
-    if (!catNames.includes("Dimensions")) catNames.splice(1, 0, "Dimensions");
+    const legacyCatalog = inspector.getPropertyCatalog?.() || {};
+    const bucketList = buildFindItemsCatalogBuckets();
+    const bucketByKey = new Map(bucketList.map((b) => [b.key, b]));
 
     rulesListWrap.innerHTML = "";
     datalistContainer.innerHTML = "";
@@ -1037,7 +1285,7 @@ export function createNavisworksWorkspace({
       const row = doc.createElement("div");
       row.setAttribute("data-rule-index", String(idx));
       row.style.cssText =
-        "display:grid;grid-template-columns:52px 1.1fr 1.1fr 78px 1.25fr 24px;gap:5px;align-items:center;";
+        "display:grid;grid-template-columns:52px 1.25fr 1.05fr 78px 1.2fr 24px;gap:5px;align-items:center;";
 
       const inputStyle =
         "width:100%;min-width:0;background:#1e293b;color:#f8fafc;border:1px solid #475569;" +
@@ -1064,31 +1312,44 @@ export function createNavisworksWorkspace({
         });
       }
 
-      // 2. Category select
+      // 2. Origin-aware Category select
+      const curBucketKey = resolveRuleBucketKey(rule, bucketList);
+      const curBucket = bucketByKey.get(curBucketKey);
+      if (curBucket && (!rule.namespace || !rule.origin)) {
+        rule.namespace = curBucket.namespace;
+        rule.origin = curBucket.origin;
+        rule.category = curBucket.category;
+      }
+
       const catSel = doc.createElement("select");
+      catSel.setAttribute("aria-label", `Find rule ${idx + 1} category`);
       catSel.style.cssText = inputStyle;
-      const effectiveCats = Array.from(new Set([...catNames, rule.category].filter(Boolean)));
-      for (const c of effectiveCats) {
+      let hasCurBucket = false;
+      for (const b of bucketList) {
         const o = doc.createElement("option");
-        o.value = c;
-        o.textContent = c;
-        if (c === rule.category) o.selected = true;
+        o.value = b.key;
+        o.textContent = b.label;
+        if (b.key === curBucketKey) {
+          o.selected = true;
+          hasCurBucket = true;
+        }
+        catSel.appendChild(o);
+      }
+      if (!hasCurBucket && rule.category) {
+        const o = doc.createElement("option");
+        o.value = curBucketKey;
+        o.textContent = rule.category;
+        o.selected = true;
         catSel.appendChild(o);
       }
 
       // 3. Property select
       const propSel = doc.createElement("select");
+      propSel.setAttribute("aria-label", `Find rule ${idx + 1} property`);
       propSel.style.cssText = inputStyle;
-      const defaultPropsForCat =
-        rule.category === "Dimensions"
-          ? ["Width", "Height", "Length", "Diameter"]
-          : rule.category === "Identity"
-            ? ["Family", "Type", "IFC Class", "Storey", "Name", "Model"]
-            : [];
-      const catProps = Object.keys(catalog[rule.category] || {});
-      const effectiveProps = Array.from(
-        new Set([...defaultPropsForCat, ...catProps, rule.property].filter(Boolean)),
-      );
+      const bucketProps = curBucket ? Array.from(curBucket.props) : Object.keys(legacyCatalog[rule.category] || {});
+      const effectiveProps = Array.from(new Set([...bucketProps, rule.property].filter(Boolean)))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
       for (const p of effectiveProps) {
         const o = doc.createElement("option");
         o.value = p;
@@ -1099,6 +1360,7 @@ export function createNavisworksWorkspace({
 
       // 4. Condition select
       const condSel = doc.createElement("select");
+      condSel.setAttribute("aria-label", `Find rule ${idx + 1} condition`);
       condSel.style.cssText = inputStyle;
       for (const c of CONDITIONS) {
         const o = doc.createElement("option");
@@ -1112,7 +1374,15 @@ export function createNavisworksWorkspace({
       const listId = `nw-val-list-${idx}`;
       const dList = doc.createElement("datalist");
       dList.id = listId;
-      const distinctVals = catalog[rule.category]?.[rule.property] || [];
+      const distinctVals =
+        typeof inspector.getCustomFieldSuggestions === "function"
+          ? inspector.getCustomFieldSuggestions({
+              targetRuleIndex: 0,
+              rules: [{ namespace: rule.namespace, origin: rule.origin, category: rule.category, property: rule.property, condition: "=", value: "" }],
+              filterText: "",
+              limit: 120,
+            })
+          : legacyCatalog[rule.category]?.[rule.property] || [];
       for (const v of distinctVals) {
         const o = doc.createElement("option");
         o.value = v;
@@ -1122,11 +1392,12 @@ export function createNavisworksWorkspace({
 
       const valInput = doc.createElement("input");
       valInput.type = "text";
+      valInput.setAttribute("aria-label", `Find rule ${idx + 1} value`);
       valInput.setAttribute("list", listId);
       valInput.value = rule.value ?? "";
       valInput.disabled = rule.condition === "defined" || rule.condition === "undefined";
       valInput.placeholder =
-        rule.category === "Dimensions" ? "e.g. 200 mm or 200" : "Select or type value…";
+        rule.namespace === "dimensions" ? "e.g. 200 mm or 200" : "Select or type value…";
       valInput.style.cssText = inputStyle;
 
       // 6. Delete row button
@@ -1139,10 +1410,19 @@ export function createNavisworksWorkspace({
         "background:transparent;color:#94a3b8;border:none;cursor:pointer;font-size:12px;padding:2px;";
 
       catSel.addEventListener("change", () => {
-        rule.category = catSel.value;
-        const nextProps = Object.keys(catalog[rule.category] || {});
-        rule.property =
-          nextProps[0] || (rule.category === "Dimensions" ? "Width" : "Family");
+        const nextBucket = bucketByKey.get(catSel.value);
+        if (nextBucket) {
+          rule.namespace = nextBucket.namespace;
+          rule.origin = nextBucket.origin;
+          rule.category = nextBucket.category;
+          const nextProps = Array.from(nextBucket.props).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+          rule.property = nextProps[0] || "";
+        } else {
+          rule.namespace = "native";
+          rule.origin = "effective";
+          rule.category = catSel.value;
+          rule.property = "";
+        }
         rule.value = "";
         renderFindRulesTable();
       });
@@ -1277,10 +1557,26 @@ export function createNavisworksWorkspace({
   }
 
   // ── WIRE CONTROLS ──
+  let browseMode = "standard";
+  const filtersByMode = new Map();
+  function switchMode(mode) {
+    if (!modeOptions.some(([value]) => value === mode)) return;
+    if (mode !== treeMode) {
+      if (customSearchDebounce !== null) clearTimeout(customSearchDebounce);
+      customSearchDebounce = null;
+      filtersByMode.set(treeMode, treeFilter);
+      treeFilter = filtersByMode.get(mode) || "";
+      treeFilterInput.value = treeFilter;
+      if (mode !== "custom") expandedTreeIds.clear();
+    }
+    treeMode = modeSelect.value = mode;
+    if (mode !== "sets") browseMode = mode;
+  }
+
   modeSelect.addEventListener("change", () => {
-    treeMode = modeSelect.value;
-    if (treeMode !== "custom") expandedTreeIds.clear();
+    switchMode(modeSelect.value);
     renderSelectionTree();
+    onOpenStateChange?.();
   });
 
   btnPinDock.addEventListener("click", () => {
@@ -1410,17 +1706,27 @@ export function createNavisworksWorkspace({
   });
 
   // ── PUBLIC WORKSPACE API ──
-  function openTree() {
+  function openTree(mode = treeMode) {
+    switchMode(mode);
+    selectedKeySet = new Set(getSelectedKeys());
     treeOpen = true;
-    applyTreePanelGeometry();
-    renderSelectionTree();
+    if (hostedTree) {
+      rightSidebarHost.activate("tree");
+    } else {
+      applyTreePanelGeometry();
+      renderSelectionTree();
+    }
     onOpenStateChange?.();
   }
 
   function closeTree() {
     if (!treeOpen) return;
     treeOpen = false;
-    applyTreePanelGeometry();
+    if (hostedTree) {
+      if (rightSidebarHost.getActiveId() === "tree") rightSidebarHost.close();
+    } else {
+      applyTreePanelGeometry();
+    }
     onOpenStateChange?.();
   }
 
@@ -1475,7 +1781,7 @@ export function createNavisworksWorkspace({
       showPopupMenuAt(x, y, [
         { label: "Select an element in 3D to match Same…", disabled: true },
         { divider: true },
-        { label: "🌳 Open Selection Tree", onClick: () => openTree() },
+        { label: "🌳 Open Selection Tree", onClick: () => openTree(browseMode) },
         { label: "🔍 Open Find Items…", onClick: () => openFind() },
       ]);
       return;
@@ -1562,6 +1868,9 @@ export function createNavisworksWorkspace({
 
   return {
     isTreeOpen: () => treeOpen,
+    isSetsOpen: () => treeOpen && treeMode === "sets",
+    toggleSets: () => treeOpen && treeMode === "sets" ? closeTree() : openTree("sets"),
+    toggleBrowse: () => treeOpen && treeMode !== "sets" ? closeTree() : openTree(browseMode),
     isFindOpen: () => findOpen,
     isPopupOpen: () => popupMenu.style.display !== "none",
     openTree,

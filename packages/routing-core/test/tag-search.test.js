@@ -4,6 +4,7 @@ import {
   UNASSIGNED_FILTER,
   getDistinctPropertyValues,
   filterTaggedItems,
+  indexedTagItems,
   buildModelIdMapFromItems,
   groupItemsByField,
   toggleItemsInSelectionMap,
@@ -265,3 +266,12 @@ describe('Cable Tray Buscador de TAGs (Revizto / Navisworks search & filters)', 
   });
 });
 
+
+it('uses visible indexed annotations by model and preserves effective clears', () => {
+  const rec = modelId => ({modelId,localId:10,properties:{CCP_TRAY_SYSTEM:{PLANO:'X','SYSTEM TAG':'SYS'}}});
+  const index = {getRecords:()=>[rec('a'),rec('b')],getRecord:()=>true};
+  const items = indexedTagItems(index, [{modelId:'a',localId:10,plano:'',systemTag:'SYS'},
+    {modelId:'hidden',localId:10,plano:'X'}]);
+  assert.deepEqual(filterTaggedItems(items,{planoFilter:'X'}).map(r=>r.modelId),['b']);
+  assert.equal(filterTaggedItems(items,{query:'sys'}).length,2);
+});

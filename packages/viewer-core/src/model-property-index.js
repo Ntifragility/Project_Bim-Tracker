@@ -6,6 +6,7 @@
 import {
   extractElementIdentityAndDimensions,
   isSpatialContainerCategory,
+  isNonSelectableMetadataCategory,
   makeElementKey,
   unwrapIfcValue,
   buildStandardTree,
@@ -139,7 +140,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
       try {
         const catMap = await model.getItemsOfCategories([/.*/]);
         for (const [catName, ids] of Object.entries(catMap || {})) {
-          if (isSpatialContainerCategory(catName)) continue;
+          if (isNonSelectableMetadataCategory(catName)) continue;
           if (Array.isArray(ids)) {
             for (const id of ids) {
               const num = Number(id);
@@ -292,7 +293,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
           const lid = batchIds[i];
           const rawData = dataItems?.[i] || {};
           const catUpper = String(unwrapIfcValue(rawData?._category) || "").trim().toUpperCase();
-          if (isSpatialContainerCategory(catUpper)) continue;
+          if (isNonSelectableMetadataCategory(catUpper)) continue;
 
           const box = boxes?.[i];
           let boxSizeM = null;
