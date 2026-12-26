@@ -11,6 +11,7 @@ import {
   parseNativeLengthFilterToMm,
   parseTypedNumericFilter,
 } from "./native-property-resolver.js";
+import { resolveSelectionSetMembers } from "./saved-sets-repository.js";
 
 const SPATIAL_CONTAINER_CATEGORIES = new Set([
   "IFCPROJECT",
@@ -89,6 +90,40 @@ export function isSelectableElementRecord(record) {
   if (!record || typeof record !== "object") return false;
   const rawCat = record.ifcClassUpper || record.ifcClass || record.properties?.Identity?.["IFC Class"] || "";
   return !isNonSelectableMetadataCategory(rawCat);
+}
+
+/**
+ * Shared quick-search matcher across Identity, engineering tags, and native values.
+ * Multi-term space-separated AND search (case-insensitive).
+ */
+export function matchesQuickSearchRecord(rec, filterText = "") {
+  const q = String(filterText || "").trim().toLowerCase();
+  if (!q) return true;
+  const terms = q.split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return true;
+  const eng = rec?.properties?.CCP_TRAY_SYSTEM || {};
+  const haystack = [
+    rec?.name,
+    rec?.family,
+    rec?.type,
+    rec?.category,
+    rec?.storey,
+    rec?.modelName || rec?.modelId,
+    rec?.globalId,
+    rec?.localId != null ? `#${rec.localId}` : "",
+    eng["UNIQUE TAG"],
+    eng["SYSTEM TAG"],
+    eng.PLANO,
+    eng.SUB_TIPO,
+    eng.TENSION,
+    eng["ESC/ACC"],
+    eng.REV,
+    eng["TIPO DE MATERIAL"],
+  ]
+    .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
+    .join(" ")
+    .toLowerCase();
+  return terms.every((t) => haystack.includes(t));
 }
 
 const WIDTH_KEYS = new Set([
@@ -761,28 +796,48 @@ export function buildPropertiesTree(records = [], { filterText = "" } = {}) {
 /**
  * Builds Navisworks `Sets` Selection Tree from saved Selection Sets & dynamic Search Sets.
  */
-export function buildSetsTree(savedSets = [], records = []) {
+export function buildSetsTree(savedSets = [], records = [], { modelMapping = null } = {}) {
   const selectableRecords = (records || []).filter(isSelectableElementRecord);
   const validKeys = new Set(selectableRecords.map((r) => r.key));
   return (savedSets || []).map((setDef) => {
     let matchedKeys = [];
-    if (setDef.kind === "search" && Array.isArray(setDef.rules)) {
+    let unresolvedMembers = [];
+    let ambiguousModels = [];
+    const def = setDef?.definition && typeof setDef.definition === "object" ? setDef.definition : null;
+
+    if (setDef.kind === "search") {
+      const rules = Array.isArray(def?.rules) ? def.rules : Array.isArray(setDef.rules) ? setDef.rules : [];
+      const filterText = def?.filterText ?? setDef.filterText ?? "";
+      const scopeKeys = def?.scopeKeys ?? setDef.scopeKeys ?? null;
+      const toleranceMm = def?.toleranceMm ?? setDef.toleranceMm ?? 1.0;
+      const matchCase = Boolean(def?.matchCase ?? setDef.matchCase);
       matchedKeys = evaluateFindItemsQuery({
         records: selectableRecords,
-        rules: setDef.rules,
-        toleranceMm: setDef.toleranceMm ?? 1.0,
-        matchCase: Boolean(setDef.matchCase),
+        scopeKeys,
+        rules,
+        toleranceMm,
+        matchCase,
+        filterText,
       }).map((r) => r.key);
+    } else if (Array.isArray(def?.members)) {
+      const resolved = resolveSelectionSetMembers(def.members, selectableRecords, { modelMapping });
+      matchedKeys = resolved.resolvedKeys;
+      unresolvedMembers = resolved.unresolvedMembers;
+      ambiguousModels = resolved.ambiguousModels;
     } else if (Array.isArray(setDef.elementKeys)) {
       matchedKeys = setDef.elementKeys.filter((k) => validKeys.has(k));
     }
+
     return {
       id: `set/${setDef.id}`,
       setId: setDef.id,
       label: setDef.name || "Unnamed Set",
       kind: setDef.kind === "search" ? "search-set" : "selection-set",
+      revision: Number(setDef.revision) || 1,
       count: matchedKeys.length,
       elementKeys: matchedKeys,
+      unresolvedMembers,
+      ambiguousModels,
       children: [],
     };
   });
@@ -966,15 +1021,19 @@ export function evaluateFindItemsQuery({
   rules = [],
   toleranceMm = 1.0,
   matchCase = false,
+  filterText = "",
 } = {}) {
   const activeRules = (rules || []).filter(
     (r) =>
       r &&
       (r.condition === "defined" ||
         r.condition === "undefined" ||
+        r.condition === "populated" ||
+        r.condition === "empty" ||
         String(r.value ?? "").trim() !== ""),
   );
 
+  const trimmedFilter = String(filterText || "").trim();
   const scopeSet =
     scopeKeys instanceof Set
       ? scopeKeys
@@ -985,7 +1044,8 @@ export function evaluateFindItemsQuery({
   return (records || []).filter((rec) => {
     if (!isSelectableElementRecord(rec)) return false;
     if (scopeSet && !scopeSet.has(rec.key)) return false;
-    if (activeRules.length === 0) return Boolean(scopeSet);
+    if (trimmedFilter && !matchesQuickSearchRecord(rec, trimmedFilter)) return false;
+    if (activeRules.length === 0) return Boolean(scopeSet || trimmedFilter);
 
     let acc = evaluateSingleFindRule(rec, activeRules[0], { toleranceMm, matchCase });
     for (let i = 1; i < activeRules.length; i++) {

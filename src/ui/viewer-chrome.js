@@ -279,12 +279,14 @@ export function initViewerChrome(ctx, dom, api) {
         dom.sidebar.classList.toggle('collapsed');
         document.body.classList.toggle('sidebar-is-collapsed', dom.sidebar.classList.contains('collapsed'));
 
+        api.rightSidebarHost?.updateGeometry?.();
         if (ctx.world.renderer && ctx.world.renderer.resize) {
           ctx.world.renderer.resize();
         }
       });
 
       dom.sidebar.addEventListener('transitionend', () => {
+        api.rightSidebarHost?.updateGeometry?.();
         if (ctx.world.renderer && ctx.world.renderer.resize) {
           ctx.world.renderer.resize();
         }
@@ -382,7 +384,26 @@ export function initViewerChrome(ctx, dom, api) {
           defaultWidth: 330,
           minWidth: 260,
           maxWidth: 560,
+          getWidthPolicy: ({ activeId, docked, winW, leftEdge, minWidth, maxWidth }) => {
+            if (activeId !== 'tags') {
+              return { minWidth, maxWidth, widthKey: 'default' };
+            }
+            if (!docked) {
+              return { minWidth, maxWidth, widthKey: 'tags' };
+            }
+            // Docked Find Tags may expand to the midpoint of the usable viewer
+            // (between left Properties edge and viewer right edge before right pane is applied).
+            const usableWidth = Math.max(0, winW - leftEdge);
+            const halfUsable = Math.floor(usableWidth / 2);
+            const effectiveMin = Math.min(minWidth, Math.max(180, winW - 24));
+            return {
+              minWidth: effectiveMin,
+              maxWidth: Math.max(effectiveMin, halfUsable),
+              widthKey: 'tags',
+            };
+          },
           onResize: () => {
+            api.tagFinder?.relayoutColumns?.();
             if (ctx.world?.renderer?.resize) ctx.world.renderer.resize();
           },
           onClose: () => api.refreshRibbon?.(),

@@ -69,8 +69,34 @@ export {
   computeSelectSamePresets,
   isNonSelectableMetadataCategory,
   isSelectableElementRecord,
+  matchesQuickSearchRecord,
 } from "./navisworks-query.js";
 export { createModelPropertyIndex } from "./model-property-index.js";
+export {
+  SAVED_SET_SCHEMA_VERSION,
+  LEGACY_SAVED_SETS_KEY,
+  normalizeSourceModelKey,
+  serializeSelectionSetMembers,
+  resolveSelectionSetMembers,
+  normalizeSearchSetDefinition,
+  createInMemorySetsRepository,
+  readLegacyLocalStorageSets,
+  removeLegacyLocalStorageSets,
+} from "./saved-sets-repository.js";
+export {
+  CASCADING_ALL,
+  CASCADING_ASSIGNED,
+  CASCADING_UNASSIGNED,
+  MAX_FIND_TAGS_ROWS,
+  UNIQUE_TAG_FIELD,
+  UNIQUE_TAG_FIELD_ID,
+  DEFAULT_FIND_TAGS_ROWS,
+  deriveFindTagsColumns,
+  formatCascadingCellValue,
+  reorderCascadingRows,
+  evaluateCascadingFilter,
+  cascadingRowsToSearchSetDefinition,
+} from "./cascading-filter.js";
 export {
   buildCustomTree,
   suggestCustomFieldValues,

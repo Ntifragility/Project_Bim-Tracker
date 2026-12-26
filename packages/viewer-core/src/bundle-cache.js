@@ -9,7 +9,7 @@ export function createBundleCache({
   dbName = "covillaf-fragbundle-cache",
   storeName = "chunks",
   maxEntries = 128,
-  useIndexedDb = typeof indexedDB !== "undefined",
+  useIndexedDb = false,
 } = {}) {
   const memoryFallback = new Map(); // key -> { bytes: Uint8Array, savedAt: number, size: number }
   let dbPromise = null;

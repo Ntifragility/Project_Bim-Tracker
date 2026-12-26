@@ -37,6 +37,7 @@ export function attachPointerDrag(
     globalTarget?.removeEventListener?.("pointermove", handleMove, true);
     globalTarget?.removeEventListener?.("pointerup", handleEnd, true);
     globalTarget?.removeEventListener?.("pointercancel", handleCancel, true);
+    globalTarget?.removeEventListener?.("keydown", handleKeyDown, true);
     if (win && win !== globalTarget) {
       win.removeEventListener?.("blur", handleCancel);
     } else {
@@ -104,6 +105,16 @@ export function attachPointerDrag(
     finish(e, { cancelled: true });
   }
 
+  function handleKeyDown(e) {
+    if (!active) return;
+    if (e?.key === "Escape") {
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      e.stopImmediatePropagation?.();
+      finish(e, { cancelled: true });
+    }
+  }
+
   function handlePointerDown(e) {
     if (typeof e?.button === "number" && e.button !== 0) return;
     if (shouldStart && !shouldStart(e)) return;
@@ -132,6 +143,7 @@ export function attachPointerDrag(
     globalTarget?.addEventListener?.("pointermove", handleMove, true);
     globalTarget?.addEventListener?.("pointerup", handleEnd, true);
     globalTarget?.addEventListener?.("pointercancel", handleCancel, true);
+    globalTarget?.addEventListener?.("keydown", handleKeyDown, true);
     if (win && win !== globalTarget) {
       win.addEventListener?.("blur", handleCancel);
     } else {

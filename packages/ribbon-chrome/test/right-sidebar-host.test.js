@@ -276,4 +276,75 @@ describe("Shared Navisworks Right Sidebar Host", () => {
 
     nw.destroy();
   });
+
+  it("supports active-pane width policy (docked Find Tags up to half usable viewer) with independent width memory", () => {
+    const prevWin = globalThis.window;
+    globalThis.window = {
+      innerWidth: 1740,
+      innerHeight: 900,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    try {
+      const { doc } = createDomStub();
+      // Simulate left Properties sidebar of width 300px -> usable viewer = 1740 - 300 = 1440px -> half = 720px
+      let leftW = 300;
+      const leftDock = doc.createElement("aside");
+      leftDock.id = "sidebar";
+      leftDock.getBoundingClientRect = () => ({ left: 0, top: 0, right: leftW, bottom: 900, width: leftW, height: 900 });
+      doc.body.appendChild(leftDock);
+
+      const host = createRightSidebarHost({
+        host: doc.body,
+        defaultWidth: 330,
+        minWidth: 260,
+        maxWidth: 560,
+        getWidthPolicy: ({ activeId, docked, winW, leftEdge, minWidth, maxWidth }) => {
+          if (activeId !== "tags") return { minWidth, maxWidth, widthKey: "default" };
+          if (!docked) return { minWidth, maxWidth, widthKey: "tags" };
+          const usable = Math.max(0, winW - leftEdge);
+          const half = Math.floor(usable / 2);
+          return { minWidth, maxWidth: Math.max(minWidth, half), widthKey: "tags" };
+        },
+      });
+      host.registerPane("tree", { title: "Selection Tree" });
+      host.registerPane("tags", { title: "Find Tags" });
+
+      // Find Tags docked: max is 720px (half of 1440px)
+      host.activate("tags");
+      host.setWidth(900);
+      assert.equal(host.getWidth(), 720);
+
+      // Selection Tree retains 560px max and independent width
+      host.activate("tree");
+      assert.equal(host.getWidth(), 330);
+      host.setWidth(700);
+      assert.equal(host.getWidth(), 560);
+
+      // Switching back to Find Tags restores its 720px remembered width
+      host.activate("tags");
+      assert.equal(host.getWidth(), 720);
+
+      // Floating Find Tags falls back to 560px max
+      host.setDocked(false);
+      assert.equal(host.getWidth(), 560);
+      host.setDocked(true);
+      assert.equal(host.getWidth(), 720);
+
+      // Collapsing left Properties to 0px -> usable = 1740px -> half = 870px
+      leftW = 0;
+      host.updateGeometry();
+      host.setWidth(950);
+      assert.equal(host.getWidth(), 870);
+
+      // Reopening left Properties to 300px reclamps Find Tags to 720px
+      leftW = 300;
+      host.updateGeometry();
+      assert.equal(host.getWidth(), 720);
+
+      host.destroy();
+    } finally {
+      globalThis.window = prevWin;
+    }
+  });
 });

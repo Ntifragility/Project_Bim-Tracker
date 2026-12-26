@@ -7,6 +7,7 @@ import {
   createCentralAuthClient,
   createSupabaseGatewayClient,
   createSupabaseRegistryClient,
+  createSavedSetsStore,
 } from 'supabase-io';
 import {
   computeSyncPlan,
@@ -202,6 +203,76 @@ export function initSupabaseSync(
     return `${models}::${rev}::${pendingSize}`;
   }
 
+  let boundSetsScopeKey = '';
+
+  function syncDurableUserStores() {
+    const modelIndex = ctx?.engine?.modelIndex;
+    if (!modelIndex?.setSetsRepository) return;
+    const norm = normalizeCentralAuthConfig(resolvedCentral);
+    const accessToken = sessionState?.accessToken || '';
+    const ownerId = sessionState?.user?.id || '';
+    const connectionId = sessionState?.confirmedConnectionId || confirmedBrowserConnectionId || '';
+    const scopeKey = norm.valid && accessToken && ownerId && connectionId
+      ? `${norm.config.url}::${ownerId}::${connectionId}`
+      : '';
+
+    if (scopeKey === boundSetsScopeKey) return;
+    boundSetsScopeKey = scopeKey;
+
+    if (!scopeKey) {
+      modelIndex?.setSetsRepository?.(null, { clearExisting: true });
+      return;
+    }
+
+    const store = createSavedSetsStore({
+      url: norm.config.url,
+      anonKey: norm.config.anonKey,
+      projectCode: 'CENTRAL',
+    });
+
+    const authScope = () => ({
+      accessToken: sessionState?.accessToken || '',
+      ownerId: sessionState?.user?.id || '',
+      connectionId: sessionState?.confirmedConnectionId || confirmedBrowserConnectionId || '',
+    });
+
+    const repo = {
+      durable: true,
+      list: () => store.list(authScope()),
+      get: (id) => store.get({ ...authScope(), id }),
+      create: (set) => store.create({ ...authScope(), set }),
+      update: (id, expectedRevision, patch) => store.update({ ...authScope(), id, expectedRevision, patch }),
+      remove: (id, expectedRevision) => store.remove({ ...authScope(), id, expectedRevision }),
+    };
+    void modelIndex?.setSetsRepository?.(repo, { clearExisting: true })?.catch?.(() => {});
+
+    // Hydrate durable UI preferences from public.preferences.ui_prefs
+    void store.loadUiPreferences({ accessToken, ownerId }).then((prefs) => {
+      if (boundSetsScopeKey !== scopeKey || !prefs) return;
+      if (prefs.selectionHighlightColor) api.setSelectionHighlightStyle?.(prefs.selectionHighlightColor);
+      if (prefs.taggedHighlightColor) api.setTaggedHighlightColorValue?.(prefs.taggedHighlightColor);
+      if (typeof prefs.isTaggedHighlightActive === 'boolean') api.setTaggedHighlightActive?.(prefs.isTaggedHighlightActive);
+    }).catch(() => {});
+  }
+
+  api.syncUserPreferencesToDb = () => {
+    const norm = normalizeCentralAuthConfig(resolvedCentral);
+    const accessToken = sessionState?.accessToken || '';
+    const ownerId = sessionState?.user?.id || '';
+    if (!norm.valid || !accessToken || !ownerId) return;
+    const store = createSavedSetsStore({ url: norm.config.url, anonKey: norm.config.anonKey, projectCode: 'CENTRAL' });
+    void store.saveUiPreferences({
+      accessToken,
+      ownerId,
+      uiPrefs: {
+        selectionHighlightColor: ctx.selectionHighlightColor,
+        taggedHighlightColor: ctx.taggedHighlightColor,
+        isTaggedHighlightActive: ctx.isTaggedHighlightActive,
+        isFloatingLabelsActive: ctx.isFloatingLabelsActive,
+      },
+    }).catch(() => {});
+  };
+
   function persistSession(nextSession, confirmedId = confirmedBrowserConnectionId) {
     // Session lives strictly in memory; nothing is ever written to localStorage.
     sessionState = nextSession
@@ -213,6 +284,7 @@ export function initSupabaseSync(
           confirmedConnectionId: confirmedId || '',
         }
       : null;
+    syncDurableUserStores();
   }
 
   function saveConfig(next = {}) {

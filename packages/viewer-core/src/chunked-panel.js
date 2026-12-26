@@ -10,25 +10,16 @@ import {
 import { createBundleCache } from "./bundle-cache.js";
 import { createZoneGridOverlay } from "./zone-grid-overlay.js";
 
-const RECENT_URLS_STORAGE_KEY = "covillaf:recentBundleUrls";
+let recentBundleUrlsMemory = [];
 
 function loadRecentBundleUrls() {
-  try {
-    const raw = localStorage.getItem(RECENT_URLS_STORAGE_KEY);
-    const arr = JSON.parse(raw || "[]");
-    return Array.isArray(arr) ? arr.filter((u) => typeof u === "string" && u.trim()) : [];
-  } catch {
-    return [];
-  }
+  return [...recentBundleUrlsMemory];
 }
 
 function saveRecentBundleUrl(url) {
-  try {
-    const clean = String(url || "").trim();
-    if (!clean) return;
-    const prev = loadRecentBundleUrls().filter((u) => u !== clean);
-    localStorage.setItem(RECENT_URLS_STORAGE_KEY, JSON.stringify([clean, ...prev].slice(0, 6)));
-  } catch { /* noop */ }
+  const clean = String(url || "").trim();
+  if (!clean) return;
+  recentBundleUrlsMemory = [clean, ...recentBundleUrlsMemory.filter((u) => u !== clean)].slice(0, 6);
 }
 
 function fmtMb(bytes) {

@@ -28,7 +28,15 @@ function formatRelativeAge(timestampMs) {
 }
 
 export function initSessionAutosave(ctx, dom, api) {
-  const store = createTagSessionStore();
+  // Browser IndexedDB persistence of unsaved edits is disabled by policy:
+  // unsaved edits stay strictly in memory; refreshing loses unsaved work unless
+  // explicitly exported to IFC or pushed To DB.
+  const store = {
+    async save() {},
+    async load() { return null; },
+    async remove() {},
+    async clearAll() {},
+  };
   let saveTimer = null;
   let bannerTimer = null;
   let bannerEl = null;

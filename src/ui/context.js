@@ -63,9 +63,9 @@ export function createAppContext() {
     selectionOrderKeys: [],
     traySelection: new Map(),
 
-    // Appearance state.
+    // Appearance state (in-memory defaults; durable preferences sync via Supabase when signed in).
     selectedAppearanceColor: '#f54242',
-    selectionHighlightColor: localStorage.getItem('bim-selection-highlight-color') || '#6366f1',
+    selectionHighlightColor: '#6366f1',
     appearanceColorMaps: new Map(),
     continuityHighlightStyleNames: new Set(),
 
@@ -84,14 +84,11 @@ export function createAppContext() {
     batchPreviewAssignments: [],
     lastBatchSnapshot: null,
 
-    // Highlight/label toggles.
+    // Highlight/label toggles (in-memory; no browser localStorage).
     autoRotateActive: false,
-    isTaggedHighlightActive: localStorage.getItem('bim-highlight-tagged-active') === 'true',
-    taggedHighlightColor: (() => {
-      const stored = localStorage.getItem('bim-highlight-tagged-color');
-      return stored && /^#[0-9a-fA-F]{6}$/.test(stored) ? stored.toLowerCase() : '#10b981';
-    })(),
-    isFloatingLabelsActive: localStorage.getItem('bim-floating-labels-active') === 'true',
+    isTaggedHighlightActive: false,
+    taggedHighlightColor: '#10b981',
+    isFloatingLabelsActive: false,
 
     // Shared constants.
     excelColumnKey: '__assignment__',

@@ -126,7 +126,16 @@ test("attachPointerDrag: terminates on pointercancel, lostpointercapture, window
   win.dispatch("pointermove", { pointerId: 4, clientX: 120, clientY: 100, buttons: 0 }, true);
   assert.deepEqual(endEvents, [true, true, true, true]);
 
-  // 5. Secondary mouse button (right-click) is ignored
+  // 5. Escape key cancels drag immediately and cleans up listeners
+  handle.dispatch("pointerdown", { button: 0, pointerId: 6, clientX: 100, clientY: 100 });
+  let escPrevented = false;
+  win.dispatch("keydown", { key: "Escape", preventDefault() { escPrevented = true; }, stopPropagation() {}, stopImmediatePropagation() {} }, true);
+  assert.equal(escPrevented, true);
+  assert.deepEqual(endEvents, [true, true, true, true, true]);
+  assert.equal(handle.getCapturedId(), null);
+  assert.equal(win.listenerCount("keydown", true), 0);
+
+  // 6. Secondary mouse button (right-click) is ignored
   handle.dispatch("pointerdown", { button: 2, pointerId: 5, clientX: 100, clientY: 100 });
   assert.equal(handle.getCapturedId(), null);
 

@@ -32,21 +32,13 @@ function estimateSceneGpuBytes(scene) {
   return total;
 }
 
-function readStoredVisibility(storageKey, fallback) {
-  if (!storageKey || typeof localStorage === "undefined") return Boolean(fallback);
-  try {
-    const raw = localStorage.getItem(storageKey);
-    if (raw === "1") return true;
-    if (raw === "0") return false;
-  } catch { /* noop */ }
+function readStoredVisibility(_storageKey, fallback) {
+  // Transient UI state only; do not read or write browser localStorage.
   return Boolean(fallback);
 }
 
-function writeStoredVisibility(storageKey, visible) {
-  if (!storageKey || typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(storageKey, visible ? "1" : "0");
-  } catch { /* noop */ }
+function writeStoredVisibility() {
+  // No-op: browser persistence disabled.
 }
 
 /**
