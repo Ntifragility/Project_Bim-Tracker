@@ -16,6 +16,8 @@ import {
   evaluateFindItemsQuery,
   computeSelectSamePresets,
 } from "./navisworks-query.js";
+import { buildCustomTree, suggestCustomFieldValues } from "./custom-tree.js";
+import { buildCustomFieldCatalog, inheritParentAggregateProperties } from "./native-property-resolver.js";
 
 const BATCH_SIZE = 400;
 const SAVED_SETS_STORAGE_KEY = "covillaf:navisworksSavedSets:v1";
@@ -40,9 +42,18 @@ function savePersistedSets(sets) {
   }
 }
 
-function collectSpatialStoreyMap(node, currentStorey = "", storeyById = new Map(), allIds = new Set()) {
+function collectSpatialStoreyMap(
+  node,
+  currentStorey = "",
+  storeyById = new Map(),
+  allIds = new Set(),
+  parentElementId = null,
+  parentElementById = new Map(),
+  inheritedCat = "",
+) {
   if (!node || typeof node !== "object") return;
-  const cat = String(unwrapIfcValue(node.category) || "").trim().toUpperCase();
+  const ownCat = String(unwrapIfcValue(node.category) || "").trim().toUpperCase();
+  const cat = ownCat || inheritedCat;
   const localId = Number(unwrapIfcValue(node.localId));
   const rawName = String(unwrapIfcValue(node.name) || "").trim();
 
@@ -51,16 +62,24 @@ function collectSpatialStoreyMap(node, currentStorey = "", storeyById = new Map(
     nextStorey = rawName || (Number.isFinite(localId) ? `Storey #${localId}` : "Storey");
   }
 
-  if (Number.isFinite(localId) && localId > 0 && !isSpatialContainerCategory(cat)) {
+  const isSpatial = isSpatialContainerCategory(cat);
+  let nextParentElementId = isSpatial ? null : parentElementId;
+  if (Number.isFinite(localId) && localId > 0 && !isSpatial) {
     allIds.add(localId);
     if (nextStorey && !storeyById.has(localId)) {
       storeyById.set(localId, nextStorey);
     }
+    if (parentElementId !== null && parentElementId !== localId && !parentElementById.has(localId)) {
+      parentElementById.set(localId, parentElementId);
+    }
+    nextParentElementId = localId;
   }
 
+  // Category wrapper nodes (localId == null, ownCat != "") pass ownCat down to their direct children
+  const childInheritedCat = !Number.isFinite(localId) || localId <= 0 ? ownCat : "";
   if (Array.isArray(node.children)) {
     for (const child of node.children) {
-      collectSpatialStoreyMap(child, nextStorey, storeyById, allIds);
+      collectSpatialStoreyMap(child, nextStorey, storeyById, allIds, nextParentElementId, parentElementById, childInheritedCat);
     }
   }
 }
@@ -72,8 +91,18 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
   let savedSets = loadPersistedSets();
   let overlayProvider = null; // optional (modelId, localId, record) => extraProps
   let generationCounter = 0;
+  let indexRevision = 0;
+  let customTreeCacheRev = -1;
+  const customTreeCache = new Map();
+  let customCatalogCacheRev = -1;
+  let customCatalogCache = null;
 
   function emitChange() {
+    indexRevision += 1;
+    customTreeCache.clear();
+    customTreeCacheRev = indexRevision;
+    customCatalogCache = null;
+    customCatalogCacheRev = -1;
     for (const fn of listeners) {
       try {
         fn();
@@ -95,11 +124,12 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
   async function discoverCandidateLocalIds(model) {
     const storeyById = new Map();
     const candidateSet = new Set();
+    const parentElementById = new Map();
 
     if (typeof model?.getSpatialStructure === "function") {
       try {
         const tree = await model.getSpatialStructure();
-        collectSpatialStoreyMap(tree, "", storeyById, candidateSet);
+        collectSpatialStoreyMap(tree, "", storeyById, candidateSet, null, parentElementById);
       } catch {
         /* spatial structure optional on raw chunks */
       }
@@ -162,7 +192,38 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     return {
       localIds: Array.from(candidateSet).sort((a, b) => a - b),
       storeyById,
+      parentElementById,
     };
+  }
+
+  async function detectProjectLengthUnit(model) {
+    if (typeof model?.getItemsOfCategories !== "function" || typeof model?.getItemsData !== "function") {
+      return "";
+    }
+    try {
+      const unitCats = await model.getItemsOfCategories([/IFCSIUNIT/i, /IFCCONVERSIONBASEDUNIT/i]);
+      const ids = [];
+      for (const arr of Object.values(unitCats || {})) {
+        if (Array.isArray(arr)) {
+          for (const id of arr) {
+            const n = Number(id);
+            if (Number.isFinite(n) && n > 0) ids.push(n);
+          }
+        }
+      }
+      if (ids.length === 0) return "";
+      const items = await model.getItemsData(ids.slice(0, 32), { attributesDefault: true });
+      for (const item of items || []) {
+        const unitType = String(unwrapIfcValue(item?.UnitType) || "").trim().toUpperCase();
+        if (unitType !== "LENGTHUNIT") continue;
+        const prefix = String(unwrapIfcValue(item?.Prefix) || "").trim().toUpperCase();
+        const name = String(unwrapIfcValue(item?.Name) || "").trim().toUpperCase();
+        if (prefix || name) return prefix ? `${prefix}_${name}` : name;
+      }
+    } catch {
+      /* unit detection optional */
+    }
+    return "";
   }
 
   async function indexModel(model, { modelId: explicitId = null, modelName: explicitName = null, visible = true } = {}) {
@@ -180,16 +241,21 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
       indexedCount: 0,
       totalCount: 0,
       records: new Map(),
+      parentElementById: new Map(),
       generation: gen,
     };
     modelsMap.set(modelId, entry);
     emitChange();
 
     try {
-      const { localIds, storeyById } = await discoverCandidateLocalIds(model);
+      const [{ localIds, storeyById, parentElementById }, projectLengthUnit] = await Promise.all([
+        discoverCandidateLocalIds(model),
+        detectProjectLengthUnit(model),
+      ]);
       if (modelsMap.get(modelId)?.generation !== gen) return null;
 
       entry.totalCount = localIds.length;
+      entry.parentElementById = parentElementById || new Map();
 
       for (let offset = 0; offset < localIds.length; offset += BATCH_SIZE) {
         if (modelsMap.get(modelId)?.generation !== gen) return null;
@@ -246,6 +312,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
             storey: storeyById.get(lid) || "",
             boxSizeM,
             extraProps,
+            projectLengthUnit,
           });
           entry.records.set(lid, record);
         }
@@ -258,6 +325,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
       }
 
       if (modelsMap.get(modelId)?.generation === gen) {
+        inheritParentAggregateProperties(entry.records, entry.parentElementById);
         entry.status = "ready";
         emitChange();
       }
@@ -265,6 +333,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     } catch (err) {
       console.warn(`[ModelPropertyIndex] Failed indexing model ${modelId}:`, err);
       if (modelsMap.get(modelId)?.generation === gen) {
+        inheritParentAggregateProperties(entry.records, entry.parentElementById);
         entry.status = "ready";
         emitChange();
       }
@@ -549,6 +618,65 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     });
   }
 
+  function getCustomTree(query = {}) {
+    const key = JSON.stringify({
+      rules: Array.isArray(query?.rules) ? query.rules : [],
+      groupBy: Array.isArray(query?.groupBy) ? query.groupBy : [],
+      filterText: String(query?.filterText ?? ""),
+    });
+    if (customTreeCacheRev === indexRevision && customTreeCache.has(key)) {
+      return customTreeCache.get(key);
+    }
+    const status = getStatus();
+    const visibleRecords = getRecords({ visibleOnly: true });
+    const res = buildCustomTree(visibleRecords, query, {
+      revision: indexRevision,
+      indexing: Boolean(status.indexing),
+    });
+    if (customTreeCache.size >= 16) {
+      const firstKey = customTreeCache.keys().next().value;
+      if (firstKey !== undefined) customTreeCache.delete(firstKey);
+    }
+    customTreeCacheRev = indexRevision;
+    customTreeCache.set(key, res);
+    return res;
+  }
+
+  function getCustomFieldSuggestions(opts = {}) {
+    return suggestCustomFieldValues(getRecords({ visibleOnly: true }), opts);
+  }
+
+  function getCustomFieldCatalog({ visibleOnly = true } = {}) {
+    if (visibleOnly && customCatalogCacheRev === indexRevision && customCatalogCache) {
+      return customCatalogCache;
+    }
+    const catalog = buildCustomFieldCatalog(getRecords({ visibleOnly }));
+    if (visibleOnly) {
+      customCatalogCacheRev = indexRevision;
+      customCatalogCache = catalog;
+    }
+    return catalog;
+  }
+
+  function getParentElementChain(modelId, localId) {
+    const entry = modelsMap.get(String(modelId));
+    const pMap = entry?.parentElementById;
+    if (!pMap || pMap.size === 0) return [];
+    const chain = [];
+    const visited = new Set([Number(localId)]);
+    let cur = pMap.get(Number(localId));
+    while (cur !== undefined && cur !== null && !visited.has(cur) && chain.length < 4) {
+      visited.add(cur);
+      chain.push(cur);
+      cur = pMap.get(cur);
+    }
+    return chain;
+  }
+
+  function getRevision() {
+    return indexRevision;
+  }
+
   return {
     indexModel,
     removeModel,
@@ -560,8 +688,13 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     getRecords,
     getRecord,
     getRecordByKey,
+    getParentElementChain,
     getStatus,
+    getRevision,
     getTree,
+    getCustomTree,
+    getCustomFieldSuggestions,
+    getCustomFieldCatalog,
     getPropertyCatalog,
     findItems,
     getSelectSamePresets,

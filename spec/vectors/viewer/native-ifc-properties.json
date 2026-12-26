@@ -1,0 +1,181 @@
+{
+  "module": "viewer/native-ifc-properties",
+  "N1": {
+    "modelId": "A",
+    "modelName": "A.ifc",
+    "localId": 100,
+    "raw": {
+      "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+      "Name": { "value": "Bandeja Escalera:900x100:100" },
+      "GlobalId": { "value": "GUID-N1-100" },
+      "IsDefinedBy": [
+        {
+          "_category": { "value": "IFCPROPERTYSET" },
+          "Name": { "value": "Dimensions" },
+          "HasProperties": [
+            { "Name": { "value": "Width" }, "NominalValue": { "value": 0.9, "type": "IFCPOSITIVELENGTHMEASURE" } },
+            { "Name": { "value": "Height" }, "NominalValue": { "value": 0.1, "type": "IFCPOSITIVELENGTHMEASURE" } },
+            { "Name": { "value": "Length" }, "NominalValue": { "value": 3.0, "type": "IFCPOSITIVELENGTHMEASURE" } },
+            { "Name": { "value": "Size" }, "NominalValue": { "value": "900x100", "type": "IFCTEXT" } },
+            { "Name": { "value": "Rung Space" }, "NominalValue": { "value": 0.229, "type": "IFCLENGTHMEASURE" } },
+            { "Name": { "value": "Angle" }, "NominalValue": { "value": 90, "type": "IFCPLANEANGLEMEASURE" } },
+            { "Name": { "value": "Volume" }, "NominalValue": { "value": 1.2, "type": "IFCVOLUMEMEASURE" } },
+            { "Name": { "value": "Bend Radius" }, "NominalValue": { "value": 0.3, "type": "IFCLENGTHMEASURE" } }
+          ]
+        },
+        {
+          "_category": { "value": "IFCPROPERTYSET" },
+          "Name": { "value": "Identity" },
+          "HasProperties": [
+            { "Name": { "value": "Code" }, "NominalValue": { "value": "009", "type": "IFCIDENTIFIER" } }
+          ]
+        }
+      ]
+    }
+  },
+  "N2": [
+    {
+      "modelId": "A",
+      "modelName": "A.ifc",
+      "localId": 100,
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Tray A-100" },
+        "IsDefinedBy": [
+          {
+            "Name": { "value": "Dimensions" },
+            "HasProperties": [
+              { "Name": { "value": "Width" }, "NominalValue": { "value": "900 mm", "type": "IFCLABEL" } }
+            ]
+          },
+          {
+            "Name": { "value": "Vendor" },
+            "HasProperties": [
+              { "Name": { "value": "Width" }, "NominalValue": { "value": "300 mm", "type": "IFCLABEL" } }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "B",
+      "modelName": "B.ifc",
+      "localId": 100,
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Tray B-100" },
+        "IsDefinedBy": [
+          {
+            "Name": { "value": "Vendor" },
+            "HasProperties": [
+              { "Name": { "value": "Width" }, "NominalValue": { "value": "900 mm", "type": "IFCLABEL" } }
+            ]
+          },
+          {
+            "Name": { "value": "Dimensions" },
+            "HasProperties": [
+              { "Name": { "value": "Width" }, "NominalValue": { "value": "300 mm", "type": "IFCLABEL" } }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "A",
+      "modelName": "A.ifc",
+      "localId": 101,
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Tray A-101" },
+        "IsDefinedBy": [
+          {
+            "Name": { "value": "Dimensions" },
+            "HasProperties": [
+              { "Name": { "value": "Width" }, "NominalValue": { "value": "300 mm", "type": "IFCLABEL" } }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "N4": [
+    {
+      "modelId": "A",
+      "modelName": "A.ifc",
+      "localId": 200,
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Tray Both" },
+        "IsDefinedBy": [
+          {
+            "_category": { "value": "IFCPROPERTYSET" },
+            "Name": { "value": "Vendor" },
+            "HasProperties": [
+              { "Name": { "value": "Rating" }, "NominalValue": { "value": "occurrence", "type": "IFCLABEL" } }
+            ]
+          }
+        ],
+        "IsTypedBy": [
+          {
+            "_category": { "value": "IFCCABLECARRIERSEGMENTTYPE" },
+            "Name": { "value": "Escalera:900" },
+            "HasPropertySets": [
+              {
+                "_category": { "value": "IFCPROPERTYSET" },
+                "Name": { "value": "Vendor" },
+                "HasProperties": [
+                  { "Name": { "value": "Rating" }, "NominalValue": { "value": "type", "type": "IFCLABEL" } }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "modelId": "A",
+      "modelName": "A.ifc",
+      "localId": 201,
+      "raw": {
+        "_category": { "value": "IFCCABLECARRIERSEGMENT" },
+        "Name": { "value": "Tray TypeOnly" },
+        "IsTypedBy": [
+          {
+            "_category": { "value": "IFCCABLECARRIERSEGMENTTYPE" },
+            "Name": { "value": "Escalera:900" },
+            "HasPropertySets": [
+              {
+                "_category": { "value": "IFCPROPERTYSET" },
+                "Name": { "value": "Vendor" },
+                "HasProperties": [
+                  { "Name": { "value": "Rating" }, "NominalValue": { "value": "type", "type": "IFCLABEL" } }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "N5": {
+    "modelId": "A",
+    "modelName": "A.ifc",
+    "localId": 300,
+    "raw": {
+      "_category": { "value": "IFCBUILDINGELEMENTPART" },
+      "Name": { "value": "Tray A" },
+      "GlobalId": { "value": "CORE-GUID-300" },
+      "IsDefinedBy": [
+        {
+          "_category": { "value": "IFCPROPERTYSET" },
+          "Name": { "value": "Identity Data" },
+          "HasProperties": [
+            { "Name": { "value": "Name" }, "NominalValue": { "value": "Product A", "type": "IFCLABEL" } },
+            { "Name": { "value": "Model" }, "NominalValue": { "value": "Ladder", "type": "IFCLABEL" } },
+            { "Name": { "value": "GlobalId" }, "NominalValue": { "value": "NATIVE-LABEL-GUID", "type": "IFCLABEL" } }
+          ]
+        }
+      ]
+    }
+  }
+}

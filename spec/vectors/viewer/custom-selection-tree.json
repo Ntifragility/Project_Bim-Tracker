@@ -1,0 +1,95 @@
+{
+  "records": [
+    {
+      "modelId": "A",
+      "modelName": "Model A",
+      "localId": 100,
+      "name": "Tray A-100",
+      "ifcClass": "IfcCableCarrierSegment",
+      "dimensionsMm": { "width": 900 },
+      "properties": {
+        "Identity": { "Model": "Model A", "IFC Class": "IfcCableCarrierSegment" },
+        "Dimensions": { "Width": "900 mm" },
+        "CCP_TRAY_SYSTEM": { "PLANO": "LY-009", "SUB_TIPO": "900", "ESC/ACC": "ESC", "UNIQUE TAG": "T-A100" }
+      }
+    },
+    {
+      "modelId": "A",
+      "modelName": "Model A",
+      "localId": 101,
+      "name": "Tray A-101",
+      "ifcClass": "IfcCableCarrierSegment",
+      "dimensionsMm": { "width": 900 },
+      "properties": {
+        "Identity": { "Model": "Model A", "IFC Class": "IfcCableCarrierSegment" },
+        "Dimensions": { "Width": "0.9 m" },
+        "CCP_TRAY_SYSTEM": { "PLANO": "LY-009", "SUB_TIPO": "900", "ESC/ACC": "ACC", "UNIQUE TAG": "T-A101" }
+      }
+    },
+    {
+      "modelId": "A",
+      "modelName": "Model A",
+      "localId": 102,
+      "name": "Tray A-102",
+      "ifcClass": "IfcCableCarrierSegment",
+      "dimensionsMm": { "width": 600 },
+      "properties": {
+        "Identity": { "Model": "Model A", "IFC Class": "IfcCableCarrierSegment" },
+        "Dimensions": { "Width": "600 mm" }
+      }
+    },
+    {
+      "modelId": "B",
+      "modelName": "Model B",
+      "localId": 100,
+      "name": "Tray B-100",
+      "ifcClass": "IfcCableCarrierSegment",
+      "dimensionsMm": { "width": 900 },
+      "properties": {
+        "Identity": { "Model": "Model B", "IFC Class": "IfcCableCarrierSegment" },
+        "Dimensions": { "Width": "900 mm" },
+        "CCP_TRAY_SYSTEM": { "PLANO": "LY-011", "SUB_TIPO": "900", "ESC/ACC": "ESC", "UNIQUE TAG": "T-B100" }
+      }
+    },
+    {
+      "modelId": "B",
+      "modelName": "Model B",
+      "localId": 101,
+      "name": "Tray B-101",
+      "ifcClass": "IfcCableCarrierSegment",
+      "dimensionsMm": { "width": 900 },
+      "properties": {
+        "Identity": { "Model": "Model B", "IFC Class": "IfcCableCarrierSegment" },
+        "Dimensions": { "Width": "900 mm" },
+        "CCP_TRAY_SYSTEM": { "PLANO": "LY-009", "SUB_TIPO": "   ", "ESC/ACC": "ESC", "UNIQUE TAG": "T-B101" }
+      }
+    }
+  ],
+  "cases": {
+    "CT01_no_rules": ["A:100", "A:101", "A:102", "B:100", "B:101"],
+    "CT01_two_rules": ["A:100", "A:101", "B:101"],
+    "CT01_three_rules": ["A:100", "B:101"],
+    "CT02_groups": [
+      {
+        "label": "900",
+        "count": 2,
+        "elementKeys": ["A:100", "A:101"],
+        "children": [
+          { "label": "ACC", "count": 1, "elementKeys": ["A:101"] },
+          { "label": "ESC", "count": 1, "elementKeys": ["A:100"] }
+        ]
+      },
+      {
+        "label": "Unassigned",
+        "isMissingBucket": true,
+        "count": 1,
+        "elementKeys": ["B:101"],
+        "children": [
+          { "label": "ESC", "count": 1, "elementKeys": ["B:101"] }
+        ]
+      }
+    ],
+    "CT03_sub_tipo_empty": ["A:102", "B:101"],
+    "CT03_sub_tipo_populated": ["A:100", "A:101", "B:100"]
+  }
+}

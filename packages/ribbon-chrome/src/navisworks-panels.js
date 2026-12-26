@@ -2,6 +2,7 @@
 // Pure-DOM Autodesk Navisworks-parity Selection Tree (right-docked / floating, opposite
 // #sidebar.rc-dock-left), Find Items 2-pane rule builder, and Select Same popover menu.
 // Zero Three.js / That Open engine imports (strict boundary compliance).
+import { createCustomTreeControls } from "./custom-tree-controls.js";
 
 const NODE_ICONS = {
   model: "📁",
@@ -71,6 +72,7 @@ export function createNavisworksWorkspace({
   getSelectedKeys = () => [],
   onViewportAction = null,
   onOpenStateChange = null,
+  customTree = null,
 } = {}) {
   const doc = host?.ownerDocument || (typeof document !== "undefined" ? document : null);
   if (!doc || !inspector) {
@@ -186,12 +188,23 @@ export function createNavisworksWorkspace({
   modeSelect.style.cssText =
     "background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;" +
     "padding:2px 6px;font-size:11px;font-weight:600;cursor:pointer;";
-  for (const [val, label] of [
+  const customTreeEnabled = Boolean(
+    customTree?.enabled && typeof inspector.getCustomTree === "function",
+  );
+  const customExpandedTreeIds = new Set();
+  let lastCustomResult = null;
+  let lastRenderedCustomRev = -1;
+  let customSearchDebounce = null;
+  let pendingChangeFlush = false;
+
+  const modeOptions = [
     ["standard", "Standard"],
     ["compact", "Compact"],
     ["properties", "Properties"],
     ["sets", "Sets"],
-  ]) {
+  ];
+  if (customTreeEnabled) modeOptions.push(["custom", "Custom"]);
+  for (const [val, label] of modeOptions) {
     const opt = doc.createElement("option");
     opt.value = val;
     opt.textContent = label;
@@ -267,7 +280,68 @@ export function createNavisworksWorkspace({
   appendAll(treeActionWrap, btnTreeFind, btnTreeGhost, btnTreeIsolate, btnTreeHide, btnTreeFocus);
   appendAll(treeFooter, treeSelSummary, treeActionWrap);
 
-  appendAll(treePanel, treeHeader, treeFilterRow, treeBody, treeFooter);
+  function findNodeById(list, targetId) {
+    for (const n of list || []) {
+      if (n.id === targetId) return n;
+      if (n.children?.length) {
+        const hit = findNodeById(n.children, targetId);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  function verifyCustomActionFresh(nodeId = null) {
+    if (treeMode !== "custom" || !customControls) return { ok: true };
+    if (customControls.isDebouncing()) {
+      customControls.setStaleWarning("Results changed. Select again.");
+      return { ok: false };
+    }
+    const fresh = inspector.getCustomTree(customControls.getQuery());
+    if (fresh.indexing || fresh.issues.length > 0 || fresh.revision !== lastRenderedCustomRev) {
+      customControls.setStaleWarning("Results changed. Select again.");
+      renderSelectionTree();
+      return { ok: false };
+    }
+    if (nodeId) {
+      const node = findNodeById(fresh.nodes, nodeId);
+      if (!node) {
+        customControls.setStaleWarning("Results changed. Select again.");
+        renderSelectionTree();
+        return { ok: false };
+      }
+      return { ok: true, keys: node.elementKeys };
+    }
+    return { ok: true, keys: fresh.matchKeys };
+  }
+
+  const customControls = customTreeEnabled
+    ? createCustomTreeControls({
+        doc,
+        inspector,
+        customTreeConfig: customTree,
+        getFilterText: () => treeFilter,
+        onClearSearch: () => {
+          treeFilter = "";
+          treeFilterInput.value = "";
+        },
+        onQueryChange: () => {
+          if (treeOpen && treeMode === "custom") renderSelectionTree();
+        },
+        onSelectMatches: () => {
+          const check = verifyCustomActionFresh();
+          if (!check.ok || !check.keys?.length) return;
+          void emitSelectionFromKeys(check.keys);
+        },
+        onIsolateMatches: () => {
+          const check = verifyCustomActionFresh();
+          if (!check.ok || !check.keys?.length) return;
+          void onViewportAction?.(check.keys, "isolate");
+        },
+      })
+    : null;
+
+  appendAll(treePanel, treeHeader, treeFilterRow, customControls?.el, treeBody, treeFooter);
   mountRoot.appendChild(treePanel);
 
   // ─────────────────────────────────────────────────────────────
@@ -575,14 +649,29 @@ export function createNavisworksWorkspace({
     return "partial";
   }
 
+  function activeExpandedSet() {
+    return treeMode === "custom" ? customExpandedTreeIds : expandedTreeIds;
+  }
+
+  function getCurrentTreeResult() {
+    if (treeMode === "custom" && customControls) {
+      const res = inspector.getCustomTree(customControls.getQuery());
+      lastCustomResult = res;
+      return res;
+    }
+    const nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+    return { revision: 0, nodes, matchKeys: [], issues: [], indexing: false };
+  }
+
   function autoSeedInitialExpansion(nodes) {
-    if (expandedTreeIds.size > 0) return;
+    const exp = activeExpandedSet();
+    if (exp.size > 0) return;
     for (const n of nodes) {
-      expandedTreeIds.add(n.id);
+      exp.add(n.id);
       if (treeMode === "properties" && n.label === "Dimensions") {
-        for (const child of n.children || []) expandedTreeIds.add(child.id);
+        for (const child of n.children || []) exp.add(child.id);
       } else if ((n.children || []).length <= 4) {
-        for (const child of n.children || []) expandedTreeIds.add(child.id);
+        for (const child of n.children || []) exp.add(child.id);
       }
     }
   }
@@ -598,7 +687,23 @@ export function createNavisworksWorkspace({
     btnSaveSelSet.style.display = treeMode === "sets" ? "inline-block" : "none";
     treeSelSummary.textContent = `${selectedKeySet.size} selected`;
 
-    const nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+    const isCustom = treeMode === "custom" && Boolean(customControls);
+    customControls?.setVisible(isCustom);
+    treeFilterInput.placeholder = isCustom
+      ? "Search within matches…"
+      : "Quick filter family, 200 mm, storey...";
+
+    const result = getCurrentTreeResult();
+    const nodes = result.nodes || [];
+    if (isCustom) {
+      lastRenderedCustomRev = result.revision;
+      const matchSet = new Set(result.matchKeys || []);
+      let selectedMatches = 0;
+      for (const k of selectedKeySet) {
+        if (matchSet.has(k)) selectedMatches++;
+      }
+      customControls.updateResultUi(result, selectedMatches);
+    }
     autoSeedInitialExpansion(nodes);
 
     treeBody.innerHTML = "";
@@ -606,26 +711,32 @@ export function createNavisworksWorkspace({
       const empty = doc.createElement("div");
       empty.style.cssText = "padding:18px 10px;text-align:center;color:#64748b;font-size:11.5px;";
       empty.textContent =
-        treeMode === "sets"
-          ? "No saved Search Sets or Selection Sets yet. Save one from Find Items or '+ Set'."
-          : status.indexedCount === 0
-            ? "Load an IFC or .frag model to browse its Selection Tree."
-            : "No elements match the quick filter.";
+        isCustom && result.issues?.length > 0
+          ? "Fix or remove invalid filters above to view matches."
+          : isCustom
+            ? "0 matches for the current filters."
+            : treeMode === "sets"
+              ? "No saved Search Sets or Selection Sets yet. Save one from Find Items or '+ Set'."
+              : status.indexedCount === 0
+                ? "Load an IFC or .frag model to browse its Selection Tree."
+                : "No elements match the quick filter.";
       treeBody.appendChild(empty);
       return;
     }
 
-    const forceExpand = treeFilter.trim().length > 0;
+    const expSet = activeExpandedSet();
+    const forceExpand = !isCustom && treeFilter.trim().length > 0;
     const renderNodes = (list, depth) => {
       const cap =
-        depth >= 4 && !showAllLeavesForNode.has(list[0]?.id?.split("/").slice(0, -1).join("/"))
+        (depth >= 4 || (isCustom && list[0]?.kind === "instance")) &&
+        !showAllLeavesForNode.has(list[0]?.id?.split("/").slice(0, -1).join("/"))
           ? MAX_VISIBLE_LEAVES_DEFAULT
           : list.length;
       const slice = list.slice(0, cap);
 
       for (const node of slice) {
         const hasChildren = Array.isArray(node.children) && node.children.length > 0;
-        const expanded = forceExpand || expandedTreeIds.has(node.id);
+        const expanded = forceExpand || expSet.has(node.id);
         const selState = computeNodeSelectionState(node.elementKeys);
 
         const row = doc.createElement("div");
@@ -645,8 +756,8 @@ export function createNavisworksWorkspace({
         if (hasChildren) {
           caret.addEventListener("click", (e) => {
             e.stopPropagation();
-            if (expandedTreeIds.has(node.id)) expandedTreeIds.delete(node.id);
-            else expandedTreeIds.add(node.id);
+            if (expSet.has(node.id)) expSet.delete(node.id);
+            else expSet.add(node.id);
             renderSelectionTree();
           });
         }
@@ -674,11 +785,23 @@ export function createNavisworksWorkspace({
         row.addEventListener("click", (e) => {
           const toggle = e.ctrlKey || e.metaKey;
           const additive = e.shiftKey;
-          void emitSelectionFromKeys(node.elementKeys, { toggle, additive });
+          if (isCustom) {
+            const check = verifyCustomActionFresh(node.id);
+            if (!check.ok) return;
+            void emitSelectionFromKeys(check.keys, { toggle, additive });
+          } else {
+            void emitSelectionFromKeys(node.elementKeys, { toggle, additive });
+          }
         });
 
         row.addEventListener("dblclick", () => {
-          void emitSelectionFromKeys(node.elementKeys, { focus: true });
+          if (isCustom) {
+            const check = verifyCustomActionFresh(node.id);
+            if (!check.ok) return;
+            void emitSelectionFromKeys(check.keys, { focus: true });
+          } else {
+            void emitSelectionFromKeys(node.elementKeys, { focus: true });
+          }
         });
 
         row.addEventListener("contextmenu", (e) => {
@@ -792,13 +915,27 @@ export function createNavisworksWorkspace({
       nextSet = new Set(keys);
     }
 
-    selectedKeySet = nextSet;
     const arr = Array.from(nextSet);
+    if (treeMode !== "custom") {
+      selectedKeySet = nextSet;
+      renderSelectionTree();
+    }
+    const ok = await onSelectKeys?.(arr, { toggle, additive, focus });
+    if (typeof getSelectedKeys === "function") {
+      const confirmed = getSelectedKeys();
+      if (Array.isArray(confirmed)) {
+        selectedKeySet = new Set(confirmed);
+      } else if (ok !== false) {
+        selectedKeySet = nextSet;
+      }
+    } else if (ok !== false) {
+      selectedKeySet = nextSet;
+    }
     renderSelectionTree();
-    await onSelectKeys?.(arr, { toggle, additive, focus });
-    if (focus) {
+    if (focus && ok !== false && arr.length > 0) {
       await onViewportAction?.(arr, "focus");
     }
+    return ok !== false;
   }
 
   // ── FIND ITEMS RENDERING & EXECUTION ──
@@ -1142,7 +1279,7 @@ export function createNavisworksWorkspace({
   // ── WIRE CONTROLS ──
   modeSelect.addEventListener("change", () => {
     treeMode = modeSelect.value;
-    expandedTreeIds.clear();
+    if (treeMode !== "custom") expandedTreeIds.clear();
     renderSelectionTree();
   });
 
@@ -1156,22 +1293,32 @@ export function createNavisworksWorkspace({
 
   treeFilterInput.addEventListener("input", () => {
     treeFilter = treeFilterInput.value;
-    renderSelectionTree();
+    if (treeMode === "custom") {
+      if (customSearchDebounce !== null) clearTimeout(customSearchDebounce);
+      customSearchDebounce = setTimeout(() => {
+        customSearchDebounce = null;
+        renderSelectionTree();
+      }, 150);
+    } else {
+      renderSelectionTree();
+    }
   });
 
   btnExpandTop.addEventListener("click", () => {
-    const nodes = inspector.getTree?.(treeMode, { filterText: treeFilter }) || [];
+    const exp = activeExpandedSet();
+    const nodes = getCurrentTreeResult().nodes || [];
     for (const n of nodes) {
-      expandedTreeIds.add(n.id);
-      for (const c of n.children || []) expandedTreeIds.add(c.id);
+      exp.add(n.id);
+      for (const c of n.children || []) exp.add(c.id);
     }
     renderSelectionTree();
   });
 
   btnCollapseAll.addEventListener("click", () => {
-    expandedTreeIds.clear();
+    const exp = activeExpandedSet();
+    exp.clear();
     // Prevent autoSeed from immediately re-opening root by adding a sentinel
-    expandedTreeIds.add("__collapsed__");
+    exp.add("__collapsed__");
     renderSelectionTree();
   });
 
@@ -1247,13 +1394,19 @@ export function createNavisworksWorkspace({
     if (treeOpen && treeMode === "sets") renderSelectionTree();
   });
 
-  // Subscribe to live index updates
+  // Subscribe to live index updates (coalesced per microtask)
   const unsubInspector = inspector.onChange?.(() => {
-    if (treeOpen) renderSelectionTree();
-    if (findOpen) {
-      renderFindScopeTree();
-      renderFindRulesTable();
-    }
+    if (pendingChangeFlush) return;
+    pendingChangeFlush = true;
+    Promise.resolve().then(() => {
+      pendingChangeFlush = false;
+      customControls?.refreshCatalogIfIdle?.();
+      if (treeOpen) renderSelectionTree();
+      if (findOpen) {
+        renderFindScopeTree();
+        renderFindRulesTable();
+      }
+    });
   });
 
   // ── PUBLIC WORKSPACE API ──
@@ -1391,6 +1544,11 @@ export function createNavisworksWorkspace({
   }
 
   function destroy() {
+    if (customSearchDebounce !== null) {
+      clearTimeout(customSearchDebounce);
+      customSearchDebounce = null;
+    }
+    customControls?.dispose?.();
     unsubInspector?.();
     eventRoot?.removeEventListener?.("pointermove", onDocPointerMove);
     eventRoot?.removeEventListener?.("pointerup", onDocPointerUp);
