@@ -1,4 +1,8 @@
 [
+  {"name":"projection noise cannot select distant terrain", "offsets":[5e-11,6e-11], "depths":[4.6,2.68], "winner":1},
+  {"name":"occluding terrain remains selectable", "offsets":[6e-11,5e-11], "depths":[3.4,4], "winner":0},
+  {"name":"distinct edge distances keep priority", "offsets":[0.001,0.002], "depths":[6,1], "winner":0},
+  {"name":"unrounded radius excludes outside edge", "offsets":[4.0000001], "depths":[2], "winner":null},
   {"name":"nearer pixel wins", "offsets":[3,1], "depths":[2,5], "winner":1},
   {"name":"front wins tie", "offsets":[2,2], "depths":[5,2], "winner":1},
   {"name":"outside radius", "offsets":[5,6], "depths":[2,3], "winner":null},
