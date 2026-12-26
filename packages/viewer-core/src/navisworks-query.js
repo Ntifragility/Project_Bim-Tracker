@@ -20,6 +20,77 @@ const SPATIAL_CONTAINER_CATEGORIES = new Set([
   "IFCSPACE",
 ]);
 
+const NON_SELECTABLE_EXACT_CATEGORIES = new Set([
+  "IFCPROPERTYSET",
+  "IFCELEMENTQUANTITY",
+  "IFCOWNERHISTORY",
+  "IFCAPPLICATION",
+  "IFCPERSON",
+  "IFCORGANIZATION",
+  "IFCPERSONANDORGANIZATION",
+  "IFCSIUNIT",
+  "IFCCONVERSIONBASEDUNIT",
+  "IFCUNITASSIGNMENT",
+  "IFCDIMENSIONALEXPONENTS",
+  "IFCMEASUREWITHUNIT",
+  "IFCDIRECTION",
+  "IFCLOCALPLACEMENT",
+  "IFCPRODUCTDEFINITIONSHAPE",
+  "IFCMAPPEDITEM",
+  "IFCCLOSEDSHELL",
+  "IFCOPENSHELL",
+  "IFCBOUNDINGBOX",
+  "IFCGROUP",
+  "IFCSYSTEM",
+  "IFCTYPEOBJECT",
+  "IFCTYPEPRODUCT",
+  "IFCPOSTALADDRESS",
+  "IFCTELECOMADDRESS",
+  "IFCPRESENTATIONLAYERASSIGNMENT",
+]);
+
+const NON_SELECTABLE_PREFIXES = [
+  "IFCREL",
+  "IFCPROPERTY",
+  "IFCQUANTITY",
+  "IFCCARTESIAN",
+  "IFCAXIS",
+  "IFCREPRESENTATION",
+  "IFCSHAPE",
+  "IFCGEOMETRIC",
+  "IFCMATERIAL",
+  "IFCSTYLE",
+  "IFCSURFACE",
+  "IFCCOLOUR",
+  "IFCPROFILE",
+  "IFCEXTRUDED",
+  "IFCTRIANGULATED",
+  "IFCPOLY",
+  "IFCFACE",
+  "IFCINDEXED",
+  "IFCCLASSIFICATION",
+  "IFCDOCUMENT",
+  "IFCPRESENTATION",
+];
+
+export function isNonSelectableMetadataCategory(rawCategory) {
+  const upper = String(rawCategory || "").trim().toUpperCase();
+  if (!upper) return false;
+  if (SPATIAL_CONTAINER_CATEGORIES.has(upper)) return true;
+  if (NON_SELECTABLE_EXACT_CATEGORIES.has(upper)) return true;
+  if (upper.endsWith("TYPE") || upper.endsWith("STYLE")) return true;
+  for (const p of NON_SELECTABLE_PREFIXES) {
+    if (upper.startsWith(p)) return true;
+  }
+  return false;
+}
+
+export function isSelectableElementRecord(record) {
+  if (!record || typeof record !== "object") return false;
+  const rawCat = record.ifcClassUpper || record.ifcClass || record.properties?.Identity?.["IFC Class"] || "";
+  return !isNonSelectableMetadataCategory(rawCat);
+}
+
 const WIDTH_KEYS = new Set([
   "width",
   "nominalwidth",
@@ -691,12 +762,13 @@ export function buildPropertiesTree(records = [], { filterText = "" } = {}) {
  * Builds Navisworks `Sets` Selection Tree from saved Selection Sets & dynamic Search Sets.
  */
 export function buildSetsTree(savedSets = [], records = []) {
-  const validKeys = new Set(records.map((r) => r.key));
+  const selectableRecords = (records || []).filter(isSelectableElementRecord);
+  const validKeys = new Set(selectableRecords.map((r) => r.key));
   return (savedSets || []).map((setDef) => {
     let matchedKeys = [];
     if (setDef.kind === "search" && Array.isArray(setDef.rules)) {
       matchedKeys = evaluateFindItemsQuery({
-        records,
+        records: selectableRecords,
         rules: setDef.rules,
         toleranceMm: setDef.toleranceMm ?? 1.0,
         matchCase: Boolean(setDef.matchCase),
@@ -911,6 +983,7 @@ export function evaluateFindItemsQuery({
         : null;
 
   return (records || []).filter((rec) => {
+    if (!isSelectableElementRecord(rec)) return false;
     if (scopeSet && !scopeSet.has(rec.key)) return false;
     if (activeRules.length === 0) return Boolean(scopeSet);
 

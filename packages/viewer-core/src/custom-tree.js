@@ -6,6 +6,7 @@ import {
   makeElementKey,
   parseDimensionToMm,
   evaluateFindItemsQuery,
+  isSelectableElementRecord,
 } from "./navisworks-query.js";
 import {
   normalizeFieldRef,
@@ -160,10 +161,10 @@ function validateAndClassifyRules(rules = [], records = []) {
 }
 
 function filterRecordsByRules(records, { activeFindRules, activePresenceRules, filterText = "", toleranceMm = 1.0 }) {
-  // Deduplicate input records by record.key
+  // Deduplicate input records by record.key and enforce shared selectable-element policy
   const uniqueMap = new Map();
   for (const rec of records || []) {
-    if (!rec) continue;
+    if (!rec || !isSelectableElementRecord(rec)) continue;
     const key = rec.key || makeElementKey(rec.modelId, rec.localId);
     if (!uniqueMap.has(key)) {
       uniqueMap.set(key, rec.key ? rec : { ...rec, key });

@@ -39,12 +39,12 @@ const RIGHT_SIDEBAR_CSS = `
   --rs-chrome: #f2f3f5;
   --rs-border: #c7ccd2;
   --rs-text: #20252b;
-  --rs-muted: #5a636e;
+  --rs-muted: #4a5568;
   --rs-hover: #eaf3fc;
   --rs-selected: #cce5ff;
-  --rs-selected-text: #20252b;
+  --rs-selected-text: #14191f;
   --rs-partial: #e8f3fc;
-  --rs-accent: #0070c0;
+  --rs-accent: #005a9e;
   --rs-input-bg: #ffffff;
   --rs-btn-bg: #f8f9fa;
   --rs-btn-hover: #e5ecf4;
@@ -432,7 +432,47 @@ body.dark-mode .rc-right-sidebar {
 
 .rc-right-sidebar .rc-rs-tree-row[data-selected="all"] .rc-rs-row-count {
   color: var(--rs-selected-text);
-  opacity: 0.85;
+  opacity: 0.9;
+}
+
+/* Hosted Find Tags flat search rows with guaranteed >= 4.5:1 contrast in light & dark themes */
+.rc-right-sidebar .rc-rs-tag-search-row {
+  display: grid;
+  grid-template-columns: 1.25fr 0.9fr 1fr;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 0;
+  cursor: pointer;
+  align-items: center;
+  background: var(--rs-bg);
+  color: var(--rs-text);
+  border-bottom: 1px solid var(--rs-border);
+}
+
+.rc-right-sidebar .rc-rs-tag-search-row:hover {
+  background: var(--rs-hover);
+  color: var(--rs-text);
+}
+
+.rc-right-sidebar .rc-rs-tag-search-row[data-selected="true"] {
+  background: var(--rs-selected);
+  color: var(--rs-selected-text);
+}
+
+.rc-right-sidebar .rc-rs-tag-search-row .rc-rs-tag-cell {
+  font: 600 11.5px/1.25 monospace;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rc-right-sidebar .rc-rs-tag-search-row .rc-rs-meta-cell {
+  font-size: 11.5px;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Hosted Saved Viewpoints flat list overrides */

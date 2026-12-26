@@ -235,4 +235,45 @@ describe("Shared Navisworks Right Sidebar Host", () => {
     nw.destroy();
     host.destroy();
   });
+
+  it("Find Items exposes origin-aware Dimensions · Instance (Size) and preserves namespace/origin on search rules", () => {
+    const { doc, byId } = createDomStub();
+    const fakeInspector = {
+      getStatus: () => ({ indexedCount: 1, indexing: false }),
+      getTree: () => [],
+      getPropertyCatalog: () => ({ Dimensions: { Width: ["900 mm"] } }),
+      getCustomFieldCatalog: () => [
+        { key: JSON.stringify(["dimensions", "normalized", "Dimensions", "Width"]), namespace: "dimensions", origin: "normalized", category: "Dimensions", property: "Width", label: "Width · Dimensions (Normalized)", kind: "length" },
+        { key: JSON.stringify(["native", "instance", "Dimensions", "Size"]), namespace: "native", origin: "instance", category: "Dimensions", property: "Size", label: "Size · Dimensions · Instance", kind: "text" },
+        { key: JSON.stringify(["native", "instance", "Other", "Arc Length"]), namespace: "native", origin: "instance", category: "Other", property: "Arc Length", label: "Arc Length · Other · Instance", kind: "text" },
+      ],
+      getCustomFieldSuggestions: () => ["900x100-900x100"],
+      getRecords: () => [],
+      getSavedSets: () => [],
+      onChange: () => () => {},
+    };
+
+    const nw = createNavisworksWorkspace({
+      host: doc.body,
+      inspector: fakeInspector,
+      onSelectKeys: () => {},
+    });
+
+    nw.openFind();
+    const rulesWrap = byId.get("nw-find-rules-list");
+    assert.ok(rulesWrap);
+    const firstRow = rulesWrap.children[0];
+    const catSel = firstRow.children[1];
+    assert.ok(catSel.options.some((o) => o.textContent === "Dimensions · Instance"), "Find Items exposes Dimensions · Instance");
+    assert.ok(catSel.options.some((o) => o.textContent === "Dimensions (Normalized)"), "Find Items keeps Dimensions (Normalized)");
+
+    // Select Dimensions · Instance and verify Size appears in Property select
+    catSel.value = JSON.stringify(["native", "instance", "Dimensions"]);
+    catSel.dispatchEvent({ type: "change" });
+    const updatedRow = rulesWrap.children[0];
+    const propSel = updatedRow.children[2];
+    assert.ok(propSel.options.some((o) => o.value === "Size"), "Dimensions · Instance offers Size in Find Items");
+
+    nw.destroy();
+  });
 });

@@ -582,4 +582,90 @@ describe("Native IFC property coverage & field resolution (N1-N5)", () => {
     assert.ok(inheritedNote, "Child inherited General.System Note");
     assert.equal(inheritedNote.inheritedFromParentId, 10);
   });
+
+  it("N8: excludes IFCPROPERTYSET/metadata records from Find Items, Custom, and Sets while preserving legacy saved searches and repeated local IDs", async () => {
+    const psetRaw = {
+      _category: { value: "IFCPROPERTYSET" },
+      Name: { value: "Other" },
+      HasProperties: [
+        { Name: { value: "Arc Length" }, NominalValue: { value: "1649", type: "IFCTEXT" } },
+      ],
+    };
+    const typeRaw = {
+      _category: { value: "IFCCABLECARRIERFITTINGTYPE" },
+      Name: { value: "Standard" },
+      HasPropertySets: [psetRaw],
+    };
+    const fittingRaw = {
+      _category: { value: "IFCBUILDINGELEMENTPART" },
+      Name: { value: "BANDEJA - Horizontal_Bend_90" },
+      GlobalId: { value: "1fLomI4lnAzhimhd8JyB$v" },
+      IsDefinedBy: [
+        psetRaw,
+        {
+          _category: { value: "IFCPROPERTYSET" },
+          Name: { value: "Dimensions" },
+          HasProperties: [
+            { Name: { value: "Size" }, NominalValue: { value: "900x100-900x100", type: "IFCTEXT" } },
+          ],
+        },
+      ],
+    };
+
+    const makeFakeModel = (id) => ({
+      modelId: id,
+      name: `${id}.ifc`,
+      async getItemsOfCategories() {
+        return {
+          IFCPROPERTYSET: [5222, 5228],
+          IFCCABLECARRIERFITTINGTYPE: [6000],
+          IFCBUILDINGELEMENTPART: [37102],
+        };
+      },
+      async getItemsData(ids) {
+        const map = { 5222: psetRaw, 5228: psetRaw, 6000: typeRaw, 37102: fittingRaw };
+        return ids.map((x) => map[x] || {});
+      },
+      async getBoxes(ids) { return ids.map(() => null); },
+    });
+
+    const idx = createModelPropertyIndex();
+    await idx.indexModel(makeFakeModel("EDITED"), { modelId: "EDITED", modelName: "EDITED.ifc" });
+    await idx.indexModel(makeFakeModel("ORIG"), { modelId: "ORIG", modelName: "ORIG.ifc" });
+
+    // Zero IFCPROPERTYSET or *TYPE records indexed
+    const allRecs = idx.getRecords({ visibleOnly: true });
+    assert.deepEqual(allRecs.map((r) => r.key).sort(), ["EDITED:37102", "ORIG:37102"]);
+
+    // One-rule & two-rule parity between Find Items, Custom, and Saved Search Sets
+    const twoRules = [
+      { op: "AND", namespace: "native", origin: "instance", category: "Other", property: "Arc Length", condition: "=", value: "1649" },
+      { op: "AND", namespace: "native", origin: "instance", category: "Dimensions", property: "Size", condition: "=", value: "900x100-900x100" },
+    ];
+    const findKeys = idx.findItems({ rules: twoRules }).map((r) => r.key).sort();
+    const customKeys = idx.getCustomTree({ rules: twoRules, groupBy: [], filterText: "" }).matchKeys.slice().sort();
+    assert.deepEqual(findKeys, ["EDITED:37102", "ORIG:37102"]);
+    assert.deepEqual(customKeys, findKeys);
+
+    // Impossible Size returns 0 in both
+    const impossible = [
+      { op: "AND", namespace: "native", origin: "instance", category: "Other", property: "Arc Length", condition: "=", value: "1649" },
+      { op: "AND", namespace: "native", origin: "instance", category: "Dimensions", property: "Size", condition: "=", value: "9999x9999" },
+    ];
+    assert.deepEqual(idx.findItems({ rules: impossible }), []);
+    assert.deepEqual(idx.getCustomTree({ rules: impossible, groupBy: [], filterText: "" }).matchKeys, []);
+
+    // Legacy saved search (without namespace/origin) still matches eligible elements only
+    const legacySet = idx.saveSearchSet({
+      name: "Legacy Arc",
+      rules: [{ op: "AND", category: "Other", property: "Arc Length", condition: "=", value: "1649" }],
+    });
+    const setNode = idx.getTree("sets").find((n) => n.setId === legacySet.id);
+    assert.deepEqual(setNode.elementKeys.slice().sort(), ["EDITED:37102", "ORIG:37102"]);
+
+    // Hidden model excluded from both Find Items and Custom
+    idx.setModelVisibility("ORIG", false);
+    assert.deepEqual(idx.findItems({ rules: twoRules }).map((r) => r.key), ["EDITED:37102"]);
+    assert.deepEqual(idx.getCustomTree({ rules: twoRules, groupBy: [], filterText: "" }).matchKeys, ["EDITED:37102"]);
+  });
 });

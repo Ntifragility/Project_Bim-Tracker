@@ -1184,12 +1184,99 @@ export function createNavisworksWorkspace({
     renderScopeNodes(nodes, 0);
   }
 
+  function buildFindItemsCatalogBuckets() {
+    const structured = typeof inspector.getCustomFieldCatalog === "function"
+      ? inspector.getCustomFieldCatalog()
+      : null;
+    const buckets = new Map(); // bucketKey -> { key, label, namespace, origin, category, props: Set<string> }
+
+    const ensureBucket = (namespace, origin, category, label) => {
+      const key = JSON.stringify([namespace, origin, category]);
+      if (!buckets.has(key)) {
+        buckets.set(key, { key, label, namespace, origin, category, props: new Set() });
+      }
+      return buckets.get(key);
+    };
+
+    // Always seed pinned normalized buckets first
+    const idBucket = ensureBucket("identity", "core", "Identity", "Identity");
+    for (const p of ["Family", "Type", "IFC Class", "Storey", "Name", "Model", "GlobalId"]) idBucket.props.add(p);
+    const dimBucket = ensureBucket("dimensions", "normalized", "Dimensions", "Dimensions (Normalized)");
+    for (const p of ["Width", "Height", "Length", "Diameter"]) dimBucket.props.add(p);
+
+    if (Array.isArray(structured) && structured.length > 0) {
+      for (const f of structured) {
+        if (!f?.property) continue;
+        const ns = f.namespace || "native";
+        const orig = f.origin || "effective";
+        const cat = f.category || "";
+        let label = cat;
+        if (ns === "identity") label = "Identity";
+        else if (ns === "dimensions") label = "Dimensions (Normalized)";
+        else if (ns === "engineering") label = cat || "CCP_TRAY_SYSTEM";
+        else {
+          const origSuffix = orig === "instance" ? "Instance" : orig === "type" ? "Type" : orig === "unknown" ? "Unknown" : "Effective";
+          label = `${cat} · ${origSuffix}`;
+        }
+        ensureBucket(ns, orig, cat, label).props.add(f.property);
+      }
+    } else {
+      const legacy = inspector.getPropertyCatalog?.() || {};
+      for (const [cat, propsObj] of Object.entries(legacy)) {
+        const isId = cat === "Identity";
+        const isDim = cat === "Dimensions";
+        const isEng = cat === "CCP_TRAY_SYSTEM";
+        const b = ensureBucket(
+          isId ? "identity" : isDim ? "dimensions" : isEng ? "engineering" : "native",
+          isId ? "core" : isDim ? "normalized" : "effective",
+          cat,
+          isDim ? "Dimensions (Normalized)" : cat,
+        );
+        for (const p of Object.keys(propsObj || {})) b.props.add(p);
+      }
+    }
+
+    // Sort: Identity, Dimensions (Normalized), CCP_TRAY_SYSTEM, then native alphabetically
+    const pinnedKeys = [
+      JSON.stringify(["identity", "core", "Identity"]),
+      JSON.stringify(["dimensions", "normalized", "Dimensions"]),
+      JSON.stringify(["engineering", "effective", "CCP_TRAY_SYSTEM"]),
+    ];
+    return Array.from(buckets.values()).sort((a, b) => {
+      const ia = pinnedKeys.indexOf(a.key);
+      const ib = pinnedKeys.indexOf(b.key);
+      if (ia !== -1 || ib !== -1) {
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      }
+      return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" });
+    });
+  }
+
+  function resolveRuleBucketKey(rule, bucketList) {
+    if (rule.namespace && rule.origin) {
+      const exact = JSON.stringify([rule.namespace, rule.origin, rule.category || ""]);
+      if (bucketList.some((b) => b.key === exact)) return exact;
+    }
+    const cat = String(rule.category || "").trim();
+    if (cat === "Identity") return JSON.stringify(["identity", "core", "Identity"]);
+    if (cat === "Dimensions" && ["width", "height", "length", "diameter"].includes(String(rule.property || "").toLowerCase())) {
+      return JSON.stringify(["dimensions", "normalized", "Dimensions"]);
+    }
+    if (cat === "CCP_TRAY_SYSTEM") return JSON.stringify(["engineering", "effective", "CCP_TRAY_SYSTEM"]);
+    // Prefer native instance bucket if available for a category
+    const instKey = JSON.stringify(["native", "instance", cat]);
+    if (bucketList.some((b) => b.key === instKey)) return instKey;
+    const anyMatch = bucketList.find((b) => b.category === cat);
+    return anyMatch ? anyMatch.key : JSON.stringify(["native", rule.origin || "effective", cat]);
+  }
+
   function renderFindRulesTable() {
     if (!findOpen) return;
-    const catalog = inspector.getPropertyCatalog?.() || {};
-    const catNames = Object.keys(catalog);
-    if (!catNames.includes("Identity")) catNames.unshift("Identity");
-    if (!catNames.includes("Dimensions")) catNames.splice(1, 0, "Dimensions");
+    const legacyCatalog = inspector.getPropertyCatalog?.() || {};
+    const bucketList = buildFindItemsCatalogBuckets();
+    const bucketByKey = new Map(bucketList.map((b) => [b.key, b]));
 
     rulesListWrap.innerHTML = "";
     datalistContainer.innerHTML = "";
@@ -1198,7 +1285,7 @@ export function createNavisworksWorkspace({
       const row = doc.createElement("div");
       row.setAttribute("data-rule-index", String(idx));
       row.style.cssText =
-        "display:grid;grid-template-columns:52px 1.1fr 1.1fr 78px 1.25fr 24px;gap:5px;align-items:center;";
+        "display:grid;grid-template-columns:52px 1.25fr 1.05fr 78px 1.2fr 24px;gap:5px;align-items:center;";
 
       const inputStyle =
         "width:100%;min-width:0;background:#1e293b;color:#f8fafc;border:1px solid #475569;" +
@@ -1225,31 +1312,44 @@ export function createNavisworksWorkspace({
         });
       }
 
-      // 2. Category select
+      // 2. Origin-aware Category select
+      const curBucketKey = resolveRuleBucketKey(rule, bucketList);
+      const curBucket = bucketByKey.get(curBucketKey);
+      if (curBucket && (!rule.namespace || !rule.origin)) {
+        rule.namespace = curBucket.namespace;
+        rule.origin = curBucket.origin;
+        rule.category = curBucket.category;
+      }
+
       const catSel = doc.createElement("select");
+      catSel.setAttribute("aria-label", `Find rule ${idx + 1} category`);
       catSel.style.cssText = inputStyle;
-      const effectiveCats = Array.from(new Set([...catNames, rule.category].filter(Boolean)));
-      for (const c of effectiveCats) {
+      let hasCurBucket = false;
+      for (const b of bucketList) {
         const o = doc.createElement("option");
-        o.value = c;
-        o.textContent = c;
-        if (c === rule.category) o.selected = true;
+        o.value = b.key;
+        o.textContent = b.label;
+        if (b.key === curBucketKey) {
+          o.selected = true;
+          hasCurBucket = true;
+        }
+        catSel.appendChild(o);
+      }
+      if (!hasCurBucket && rule.category) {
+        const o = doc.createElement("option");
+        o.value = curBucketKey;
+        o.textContent = rule.category;
+        o.selected = true;
         catSel.appendChild(o);
       }
 
       // 3. Property select
       const propSel = doc.createElement("select");
+      propSel.setAttribute("aria-label", `Find rule ${idx + 1} property`);
       propSel.style.cssText = inputStyle;
-      const defaultPropsForCat =
-        rule.category === "Dimensions"
-          ? ["Width", "Height", "Length", "Diameter"]
-          : rule.category === "Identity"
-            ? ["Family", "Type", "IFC Class", "Storey", "Name", "Model"]
-            : [];
-      const catProps = Object.keys(catalog[rule.category] || {});
-      const effectiveProps = Array.from(
-        new Set([...defaultPropsForCat, ...catProps, rule.property].filter(Boolean)),
-      );
+      const bucketProps = curBucket ? Array.from(curBucket.props) : Object.keys(legacyCatalog[rule.category] || {});
+      const effectiveProps = Array.from(new Set([...bucketProps, rule.property].filter(Boolean)))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
       for (const p of effectiveProps) {
         const o = doc.createElement("option");
         o.value = p;
@@ -1260,6 +1360,7 @@ export function createNavisworksWorkspace({
 
       // 4. Condition select
       const condSel = doc.createElement("select");
+      condSel.setAttribute("aria-label", `Find rule ${idx + 1} condition`);
       condSel.style.cssText = inputStyle;
       for (const c of CONDITIONS) {
         const o = doc.createElement("option");
@@ -1273,7 +1374,15 @@ export function createNavisworksWorkspace({
       const listId = `nw-val-list-${idx}`;
       const dList = doc.createElement("datalist");
       dList.id = listId;
-      const distinctVals = catalog[rule.category]?.[rule.property] || [];
+      const distinctVals =
+        typeof inspector.getCustomFieldSuggestions === "function"
+          ? inspector.getCustomFieldSuggestions({
+              targetRuleIndex: 0,
+              rules: [{ namespace: rule.namespace, origin: rule.origin, category: rule.category, property: rule.property, condition: "=", value: "" }],
+              filterText: "",
+              limit: 120,
+            })
+          : legacyCatalog[rule.category]?.[rule.property] || [];
       for (const v of distinctVals) {
         const o = doc.createElement("option");
         o.value = v;
@@ -1283,11 +1392,12 @@ export function createNavisworksWorkspace({
 
       const valInput = doc.createElement("input");
       valInput.type = "text";
+      valInput.setAttribute("aria-label", `Find rule ${idx + 1} value`);
       valInput.setAttribute("list", listId);
       valInput.value = rule.value ?? "";
       valInput.disabled = rule.condition === "defined" || rule.condition === "undefined";
       valInput.placeholder =
-        rule.category === "Dimensions" ? "e.g. 200 mm or 200" : "Select or type value…";
+        rule.namespace === "dimensions" ? "e.g. 200 mm or 200" : "Select or type value…";
       valInput.style.cssText = inputStyle;
 
       // 6. Delete row button
@@ -1300,10 +1410,19 @@ export function createNavisworksWorkspace({
         "background:transparent;color:#94a3b8;border:none;cursor:pointer;font-size:12px;padding:2px;";
 
       catSel.addEventListener("change", () => {
-        rule.category = catSel.value;
-        const nextProps = Object.keys(catalog[rule.category] || {});
-        rule.property =
-          nextProps[0] || (rule.category === "Dimensions" ? "Width" : "Family");
+        const nextBucket = bucketByKey.get(catSel.value);
+        if (nextBucket) {
+          rule.namespace = nextBucket.namespace;
+          rule.origin = nextBucket.origin;
+          rule.category = nextBucket.category;
+          const nextProps = Array.from(nextBucket.props).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+          rule.property = nextProps[0] || "";
+        } else {
+          rule.namespace = "native";
+          rule.origin = "effective";
+          rule.category = catSel.value;
+          rule.property = "";
+        }
         rule.value = "";
         renderFindRulesTable();
       });

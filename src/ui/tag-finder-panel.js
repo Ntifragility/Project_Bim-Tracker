@@ -470,47 +470,57 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
 
   function renderFlatSearchView(matches) {
     const selMap = api.getSelectedModelIdMap?.() || {};
+    const isHosted = Boolean(hostPane);
     const cap = Math.min(matches.length, 300);
     for (let i = 0; i < cap; i++) {
       const item = matches[i];
       const isSelected = isItemSelected(selMap, item);
-      const baseBg = isSelected ? 'rgba(56,189,248,0.22)' : 'rgba(30,41,59,0.55)';
-      const baseBorder = isSelected ? 'rgba(56,189,248,0.55)' : 'transparent';
       const row = document.createElement('div');
       row.dataset.tagRow = 'search';
       row.dataset.modelId = item.modelId;
       row.dataset.localId = String(item.localId);
       row.dataset.selected = isSelected ? 'true' : 'false';
-      row.style.cssText =
-        'display:grid;grid-template-columns:1.25fr 0.9fr 1fr;gap:6px;padding:5px 6px;border-radius:4px;' +
-        `cursor:pointer;background:${baseBg};border:1px solid ${baseBorder};align-items:center;`;
-      row.addEventListener('mouseenter', () => {
-        row.style.background = isSelected ? 'rgba(56,189,248,0.28)' : 'rgba(56,189,248,0.16)';
-        row.style.borderColor = 'rgba(56,189,248,0.65)';
-      });
-      row.addEventListener('mouseleave', () => {
-        row.style.background = baseBg;
-        row.style.borderColor = baseBorder;
-      });
+      row.tabIndex = 0;
 
       const tagCell = document.createElement('span');
       const tagText = item.elementTag || item.componentId || `#${item.localId}`;
       tagCell.textContent = tagText;
       tagCell.title = `${tagText} (${item.type || 'IFC'})`;
-      tagCell.style.cssText =
-        'font:700 11px/1.2 monospace;color:#7dd3fc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
 
       const planoCell = document.createElement('span');
       planoCell.textContent = item.plano || '-';
       planoCell.title = item.plano || '';
-      planoCell.style.cssText =
-        'font-size:11px;color:#e2e8f0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
 
       const subCell = document.createElement('span');
       subCell.textContent = item.subTipo || '-';
       subCell.title = item.subTipo || '';
-      subCell.style.cssText =
-        'font-size:11px;color:#cbd5e1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+
+      if (isHosted) {
+        row.className = 'rc-rs-tag-search-row';
+        tagCell.className = 'rc-rs-tag-cell';
+        planoCell.className = 'rc-rs-meta-cell';
+        subCell.className = 'rc-rs-meta-cell';
+      } else {
+        const baseBg = isSelected ? 'rgba(56,189,248,0.22)' : 'rgba(30,41,59,0.55)';
+        const baseBorder = isSelected ? 'rgba(56,189,248,0.55)' : 'transparent';
+        row.style.cssText =
+          'display:grid;grid-template-columns:1.25fr 0.9fr 1fr;gap:6px;padding:5px 6px;border-radius:4px;' +
+          `cursor:pointer;background:${baseBg};border:1px solid ${baseBorder};align-items:center;`;
+        row.addEventListener('mouseenter', () => {
+          row.style.background = isSelected ? 'rgba(56,189,248,0.28)' : 'rgba(56,189,248,0.16)';
+          row.style.borderColor = 'rgba(56,189,248,0.65)';
+        });
+        row.addEventListener('mouseleave', () => {
+          row.style.background = baseBg;
+          row.style.borderColor = baseBorder;
+        });
+        tagCell.style.cssText =
+          'font:700 11px/1.2 monospace;color:#7dd3fc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        planoCell.style.cssText =
+          'font-size:11px;color:#e2e8f0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        subCell.style.cssText =
+          'font-size:11px;color:#cbd5e1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+      }
 
       row.append(tagCell, planoCell, subCell);
 
@@ -521,6 +531,13 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
           additive,
           zoom: false,
         });
+      });
+
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          row.click();
+        }
       });
 
       row.addEventListener('dblclick', () => {
@@ -753,6 +770,11 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       b.className = 'rc-rs-btn';
       b.style.cssText = 'flex:1;height:23px;padding:0 6px;font-size:11px;';
     }
+    listHeader.style.cssText =
+      'display:grid;grid-template-columns:1.25fr 0.9fr 1fr;gap:6px;padding:4px 6px;' +
+      'font-size:10.5px;font-weight:700;color:var(--rs-muted);border-bottom:1px solid var(--rs-border);background:var(--rs-chrome);text-transform:uppercase;flex-shrink:0;';
+    planoWrap.style.color = 'var(--rs-muted)';
+    subTipoWrap.style.color = 'var(--rs-muted)';
     listEl.className = 'rc-rs-scroll';
     listEl.style.cssText = 'flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:1px;';
     footerHint.style.cssText = 'font-size:10.5px;color:var(--rs-muted);text-align:center;padding-top:2px;flex-shrink:0;';
