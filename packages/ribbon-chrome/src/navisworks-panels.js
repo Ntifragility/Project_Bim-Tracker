@@ -3,6 +3,7 @@
 // #sidebar.rc-dock-left), Find Items 2-pane rule builder, and Select Same popover menu.
 // Zero Three.js / That Open engine imports (strict boundary compliance).
 import { createCustomTreeControls } from "./custom-tree-controls.js";
+import { attachPointerDrag } from "./pointer-drag.js";
 import { RS_SVG_ICONS } from "./right-sidebar-host.js";
 
 function resolveSvgIconForKind(kind) {
@@ -175,14 +176,14 @@ export function createNavisworksWorkspace({
     "position:absolute;top:0;left:0;bottom:0;width:5px;cursor:ew-resize;z-index:2;";
   treePanel.appendChild(treeResizeGrip);
 
-  let resizingTree = false;
-  let resizeStartX = 0;
-  let resizeStartW = 330;
-  treeResizeGrip.addEventListener("pointerdown", (e) => {
-    resizingTree = true;
-    resizeStartX = e.clientX;
-    resizeStartW = treeWidthPx;
-    e.preventDefault();
+  const destroyTreeResizeDrag = attachPointerDrag(treeResizeGrip, {
+    doc,
+    onMove(e) {
+      const vw = doc.defaultView?.innerWidth || 1280;
+      const rightEdge = treeDockedRight ? vw : vw - 14;
+      treeWidthPx = Math.max(260, Math.min(560, rightEdge - e.clientX));
+      applyTreePanelGeometry();
+    },
   });
 
   // Header
@@ -530,16 +531,24 @@ export function createNavisworksWorkspace({
   appendAll(findHeaderActions, btnFillFromSelection, btnFindClose);
   appendAll(findHeader, findTitle, findHeaderActions);
 
-  let draggingFind = false;
   let dragOffsetX = 0;
   let dragOffsetY = 0;
-  findHeader.addEventListener("pointerdown", (e) => {
-    if (e.target.closest?.("button,select,input")) return;
-    const rect = findDialog.getBoundingClientRect();
-    draggingFind = true;
-    dragOffsetX = e.clientX - rect.left;
-    dragOffsetY = e.clientY - rect.top;
-    e.preventDefault();
+  const destroyFindHeaderDrag = attachPointerDrag(findHeader, {
+    doc,
+    shouldStart: (e) => !e.target?.closest?.("button,select,input"),
+    onStart(e) {
+      const rect = findDialog.getBoundingClientRect();
+      dragOffsetX = e.clientX - rect.left;
+      dragOffsetY = e.clientY - rect.top;
+    },
+    onMove(e) {
+      const vw = doc.defaultView?.innerWidth || 1280;
+      const vh = doc.defaultView?.innerHeight || 800;
+      const left = Math.max(8, Math.min(vw - 220, e.clientX - dragOffsetX));
+      const top = Math.max(8, Math.min(vh - 100, e.clientY - dragOffsetY));
+      findDialog.style.left = `${left}px`;
+      findDialog.style.top = `${top}px`;
+    },
   });
 
   // 2-Pane Split Body
@@ -677,26 +686,7 @@ export function createNavisworksWorkspace({
   appendAll(findDialog, findHeader, findSplit, findFooter);
   mountRoot.appendChild(findDialog);
 
-  // Global drag / outside-click handlers
-  const onDocPointerMove = (e) => {
-    if (resizingTree) {
-      const vw = doc.defaultView?.innerWidth || 1280;
-      const rightEdge = treeDockedRight ? vw : vw - 14;
-      treeWidthPx = Math.max(260, Math.min(560, rightEdge - e.clientX));
-      applyTreePanelGeometry();
-    } else if (draggingFind) {
-      const vw = doc.defaultView?.innerWidth || 1280;
-      const vh = doc.defaultView?.innerHeight || 800;
-      const left = Math.max(8, Math.min(vw - 220, e.clientX - dragOffsetX));
-      const top = Math.max(8, Math.min(vh - 100, e.clientY - dragOffsetY));
-      findDialog.style.left = `${left}px`;
-      findDialog.style.top = `${top}px`;
-    }
-  };
-  const onDocPointerUp = () => {
-    resizingTree = false;
-    draggingFind = false;
-  };
+  // Outside-click handler for context popup menu
   const onDocPointerDownCapture = (e) => {
     if (popupMenu.style.display !== "none" && !popupMenu.contains(e.target)) {
       closePopupMenu();
@@ -704,8 +694,6 @@ export function createNavisworksWorkspace({
   };
 
   const eventRoot = typeof doc.addEventListener === "function" ? doc : doc.body;
-  eventRoot?.addEventListener?.("pointermove", onDocPointerMove);
-  eventRoot?.addEventListener?.("pointerup", onDocPointerUp);
   eventRoot?.addEventListener?.("pointerdown", onDocPointerDownCapture, true);
 
   // ─────────────────────────────────────────────────────────────
@@ -1856,8 +1844,8 @@ export function createNavisworksWorkspace({
     }
     customControls?.dispose?.();
     unsubInspector?.();
-    eventRoot?.removeEventListener?.("pointermove", onDocPointerMove);
-    eventRoot?.removeEventListener?.("pointerup", onDocPointerUp);
+    destroyTreeResizeDrag();
+    destroyFindHeaderDrag();
     eventRoot?.removeEventListener?.("pointerdown", onDocPointerDownCapture, true);
     treePanel.remove?.();
     findDialog.remove?.();

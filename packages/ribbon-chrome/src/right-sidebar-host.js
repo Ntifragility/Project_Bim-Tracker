@@ -4,6 +4,8 @@
 // scoped light/dark CSS variables, original SVG icons, and keyboard/focus lifecycle.
 // Zero Three.js / viewer-core dependencies.
 
+import { attachPointerDrag } from "./pointer-drag.js";
+
 const STYLE_ID = "rc-right-sidebar-styles";
 
 export const RS_SVG_ICONS = {
@@ -619,8 +621,9 @@ export function createRightSidebarHost({
   root.setAttribute("aria-label", "Right Sidebar");
   root.hidden = true;
 
-  // Prevent pointer/wheel events from leaking to 3D viewport
-  for (const ev of ["pointerdown", "pointerup", "click", "dblclick", "wheel", "contextmenu"]) {
+  // Prevent pointerdown/wheel/click events from leaking to 3D viewport
+  // (do not swallow pointerup so drag/release lifecycles always complete cleanly)
+  for (const ev of ["pointerdown", "click", "dblclick", "wheel", "contextmenu"]) {
     root.addEventListener(ev, (e) => e.stopPropagation());
   }
 
@@ -655,26 +658,19 @@ export function createRightSidebarHost({
   grip.setAttribute("aria-label", "Resize right sidebar");
   grip.title = "Drag to resize";
 
-  let resizing = false;
-  let resizeStartX = 0;
   let resizeStartW = widthPx;
-  grip.addEventListener("pointerdown", (e) => {
-    resizing = true;
-    resizeStartX = e.clientX;
-    resizeStartW = widthPx;
-    e.preventDefault();
+  const destroyGripDrag = attachPointerDrag(grip, {
+    doc,
+    onStart() {
+      resizeStartW = widthPx;
+    },
+    onMove(_e, { dx }) {
+      setWidth(resizeStartW - dx);
+    },
+    onEnd() {
+      onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
+    },
   });
-
-  const onDocPointerMove = (e) => {
-    if (!resizing) return;
-    const dx = resizeStartX - e.clientX;
-    setWidth(resizeStartW + dx);
-  };
-  const onDocPointerUp = () => {
-    if (!resizing) return;
-    resizing = false;
-    onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
-  };
 
   // Header
   const header = doc.createElement("div");
@@ -889,10 +885,6 @@ export function createRightSidebarHost({
     }
   }
 
-  const eventRoot = typeof doc.addEventListener === "function" ? doc : doc.body;
-  eventRoot?.addEventListener?.("pointermove", onDocPointerMove);
-  eventRoot?.addEventListener?.("pointerup", onDocPointerUp);
-
   const onWindowResize = () => updateGeometry();
   if (typeof window !== "undefined") {
     window.addEventListener("resize", onWindowResize);
@@ -930,8 +922,7 @@ export function createRightSidebarHost({
         window.removeEventListener("resize", onWindowResize);
         doc.removeEventListener?.("fullscreenchange", onWindowResize);
       }
-      eventRoot?.removeEventListener?.("pointermove", onDocPointerMove);
-      eventRoot?.removeEventListener?.("pointerup", onDocPointerUp);
+      destroyGripDrag();
       panes.clear();
       root.remove?.();
     },
