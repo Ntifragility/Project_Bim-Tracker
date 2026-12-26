@@ -20,41 +20,28 @@ import {
 import { getAssignmentKey } from './helpers.js';
 import { SUPABASE_SYNC_COMMANDS } from './supabase-sync.js';
 
-const STORAGE_KEY = 'covillaf:trayAuxTagPattern';
-const DICT_STORAGE_KEY = 'covillaf:trayMaterialDictRules';
+let inMemoryDictRules = [];
+let inMemoryPattern = { prefix: 'CT01.01.', start: 1, digits: 2 };
 
 function loadSavedDictRules() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(DICT_STORAGE_KEY) || '[]');
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  return [...inMemoryDictRules];
 }
 
 function saveDictRules(rules) {
-  try {
-    localStorage.setItem(DICT_STORAGE_KEY, JSON.stringify(rules || []));
-  } catch { /* noop */ }
+  inMemoryDictRules = Array.isArray(rules) ? [...rules] : [];
 }
 
 function loadSavedPattern() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-    return {
-      prefix: typeof raw.prefix === 'string' && raw.prefix.trim() ? raw.prefix : 'CT01.01.',
-      start: Math.max(1, Number.parseInt(raw.start, 10) || 1),
-      digits: Math.max(1, Math.min(6, Number.parseInt(raw.digits, 10) || 2)),
-    };
-  } catch {
-    return { prefix: 'CT01.01.', start: 1, digits: 2 };
-  }
+  return { ...inMemoryPattern };
 }
 
 function savePattern(p) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(p));
-  } catch { /* noop */ }
+  if (!p || typeof p !== 'object') return;
+  inMemoryPattern = {
+    prefix: typeof p.prefix === 'string' && p.prefix.trim() ? p.prefix : 'CT01.01.',
+    start: Math.max(1, Number.parseInt(p.start, 10) || 1),
+    digits: Math.max(1, Math.min(6, Number.parseInt(p.digits, 10) || 2)),
+  };
 }
 
 export function initTaggingAuxBar(ctx, dom, api) {

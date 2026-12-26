@@ -9,14 +9,9 @@ import * as THREE from "three";
 const DEFAULT_STORAGE_PREFIX = "bim-tracker:viewpoints:v1";
 
 function safeStorage(injected) {
-  if (injected) return injected;
-  try {
-    return typeof globalThis !== "undefined" && globalThis.localStorage
-      ? globalThis.localStorage
-      : null;
-  } catch {
-    return null;
-  }
+  // Never implicitly persist user viewpoints to browser localStorage.
+  // Only use an explicitly injected storage adapter (e.g., tests or DB bridge).
+  return injected || null;
 }
 
 function makeViewpointId() {

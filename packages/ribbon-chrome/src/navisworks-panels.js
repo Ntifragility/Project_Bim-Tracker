@@ -676,15 +676,177 @@ export function createNavisworksWorkspace({
       : "background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:5px 9px;font-size:11px;font-weight:600;cursor:pointer;";
     return b;
   };
+  let editingSearchSetId = null;
+  let editingSearchSetName = "";
   const btnFindFirst = mkFindBtn("nw-btn-find-first", "Find First");
   const btnFindNext = mkFindBtn("nw-btn-find-next", "Find Next");
   const btnFindAll = mkFindBtn("nw-btn-find-all", "Find All", true);
+  const btnUpdateSearchSet = mkFindBtn("nw-btn-update-search-set", "Update Set");
+  btnUpdateSearchSet.style.display = "none";
   const btnSaveSearchSet = mkFindBtn("nw-btn-save-search-set", "💾 Save Search Set");
-  appendAll(findBtnsWrap, btnFindFirst, btnFindNext, btnFindAll, btnSaveSearchSet);
+  appendAll(findBtnsWrap, btnFindFirst, btnFindNext, btnFindAll, btnUpdateSearchSet, btnSaveSearchSet);
   appendAll(findFooter, findStatusText, findBtnsWrap);
 
   appendAll(findDialog, findHeader, findSplit, findFooter);
   mountRoot.appendChild(findDialog);
+
+  // Read-only Set Criteria / Members Inspector dialog
+  const criteriaDialog = doc.createElement("div");
+  criteriaDialog.id = "nw-set-criteria-dialog";
+  criteriaDialog.style.cssText =
+    "position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:480px;max-width:92vw;max-height:74vh;" +
+    "display:none;flex-direction:column;background:var(--rs-bg,#0f172a);color:var(--rs-text,#e2e8f0);" +
+    "border:1px solid var(--rs-border,#475569);border-radius:6px;box-shadow:0 18px 48px rgba(0,0,0,0.55);z-index:1200;overflow:hidden;" +
+    "font:12px/1.4 'Segoe UI',system-ui,sans-serif;";
+  for (const ev of ["pointerdown", "click", "wheel", "contextmenu"]) {
+    criteriaDialog.addEventListener(ev, (e) => e.stopPropagation());
+  }
+  mountRoot.appendChild(criteriaDialog);
+
+  function closeCriteriaDialog() {
+    criteriaDialog.style.display = "none";
+    criteriaDialog.innerHTML = "";
+  }
+
+  function openSetCriteriaDialog(setId) {
+    const allSets = inspector.getSavedSets?.() || [];
+    const setDef = allSets.find((s) => s.id === setId);
+    if (!setDef) return;
+    criteriaDialog.innerHTML = "";
+
+    const hdr = doc.createElement("div");
+    hdr.style.cssText =
+      "display:flex;align-items:center;justify-content:space-between;padding:8px 12px;" +
+      "background:var(--rs-chrome,#1e293b);border-bottom:1px solid var(--rs-border,#334155);font-weight:600;";
+    const titleSpan = doc.createElement("span");
+    titleSpan.textContent = `${setDef.kind === "search" ? "Search Set" : "Selection Set"}: ${setDef.name} (rev ${setDef.revision || 1})`;
+    const xBtn = doc.createElement("button");
+    xBtn.type = "button";
+    xBtn.textContent = "×";
+    xBtn.style.cssText = "background:transparent;border:none;color:inherit;font-size:15px;cursor:pointer;";
+    xBtn.addEventListener("click", closeCriteriaDialog);
+    hdr.append(titleSpan, xBtn);
+
+    const content = doc.createElement("div");
+    content.style.cssText = "padding:10px 12px;overflow:auto;display:flex;flex-direction:column;gap:8px;flex:1;";
+
+    if (setDef.kind === "search") {
+      const def = setDef.definition || setDef;
+      const rules = Array.isArray(def.rules) ? def.rules : [];
+      const meta = doc.createElement("div");
+      meta.style.cssText = "font-size:11px;opacity:0.8;";
+      meta.textContent = `Match case: ${def.matchCase ? "Yes" : "No"} · Tolerance: ${def.toleranceMm ?? 1.0} mm${def.filterText ? ` · Text: "${def.filterText}"` : ""}`;
+      content.appendChild(meta);
+
+      if (rules.length === 0) {
+        const empty = doc.createElement("div");
+        empty.textContent = def.filterText ? "(Text-only search filter)" : "(No rules defined)";
+        content.appendChild(empty);
+      } else {
+        for (let i = 0; i < rules.length; i += 1) {
+          const r = rules[i];
+          const row = doc.createElement("div");
+          row.style.cssText =
+            "padding:5px 8px;border:1px solid var(--rs-border,#334155);background:var(--rs-chrome,#1e293b);font-family:monospace;font-size:11.5px;";
+          const prefix = i > 0 ? `${r.op || "AND"} ` : "";
+          const originTag = r.namespace ? `[${r.namespace}${r.origin ? `·${r.origin}` : ""}] ` : "";
+          row.textContent = `${prefix}${originTag}${r.category || "*"} → ${r.property || "*"} ${r.condition || "="} ${r.value ?? ""}`;
+          content.appendChild(row);
+        }
+      }
+    } else {
+      const resolved = inspector.resolveSavedSet?.(setDef.id) || { keys: [], unresolvedMembers: [], ambiguousModels: [] };
+      const members = Array.isArray(setDef.definition?.members)
+        ? setDef.definition.members
+        : (setDef.elementKeys || []).map((k) => ({ sourceModelKey: k.split(":")[0], globalId: k }));
+      const summary = doc.createElement("div");
+      summary.style.cssText = "font-size:11.5px;";
+      summary.textContent = `Stored members: ${members.length} · Resolved in loaded models: ${resolved.keys.length} · Unresolved: ${resolved.unresolvedMembers.length}`;
+      content.appendChild(summary);
+
+      if (resolved.unresolvedMembers.length > 0) {
+        const warn = doc.createElement("div");
+        warn.style.cssText = "padding:6px 8px;border:1px solid #f59e0b;color:#f59e0b;font-size:11px;";
+        warn.textContent = `${resolved.unresolvedMembers.length} member(s) could not be resolved in the currently loaded models (${resolved.unresolvedMembers[0]?.reason || "unmatched"}). They were NOT dropped.`;
+        content.appendChild(warn);
+      }
+
+      const list = doc.createElement("div");
+      list.style.cssText = "max-height:220px;overflow:auto;display:flex;flex-direction:column;gap:3px;font-family:monospace;font-size:11px;";
+      for (const m of members.slice(0, 120)) {
+        const item = doc.createElement("div");
+        item.textContent = `${m.sourceModelKey || "(unknown model)"} · ${m.globalId}${m.label ? ` · ${m.label}` : ""}`;
+        list.appendChild(item);
+      }
+      if (members.length > 120) {
+        const more = doc.createElement("div");
+        more.textContent = `… and ${members.length - 120} more`;
+        list.appendChild(more);
+      }
+      content.appendChild(list);
+    }
+
+    const ftr = doc.createElement("div");
+    ftr.style.cssText =
+      "display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;" +
+      "background:var(--rs-chrome,#1e293b);border-top:1px solid var(--rs-border,#334155);";
+
+    if (setDef.kind === "search") {
+      const editBtn = doc.createElement("button");
+      editBtn.type = "button";
+      editBtn.textContent = "Edit in Find Items";
+      editBtn.style.cssText = "padding:4px 10px;background:#0284c7;color:#fff;border:none;border-radius:3px;cursor:pointer;font-weight:600;";
+      editBtn.addEventListener("click", () => {
+        closeCriteriaDialog();
+        loadSearchSetIntoFindItems(setDef);
+      });
+      ftr.appendChild(editBtn);
+    } else {
+      const replaceBtn = doc.createElement("button");
+      replaceBtn.type = "button";
+      replaceBtn.textContent = "Replace with Current Selection";
+      replaceBtn.style.cssText = "padding:4px 10px;background:#0284c7;color:#fff;border:none;border-radius:3px;cursor:pointer;font-weight:600;";
+      replaceBtn.addEventListener("click", async () => {
+        const keys = Array.from(selectedKeySet);
+        if (!keys.length) return;
+        try {
+          await inspector.updateSavedSet?.(setDef.id, { elementKeys: keys });
+          closeCriteriaDialog();
+          renderSelectionTree();
+        } catch (err) {
+          findStatusText.textContent = err?.message || "Failed to replace members.";
+        }
+      });
+      ftr.appendChild(replaceBtn);
+    }
+
+    const closeBtn2 = doc.createElement("button");
+    closeBtn2.type = "button";
+    closeBtn2.textContent = "Close";
+    closeBtn2.style.cssText = "padding:4px 10px;background:transparent;color:inherit;border:1px solid var(--rs-border,#475569);border-radius:3px;cursor:pointer;";
+    closeBtn2.addEventListener("click", closeCriteriaDialog);
+    ftr.appendChild(closeBtn2);
+
+    criteriaDialog.append(hdr, content, ftr);
+    criteriaDialog.style.display = "flex";
+  }
+
+  function loadSearchSetIntoFindItems(setDef) {
+    if (!setDef || setDef.kind !== "search") return;
+    const def = setDef.definition || setDef;
+    const rules = Array.isArray(def.rules) && def.rules.length > 0
+      ? def.rules.map((r) => ({ ...r }))
+      : [{ op: "AND", category: "Identity", property: "Family", condition: "=", value: "" }];
+    findRules = rules;
+    editingSearchSetId = setDef.id;
+    editingSearchSetName = setDef.name || "";
+    tolInput.value = String(def.toleranceMm ?? 1.0);
+    chkMatchCase.checked = Boolean(def.matchCase);
+    btnUpdateSearchSet.style.display = "inline-flex";
+    btnSaveSearchSet.textContent = "💾 Save As…";
+    openFind();
+    findStatusText.textContent = `Editing Search Set "${editingSearchSetName}"`;
+  }
 
   // Outside-click handler for context popup menu
   const onDocPointerDownCapture = (e) => {
@@ -1035,14 +1197,66 @@ export function createNavisworksWorkspace({
     ];
 
     if (node.setId) {
+      const setDef = (inspector.getSavedSets?.() || []).find((s) => s.id === node.setId);
       items.push(
         { divider: true },
         {
+          label: node.kind === "search-set" ? "👁 View Criteria…" : "👁 View Members…",
+          onClick: () => openSetCriteriaDialog(node.setId),
+        },
+      );
+      if (node.kind === "search-set" && setDef) {
+        items.push({
+          label: "✎ Edit in Find Items",
+          onClick: () => loadSearchSetIntoFindItems(setDef),
+        });
+      }
+      items.push(
+        {
+          label: "⧉ Duplicate Set",
+          onClick: async () => {
+            try {
+              await inspector.duplicateSavedSet?.(node.setId);
+              renderSelectionTree();
+            } catch (err) {
+              findStatusText.textContent = err?.message || "Duplicate failed.";
+            }
+          },
+        },
+        {
+          label: "✎ Rename Set…",
+          onClick: async () => {
+            const win = doc.defaultView;
+            const nextName = typeof win?.prompt === "function" ? win.prompt("Rename Set:", node.label) : null;
+            if (!nextName || nextName.trim() === node.label) return;
+            try {
+              await inspector.renameSavedSet?.(node.setId, nextName.trim());
+              renderSelectionTree();
+            } catch (err) {
+              findStatusText.textContent = err?.message || "Rename failed.";
+            }
+          },
+        },
+        {
           label: `🗑 Delete Set "${node.label}"`,
           danger: true,
-          onClick: () => {
-            inspector.deleteSavedSet?.(node.setId);
-            renderSelectionTree();
+          onClick: async () => {
+            const win = doc.defaultView;
+            if (typeof win?.confirm === "function" && !win.confirm(`Delete saved set "${node.label}"?`)) {
+              return;
+            }
+            try {
+              await inspector.deleteSavedSet?.(node.setId);
+              if (editingSearchSetId === node.setId) {
+                editingSearchSetId = null;
+                editingSearchSetName = "";
+                btnUpdateSearchSet.style.display = "none";
+                btnSaveSearchSet.textContent = "💾 Save Search Set";
+              }
+              renderSelectionTree();
+            } catch (err) {
+              findStatusText.textContent = err?.message || "Delete failed.";
+            }
           },
         },
       );
@@ -1658,24 +1872,43 @@ export function createNavisworksWorkspace({
   btnFindFirst.addEventListener("click", () => void runFindStep(true));
   btnFindNext.addEventListener("click", () => void runFindStep(false));
   btnFindAll.addEventListener("click", () => void runFindAll());
-  btnSaveSearchSet.addEventListener("click", () => {
+  btnUpdateSearchSet.addEventListener("click", async () => {
+    if (!editingSearchSetId) return;
+    const matches = executeFindQuery();
+    try {
+      await inspector.updateSavedSet?.(editingSearchSetId, {
+        rules: findRules,
+        toleranceMm: Number(tolInput.value) || 1.0,
+        matchCase: Boolean(chkMatchCase.checked),
+      });
+      findStatusText.textContent = `Updated Search Set "${editingSearchSetName}" (${matches.length} matches)`;
+      if (treeOpen && treeMode === "sets") renderSelectionTree();
+    } catch (err) {
+      findStatusText.textContent = `Update failed: ${err?.message || "retry"}`;
+    }
+  });
+  btnSaveSearchSet.addEventListener("click", async () => {
     const matches = executeFindQuery();
     const summary = findRules
       .filter((r) => String(r.value || "").trim())
       .map((r) => `${r.property}=${r.value}`)
       .join(" & ");
-    const defaultName = summary || `Search Set (${matches.length})`;
+    const defaultName = editingSearchSetName ? `${editingSearchSetName} (Copy)` : summary || `Search Set (${matches.length})`;
     const win = doc.defaultView;
     const name = typeof win?.prompt === "function" ? win.prompt("Search Set name:", defaultName) : defaultName;
     if (name === null) return;
-    inspector.saveSearchSet?.({
-      name: name || defaultName,
-      rules: findRules,
-      toleranceMm: Number(tolInput.value) || 1.0,
-      matchCase: Boolean(chkMatchCase.checked),
-    });
-    findStatusText.textContent = `Saved Search Set "${name || defaultName}" (${matches.length} matches)`;
-    if (treeOpen && treeMode === "sets") renderSelectionTree();
+    try {
+      await inspector.saveSearchSet?.({
+        name: name || defaultName,
+        rules: findRules,
+        toleranceMm: Number(tolInput.value) || 1.0,
+        matchCase: Boolean(chkMatchCase.checked),
+      });
+      findStatusText.textContent = `Saved Search Set "${name || defaultName}" (${matches.length} matches)`;
+      if (treeOpen && treeMode === "sets") renderSelectionTree();
+    } catch (err) {
+      findStatusText.textContent = `Save failed: ${err?.message || "retry"}`;
+    }
   });
 
   // Subscribe to live index updates (coalesced per microtask)
@@ -1847,6 +2080,7 @@ export function createNavisworksWorkspace({
     destroyTreeResizeDrag();
     destroyFindHeaderDrag();
     eventRoot?.removeEventListener?.("pointerdown", onDocPointerDownCapture, true);
+    criteriaDialog.remove?.();
     treePanel.remove?.();
     findDialog.remove?.();
     popupMenu.remove?.();

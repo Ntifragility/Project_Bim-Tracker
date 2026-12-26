@@ -2,6 +2,8 @@
 // Standalone Supabase PostgREST client for engineering tag registry synchronization.
 // Zero workspace dependencies (ARCHITECTURE.md D4 / scripts/check-boundaries.py T1).
 
+export { createSavedSetsStore } from './saved-sets-store.js';
+
 export class SupabaseIoError extends Error {
   constructor(message, { status = 0, code = 'SUPABASE_IO_ERROR', details = '', partial = null } = {}) {
     super(message);

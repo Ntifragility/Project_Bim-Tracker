@@ -10,25 +10,33 @@ import { createFamilyPanel } from './family-panel.js';
 //      elements), indeterminate partial state, and per-group Isolate / Hide actions.
 
 import {
-  UNASSIGNED_FILTER,
-  getDistinctPropertyValues,
-  filterTaggedItems,
   indexedTagItems,
   buildModelIdMapFromItems,
   groupItemsByField,
   toggleItemsInSelectionMap,
   resolveContextSelectionForItems,
 } from '../tagging/tag-search.js';
+import {
+  CASCADING_ALL,
+  CASCADING_ASSIGNED,
+  CASCADING_UNASSIGNED,
+  DEFAULT_FIND_TAGS_ROWS,
+  cascadingRowsToSearchSetDefinition,
+  encodeFieldRef,
+  decodeFieldRef,
+} from 'viewer-core';
 
 export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = {}) {
   if (typeof document === 'undefined') return null;
 
   let isOpen = false;
-  let viewMode = 'tree'; // 'search' | 'tree'
+  let viewMode = 'tree'; // 'search' | 'tree' | 'family'
   let groupBy = 'plano'; // 'plano' | 'systemTag' | 'subTipo'
   let query = '';
-  let planoFilter = '';
-  let subTipoFilter = '';
+  let cascadingRows = DEFAULT_FIND_TAGS_ROWS.map((r) => ({ ...r, field: { ...r.field } }));
+  let lastResetNotice = '';
+  let nextRowUid = 1;
+  let searchDebounceTimer = null;
   let currentMatches = [];
   const expandedGroups = new Set(); // group keys expanded in Tree view
   let hostRef = null;
@@ -135,23 +143,30 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
   const btnGroupSubTipo = mkGroupBtn('subTipo', 'SUB_TIPO');
   groupByRow.append(groupLabel, btnGroupPlano, btnGroupSystem, btnGroupSubTipo);
 
-  // PLANO & SUB_TIPO Dropdown Filters (Search mode)
+  // Dynamic Cascading Property/Value Filter Rows (Search mode)
   const filterRow = document.createElement('div');
-  filterRow.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:6px;';
-  const mkSelect = (labelText) => {
-    const wrap = document.createElement('label');
-    wrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;font-size:10px;color:#94a3b8;';
-    wrap.textContent = labelText;
-    const sel = document.createElement('select');
-    sel.style.cssText =
-      'background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;' +
-      'padding:4px 6px;font-size:11px;';
-    wrap.appendChild(sel);
-    return { wrap, sel };
-  };
-  const { wrap: planoWrap, sel: planoSelect } = mkSelect('PLANO');
-  const { wrap: subTipoWrap, sel: subTipoSelect } = mkSelect('SUB_TIPO');
-  filterRow.append(planoWrap, subTipoWrap);
+  filterRow.id = 'tf-cascading-filters';
+  filterRow.style.cssText = 'display:flex;flex-direction:column;gap:4px;';
+  const cascadingRowsBox = document.createElement('div');
+  cascadingRowsBox.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:165px;overflow-y:auto;';
+  const cascadingNotice = document.createElement('div');
+  cascadingNotice.style.cssText = 'display:none;font-size:10.5px;color:#f59e0b;padding:1px 2px;';
+  const cascadingBar = document.createElement('div');
+  cascadingBar.style.cssText = 'display:flex;align-items:center;gap:4px;';
+  const btnAddFilterRow = document.createElement('button');
+  btnAddFilterRow.type = 'button';
+  btnAddFilterRow.textContent = '+ Add Filter';
+  btnAddFilterRow.title = 'Add another cascading property filter row';
+  btnAddFilterRow.style.cssText =
+    'flex:1;background:var(--rs-btn-bg,#1e293b);color:var(--rs-text,#e2e8f0);border:1px solid var(--rs-border,#475569);border-radius:3px;padding:3px 6px;font-size:11px;cursor:pointer;';
+  const btnSaveFilterSet = document.createElement('button');
+  btnSaveFilterSet.type = 'button';
+  btnSaveFilterSet.textContent = 'Save as Set';
+  btnSaveFilterSet.title = 'Save this Find Tags filter as a dynamic Search Set';
+  btnSaveFilterSet.style.cssText =
+    'flex:1;background:var(--rs-btn-bg,#1e293b);color:var(--rs-text,#e2e8f0);border:1px solid var(--rs-border,#475569);border-radius:3px;padding:3px 6px;font-size:11px;cursor:pointer;';
+  cascadingBar.append(btnAddFilterRow, btnSaveFilterSet);
+  filterRow.append(cascadingRowsBox, cascadingNotice, cascadingBar);
 
   // Batch Action Bar (Revizto / Navisworks)
   const actionRow = document.createElement('div');
@@ -271,30 +286,161 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     });
   }
 
-  function syncFilterOptions(allItems) {
-    const populate = (sel, values, currentVal) => {
-      sel.innerHTML = '';
-      const optAll = document.createElement('option');
-      optAll.value = '';
-      optAll.textContent = 'All';
-      sel.appendChild(optAll);
-
-      const optUn = document.createElement('option');
-      optUn.value = UNASSIGNED_FILTER;
-      optUn.textContent = '(Unassigned)';
-      sel.appendChild(optUn);
-
-      for (const val of values) {
-        const opt = document.createElement('option');
-        opt.value = val;
-        opt.textContent = val;
-        sel.appendChild(opt);
-      }
-      sel.value = currentVal;
+  function recordToDisplayItem(rec) {
+    const eng = rec?.properties?.CCP_TRAY_SYSTEM || {};
+    return {
+      modelId: rec.modelId,
+      localId: Number(rec.localId),
+      elementTag: String(eng['UNIQUE TAG'] || ''),
+      componentId: String(eng['UNIQUE TAG'] || ''),
+      systemTag: String(eng['SYSTEM TAG'] || ''),
+      plano: String(eng.PLANO || ''),
+      subTipo: String(eng.SUB_TIPO || ''),
+      tension: String(eng.TENSION || ''),
+      escAcc: String(eng['ESC/ACC'] || ''),
+      rev: String(eng.REV || ''),
+      name: String(rec.name || ''),
+      globalId: String(rec.globalId || ''),
     };
+  }
 
-    populate(planoSelect, getDistinctPropertyValues(allItems, 'plano'), planoFilter);
-    populate(subTipoSelect, getDistinctPropertyValues(allItems, 'subTipo'), subTipoFilter);
+  function renderCascadingControls(cascadingResult) {
+    const isHostedMode = Boolean(hostPane);
+    const catalog = ctx.engine?.modelIndex?.getCustomFieldCatalog?.({ visibleOnly: true }) || [];
+    cascadingRowsBox.innerHTML = '';
+
+    for (let i = 0; i < cascadingRows.length; i += 1) {
+      const row = cascadingRows[i];
+      const optsInfo = cascadingResult.rowOptions[i] || {
+        totalCount: 0,
+        assignedCount: 0,
+        unassignedCount: 0,
+        values: [],
+        truncated: false,
+      };
+      const rowEl = document.createElement('div');
+      rowEl.dataset.cascadingRow = row.id;
+      rowEl.style.cssText = isHostedMode
+        ? 'display:flex;flex-direction:column;gap:3px;padding:4px;border:1px solid var(--rs-border);background:var(--rs-chrome);'
+        : 'display:flex;flex-direction:column;gap:3px;padding:4px;border:1px solid #334155;border-radius:4px;background:rgba(30,41,59,0.55);';
+
+      const line1 = document.createElement('div');
+      line1.style.cssText = 'display:flex;align-items:center;gap:3px;min-width:0;';
+
+      const fieldSel = document.createElement('select');
+      fieldSel.className = isHostedMode ? 'rc-rs-select' : '';
+      fieldSel.style.cssText = isHostedMode
+        ? 'flex:1;min-width:0;'
+        : 'flex:1;min-width:0;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:3px;padding:2px 4px;font-size:11px;';
+      fieldSel.setAttribute('aria-label', `Filter ${i + 1} property`);
+
+      const currentFieldId = row.fieldId || encodeFieldRef(row.field);
+      let hasCurrentOpt = false;
+      for (const entry of catalog) {
+        const fid = entry.fieldId || encodeFieldRef(entry);
+        const o = document.createElement('option');
+        o.value = fid;
+        o.textContent = entry.label || `${entry.property} · ${entry.category}`;
+        if (fid === currentFieldId) hasCurrentOpt = true;
+        fieldSel.appendChild(o);
+      }
+      if (!hasCurrentOpt && row.field) {
+        const o = document.createElement('option');
+        o.value = currentFieldId;
+        o.textContent = `${row.field.property} · ${row.field.category}`;
+        fieldSel.appendChild(o);
+      }
+      fieldSel.value = currentFieldId;
+      fieldSel.title = fieldSel.selectedOptions?.[0]?.textContent || '';
+      fieldSel.addEventListener('change', () => {
+        const decoded = decodeFieldRef(fieldSel.value);
+        cascadingRows[i] = {
+          ...cascadingRows[i],
+          field: decoded || row.field,
+          fieldId: fieldSel.value,
+          value: CASCADING_ALL,
+        };
+        render();
+      });
+
+      const mkMini = (txt, title, disabled, onClick) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = txt;
+        b.title = title;
+        b.disabled = disabled;
+        b.className = isHostedMode ? 'rc-rs-btn' : '';
+        b.style.cssText = isHostedMode
+          ? 'width:22px;height:22px;padding:0;flex-shrink:0;'
+          : 'width:20px;height:20px;padding:0;background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:3px;font-size:10px;cursor:pointer;flex-shrink:0;';
+        b.addEventListener('click', onClick);
+        return b;
+      };
+
+      const btnUp = mkMini('↑', 'Move filter up', i === 0, () => {
+        if (i === 0) return;
+        const copy = [...cascadingRows];
+        [copy[i - 1], copy[i]] = [copy[i], copy[i - 1]];
+        cascadingRows = copy;
+        render();
+      });
+      const btnDown = mkMini('↓', 'Move filter down', i === cascadingRows.length - 1, () => {
+        if (i >= cascadingRows.length - 1) return;
+        const copy = [...cascadingRows];
+        [copy[i], copy[i + 1]] = [copy[i + 1], copy[i]];
+        cascadingRows = copy;
+        render();
+      });
+      const btnDel = mkMini('×', 'Remove filter row', cascadingRows.length <= 1, () => {
+        if (cascadingRows.length <= 1) return;
+        cascadingRows = cascadingRows.filter((_, idx) => idx !== i);
+        render();
+      });
+
+      line1.append(fieldSel, btnUp, btnDown, btnDel);
+
+      const valSel = document.createElement('select');
+      valSel.className = isHostedMode ? 'rc-rs-select' : '';
+      valSel.style.cssText = isHostedMode
+        ? 'width:100%;min-width:0;'
+        : 'width:100%;min-width:0;background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:3px;padding:2px 4px;font-size:11px;';
+      valSel.setAttribute('aria-label', `Filter ${i + 1} value`);
+
+      const addOpt = (val, label) => {
+        const o = document.createElement('option');
+        o.value = val;
+        o.textContent = label;
+        valSel.appendChild(o);
+      };
+      addOpt(CASCADING_ALL, `All (${optsInfo.totalCount})`);
+      addOpt(CASCADING_ASSIGNED, `Assigned (${optsInfo.assignedCount})`);
+      addOpt(CASCADING_UNASSIGNED, `Unassigned (${optsInfo.unassignedCount})`);
+      for (const item of optsInfo.values) {
+        addOpt(item.value, `${item.value} (${item.count})`);
+      }
+      if (optsInfo.truncated) {
+        const moreOpt = document.createElement('option');
+        moreOpt.disabled = true;
+        moreOpt.textContent = `… showing first ${optsInfo.values.length} of ${optsInfo.totalDistinctValues}`;
+        valSel.appendChild(moreOpt);
+      }
+      valSel.value = row.value ?? CASCADING_ALL;
+      valSel.title = valSel.selectedOptions?.[0]?.textContent || '';
+      valSel.addEventListener('change', () => {
+        cascadingRows[i] = { ...cascadingRows[i], value: valSel.value };
+        render();
+      });
+
+      rowEl.append(line1, valSel);
+      cascadingRowsBox.appendChild(rowEl);
+    }
+
+    if (lastResetNotice) {
+      cascadingNotice.textContent = lastResetNotice;
+      cascadingNotice.style.display = 'block';
+    } else {
+      cascadingNotice.style.display = 'none';
+    }
   }
 
   function renderTreeView(matches) {
@@ -595,7 +741,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     btnModeSearch.style.color = !isTree ? activeFg : idleFg;
 
     groupByRow.style.display = isTree ? 'flex' : 'none';
-    filterRow.style.display = isTree ? 'none' : 'grid';
+    filterRow.style.display = isTree ? 'none' : 'flex';
     listHeader.style.display = isTree ? 'none' : 'grid';
     footerHint.textContent = isTree
       ? 'Check groups/items to select  ·  Right-click: Focus / Actions  ·  Double-click: Zoom'
@@ -614,20 +760,52 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       }
     }
 
-    const allItems = getAllSearchableItems();
-    if (!isTree) syncFilterOptions(allItems);
+    const activeRows = isTree ? [] : cascadingRows;
+    let cascadingResult;
+    if (typeof ctx.engine?.modelIndex?.getCascadingFilterResult === 'function') {
+      cascadingResult = ctx.engine.modelIndex.getCascadingFilterResult({
+        freeText: query,
+        rows: activeRows,
+        maxOptions: 250,
+        visibleOnly: true,
+      });
+    } else {
+      const fallbackItems = getAllSearchableItems();
+      const qLower = String(query || '').trim().toLowerCase();
+      const matched = qLower
+        ? fallbackItems.filter((it) => `${it.elementTag} ${it.plano} ${it.subTipo} ${it.systemTag}`.toLowerCase().includes(qLower))
+        : fallbackItems;
+      cascadingResult = {
+        baseCount: fallbackItems.length,
+        matchedRecords: null,
+        fallbackItems: matched,
+        matchedKeys: matched.map((it) => `${it.modelId}:${it.localId}`),
+        rowOptions: [],
+        normalizedRows: activeRows,
+        resetRowIds: [],
+      };
+    }
 
-    currentMatches = filterTaggedItems(allItems, {
-      query,
-      planoFilter: isTree ? '' : planoFilter,
-      subTipoFilter: isTree ? '' : subTipoFilter,
-    });
+    if (!isTree) {
+      if (cascadingResult.resetRowIds?.length > 0) {
+        cascadingRows = cascadingResult.normalizedRows.map((r) => ({ ...r }));
+        lastResetNotice = `Reset ${cascadingResult.resetRowIds.length} downstream filter(s) to All.`;
+      } else {
+        lastResetNotice = '';
+      }
+      renderCascadingControls(cascadingResult);
+    }
+
+    currentMatches = Array.isArray(cascadingResult.matchedRecords)
+      ? cascadingResult.matchedRecords.map(recordToDisplayItem)
+      : (cascadingResult.fallbackItems || []);
+    const totalVisibleBase = cascadingResult.baseCount;
 
     const isHosted = Boolean(hostPane);
     if (isHosted) {
       hostPane.setTitle('Find Tags', `(${currentMatches.length})`);
     }
-    countBadge.textContent = `${currentMatches.length} / ${allItems.length}`;
+    countBadge.textContent = `${currentMatches.length} / ${totalVisibleBase}`;
 
     const hasMatches = currentMatches.length > 0;
     btnSelectAll.textContent = `Select (${currentMatches.length})`;
@@ -639,10 +817,10 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     listEl.innerHTML = '';
     if (!hasMatches) {
       const empty = document.createElement('div');
-      empty.textContent = allItems.length === 0
-        ? 'No tagged or classified elements yet.'
-        : 'No elements match the current filter.';
-      empty.style.cssText = 'padding:18px 8px;text-align:center;color:#64748b;font-size:11px;';
+      empty.textContent = totalVisibleBase === 0
+        ? 'No visible selectable elements match the current search.'
+        : 'No elements match the current cascading filters.';
+      empty.style.cssText = 'padding:18px 8px;text-align:center;color:var(--rs-muted,#64748b);font-size:11px;';
       listEl.appendChild(empty);
       return;
     }
@@ -668,23 +846,72 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
 
   searchInput.addEventListener('input', () => {
     query = searchInput.value;
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      render();
+    }, 100);
+  });
+
+  btnAddFilterRow.addEventListener('click', () => {
+    const catalog = ctx.engine?.modelIndex?.getCustomFieldCatalog?.({ visibleOnly: true }) || [];
+    const usedIds = new Set(cascadingRows.map((r) => r.fieldId || encodeFieldRef(r.field)));
+    const nextField = catalog.find((c) => !usedIds.has(c.fieldId || encodeFieldRef(c))) || catalog[0] || {
+      namespace: 'identity',
+      origin: 'core',
+      category: 'Identity',
+      property: 'Family',
+    };
+    cascadingRows = [
+      ...cascadingRows,
+      {
+        id: `row-dyn-${nextRowUid++}`,
+        field: {
+          namespace: nextField.namespace,
+          origin: nextField.origin,
+          category: nextField.category,
+          property: nextField.property,
+        },
+        fieldId: nextField.fieldId || encodeFieldRef(nextField),
+        value: CASCADING_ALL,
+      },
+    ];
     render();
   });
-  planoSelect.addEventListener('change', () => {
-    planoFilter = planoSelect.value;
-    render();
+
+  btnSaveFilterSet.addEventListener('click', async () => {
+    const def = cascadingRowsToSearchSetDefinition(cascadingRows, query);
+    if (def.rules.length === 0 && !def.filterText) return;
+    const defaultName = `Find Tags (${currentMatches.length})`;
+    const name = typeof window?.prompt === 'function' ? window.prompt('Save Search Set name:', defaultName) : defaultName;
+    if (name === null) return;
+    try {
+      await ctx.engine?.modelIndex?.saveSearchSet?.({
+        name: name.trim() || defaultName,
+        rules: def.rules,
+        toleranceMm: def.toleranceMm,
+        matchCase: def.matchCase,
+        scopeKeys: def.scopeKeys,
+        filterText: def.filterText,
+      });
+      api.reportStatus?.(`Saved Search Set "${name.trim() || defaultName}" (${currentMatches.length} matches)`);
+    } catch (err) {
+      api.reportStatus?.(err?.message || 'Failed to save Search Set');
+    }
   });
-  subTipoSelect.addEventListener('change', () => {
-    subTipoFilter = subTipoSelect.value;
-    render();
-  });
+
   btnReset.addEventListener('click', () => {
     query = '';
-    planoFilter = '';
-    subTipoFilter = '';
+    lastResetNotice = '';
+    cascadingRows = DEFAULT_FIND_TAGS_ROWS.map((r) => ({ ...r, field: { ...r.field } }));
     searchInput.value = '';
     render();
     searchInput.focus();
+  });
+
+  // Auto-recompute on live edits, clears, indexing, and visibility changes without altering selection
+  ctx.engine?.modelIndex?.onChange?.(() => {
+    if (isOpen && viewMode !== 'family') render();
   });
   btnClose.addEventListener('click', () => {
     finderApi.close();
@@ -762,10 +989,10 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     searchInput.style.cssText = 'flex:1;';
     btnReset.className = 'rc-rs-btn';
     btnReset.style.cssText = '';
-    planoSelect.className = 'rc-rs-select';
-    planoSelect.style.cssText = '';
-    subTipoSelect.className = 'rc-rs-select';
-    subTipoSelect.style.cssText = '';
+    btnAddFilterRow.className = 'rc-rs-btn';
+    btnAddFilterRow.style.cssText = 'flex:1;';
+    btnSaveFilterSet.className = 'rc-rs-btn';
+    btnSaveFilterSet.style.cssText = 'flex:1;';
     for (const b of [btnSelectAll, btnClearSel, btnIsolate, btnHide, btnFocus]) {
       b.className = 'rc-rs-btn';
       b.style.cssText = 'flex:1;height:23px;padding:0 6px;font-size:11px;';

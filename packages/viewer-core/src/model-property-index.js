@@ -19,29 +19,16 @@ import {
 } from "./navisworks-query.js";
 import { buildCustomTree, suggestCustomFieldValues } from "./custom-tree.js";
 import { buildCustomFieldCatalog, inheritParentAggregateProperties } from "./native-property-resolver.js";
+import {
+  SAVED_SET_SCHEMA_VERSION,
+  createInMemorySetsRepository,
+  normalizeSearchSetDefinition,
+  resolveSelectionSetMembers,
+  serializeSelectionSetMembers,
+} from "./saved-sets-repository.js";
+import { evaluateCascadingFilter } from "./cascading-filter.js";
 
 const BATCH_SIZE = 400;
-const SAVED_SETS_STORAGE_KEY = "covillaf:navisworksSavedSets:v1";
-
-function loadPersistedSets() {
-  if (typeof localStorage === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(SAVED_SETS_STORAGE_KEY);
-    const parsed = JSON.parse(raw || "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function savePersistedSets(sets) {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(SAVED_SETS_STORAGE_KEY, JSON.stringify(sets));
-  } catch {
-    /* quota / private browsing */
-  }
-}
 
 function collectSpatialStoreyMap(
   node,
@@ -89,7 +76,11 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
   // modelId -> { modelId, modelName, model, visible, status: 'idle'|'indexing'|'ready', records: Map<localId, Record>, generation: number }
   const modelsMap = new Map();
   const listeners = new Set();
-  let savedSets = loadPersistedSets();
+  let setsRepo = createInMemorySetsRepository();
+  let setsEpoch = 0;
+  let savedSets = [];
+  let cascadingCacheRev = -1;
+  const cascadingCache = new Map();
   let overlayProvider = null; // optional (modelId, localId, record) => extraProps
   let generationCounter = 0;
   let indexRevision = 0;
@@ -531,45 +522,271 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     return [...savedSets];
   }
 
-  function saveSearchSet({ name, rules, toleranceMm = 1.0, matchCase = false }) {
-    const cleanName = String(name || "").trim() || `Search Set ${savedSets.length + 1}`;
-    const item = {
-      id: `set_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      name: cleanName,
-      kind: "search",
-      rules: (rules || []).map((r) => ({ ...r })),
-      toleranceMm,
-      matchCase: Boolean(matchCase),
-    };
-    savedSets = [...savedSets, item];
-    savePersistedSets(savedSets);
-    emitChange();
-    return item;
+  function getSetsRepositoryInfo() {
+    return { durable: Boolean(setsRepo?.durable), count: savedSets.length };
   }
 
-  function saveSelectionSet({ name, elementKeys = [] }) {
+  async function refreshSavedSets() {
+    const epoch = ++setsEpoch;
+    const rows = await setsRepo.list();
+    if (epoch !== setsEpoch) return getSavedSets();
+    savedSets = Array.isArray(rows) ? rows : [];
+    emitChange();
+    return getSavedSets();
+  }
+
+  function setSetsRepository(nextRepo, { clearExisting = true } = {}) {
+    setsEpoch += 1;
+    setsRepo = nextRepo || createInMemorySetsRepository();
+    if (clearExisting) {
+      savedSets = [];
+      emitChange();
+    }
+    return refreshSavedSets();
+  }
+
+  function buildRecordsByKeyMap(visibleOnly = false) {
+    const map = new Map();
+    for (const r of getRecords({ visibleOnly })) map.set(r.key, r);
+    return map;
+  }
+
+  function saveSearchSet({
+    id = null,
+    name,
+    rules,
+    toleranceMm = 1.0,
+    matchCase = false,
+    scopeKeys = null,
+    filterText = "",
+  }) {
+    const cleanName = String(name || "").trim() || `Search Set ${savedSets.length + 1}`;
+    const definition = normalizeSearchSetDefinition({
+      rules,
+      toleranceMm,
+      matchCase,
+      scopeKeys,
+      filterText,
+    });
+    const draft = {
+      ...(id ? { id } : {}),
+      name: cleanName,
+      kind: "search",
+      schemaVersion: SAVED_SET_SCHEMA_VERSION,
+      definition,
+      // Legacy top-level mirror for callers reading .rules directly
+      rules: definition.rules,
+      toleranceMm: definition.toleranceMm,
+      matchCase: definition.matchCase,
+      filterText: definition.filterText,
+    };
+
+    if (!setsRepo?.durable) {
+      // Synchronous optimistic path for in-memory anonymous sessions (preserves sync callers)
+      const syncId = draft.id || `set_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const record = { ...draft, id: syncId, revision: 1 };
+      void setsRepo.create(record).catch(() => {});
+      savedSets = [...savedSets, record];
+      emitChange();
+      return record;
+    }
+
+    const epoch = setsEpoch;
+    return setsRepo.create(draft).then((saved) => {
+      if (epoch !== setsEpoch) return saved;
+      const hydrated = {
+        ...saved,
+        rules: saved.definition?.rules || [],
+        toleranceMm: saved.definition?.toleranceMm ?? 1.0,
+        matchCase: Boolean(saved.definition?.matchCase),
+        filterText: saved.definition?.filterText || "",
+      };
+      savedSets = [hydrated, ...savedSets.filter((s) => s.id !== hydrated.id)];
+      emitChange();
+      return hydrated;
+    });
+  }
+
+  function saveSelectionSet({ id = null, name, elementKeys = [], members = null }) {
     const cleanName = String(name || "").trim() || `Selection Set ${savedSets.length + 1}`;
-    const item = {
-      id: `set_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    const serialized = Array.isArray(members)
+      ? { schemaVersion: SAVED_SET_SCHEMA_VERSION, members, skipped: [] }
+      : serializeSelectionSetMembers(elementKeys, buildRecordsByKeyMap(false));
+
+    const definition = {
+      schemaVersion: SAVED_SET_SCHEMA_VERSION,
+      members: serialized.members,
+    };
+    const draft = {
+      ...(id ? { id } : {}),
       name: cleanName,
       kind: "selection",
+      schemaVersion: SAVED_SET_SCHEMA_VERSION,
+      definition,
       elementKeys: Array.from(new Set(elementKeys)),
     };
-    savedSets = [...savedSets, item];
-    savePersistedSets(savedSets);
+
+    if (!setsRepo?.durable) {
+      const syncId = draft.id || `set_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const record = { ...draft, id: syncId, revision: 1 };
+      void setsRepo.create(record).catch(() => {});
+      savedSets = [...savedSets, record];
+      emitChange();
+      return record;
+    }
+
+    const epoch = setsEpoch;
+    return setsRepo.create(draft).then((saved) => {
+      if (epoch !== setsEpoch) return saved;
+      savedSets = [saved, ...savedSets.filter((s) => s.id !== saved.id)];
+      emitChange();
+      return saved;
+    });
+  }
+
+  async function updateSavedSet(setId, patch = {}) {
+    const existing = savedSets.find((s) => s.id === setId);
+    if (!existing) throw new Error("Saved set not found.");
+    const nextPatch = {};
+    if (patch.name !== undefined) nextPatch.name = String(patch.name).trim();
+    if (existing.kind === "search" && (patch.rules !== undefined || patch.definition !== undefined || patch.filterText !== undefined)) {
+      const def = normalizeSearchSetDefinition(
+        patch.definition || {
+          rules: patch.rules ?? existing.definition?.rules ?? existing.rules ?? [],
+          toleranceMm: patch.toleranceMm ?? existing.definition?.toleranceMm ?? 1.0,
+          matchCase: patch.matchCase ?? existing.definition?.matchCase ?? false,
+          scopeKeys: patch.scopeKeys ?? existing.definition?.scopeKeys ?? null,
+          filterText: patch.filterText ?? existing.definition?.filterText ?? "",
+        },
+      );
+      nextPatch.definition = def;
+      nextPatch.schemaVersion = SAVED_SET_SCHEMA_VERSION;
+    } else if (existing.kind === "selection" && (Array.isArray(patch.elementKeys) || Array.isArray(patch.members))) {
+      const members = Array.isArray(patch.members)
+        ? patch.members
+        : serializeSelectionSetMembers(patch.elementKeys, buildRecordsByKeyMap(false)).members;
+      nextPatch.definition = { schemaVersion: SAVED_SET_SCHEMA_VERSION, members };
+      nextPatch.schemaVersion = SAVED_SET_SCHEMA_VERSION;
+    }
+
+    const epoch = setsEpoch;
+    const updated = await setsRepo.update(setId, existing.revision || 1, nextPatch);
+    if (epoch !== setsEpoch) return updated;
+    const hydrated =
+      updated.kind === "search"
+        ? {
+            ...updated,
+            rules: updated.definition?.rules || [],
+            toleranceMm: updated.definition?.toleranceMm ?? 1.0,
+            matchCase: Boolean(updated.definition?.matchCase),
+            filterText: updated.definition?.filterText || "",
+          }
+        : {
+            ...updated,
+            ...(Array.isArray(patch.elementKeys) ? { elementKeys: Array.from(new Set(patch.elementKeys)) } : {}),
+          };
+    savedSets = savedSets.map((s) => (s.id === setId ? hydrated : s));
     emitChange();
-    return item;
+    return hydrated;
+  }
+
+  async function renameSavedSet(setId, nextName) {
+    return updateSavedSet(setId, { name: nextName });
+  }
+
+  async function duplicateSavedSet(setId, copyName = "") {
+    const existing = savedSets.find((s) => s.id === setId);
+    if (!existing) throw new Error("Saved set not found.");
+    const name = String(copyName || "").trim() || `${existing.name} (Copy)`;
+    if (existing.kind === "search") {
+      return Promise.resolve(
+        saveSearchSet({
+          name,
+          rules: existing.definition?.rules || existing.rules || [],
+          toleranceMm: existing.definition?.toleranceMm ?? existing.toleranceMm ?? 1.0,
+          matchCase: Boolean(existing.definition?.matchCase ?? existing.matchCase),
+          scopeKeys: existing.definition?.scopeKeys ?? null,
+          filterText: existing.definition?.filterText ?? existing.filterText ?? "",
+        }),
+      );
+    }
+    return Promise.resolve(
+      saveSelectionSet({
+        name,
+        members: existing.definition?.members || null,
+        elementKeys: existing.elementKeys || [],
+      }),
+    );
   }
 
   function deleteSavedSet(setId) {
-    const prevLen = savedSets.length;
-    savedSets = savedSets.filter((s) => s.id !== setId);
-    if (savedSets.length !== prevLen) {
-      savePersistedSets(savedSets);
+    const existing = savedSets.find((s) => s.id === setId);
+    if (!existing) return false;
+    if (!setsRepo?.durable) {
+      void setsRepo.remove(setId, existing.revision || 1).catch(() => {});
+      savedSets = savedSets.filter((s) => s.id !== setId);
       emitChange();
       return true;
     }
-    return false;
+    const epoch = setsEpoch;
+    return setsRepo.remove(setId, existing.revision || 1).then(() => {
+      if (epoch !== setsEpoch) return true;
+      savedSets = savedSets.filter((s) => s.id !== setId);
+      emitChange();
+      return true;
+    });
+  }
+
+  function resolveSavedSet(setId, { visibleOnly = true, modelMapping = null } = {}) {
+    const setDef = savedSets.find((s) => s.id === setId);
+    if (!setDef) return { keys: [], unresolvedMembers: [], ambiguousModels: [] };
+    const records = getRecords({ visibleOnly });
+    if (setDef.kind === "search") {
+      const def = setDef.definition || setDef;
+      const matched = evaluateFindItemsQuery({
+        records,
+        scopeKeys: def.scopeKeys ?? null,
+        rules: def.rules || [],
+        toleranceMm: def.toleranceMm ?? 1.0,
+        matchCase: Boolean(def.matchCase),
+        filterText: def.filterText || "",
+      });
+      return { keys: matched.map((r) => r.key), unresolvedMembers: [], ambiguousModels: [] };
+    }
+    if (Array.isArray(setDef.definition?.members)) {
+      const res = resolveSelectionSetMembers(setDef.definition.members, records, { modelMapping });
+      return {
+        keys: res.resolvedKeys,
+        unresolvedMembers: res.unresolvedMembers,
+        ambiguousModels: res.ambiguousModels,
+      };
+    }
+    const valid = new Set(records.map((r) => r.key));
+    return {
+      keys: (setDef.elementKeys || []).filter((k) => valid.has(k)),
+      unresolvedMembers: [],
+      ambiguousModels: [],
+    };
+  }
+
+  function getCascadingFilterResult({ freeText = "", rows = [], maxOptions = 250, visibleOnly = true } = {}) {
+    const cacheKey = JSON.stringify({ freeText, rows, maxOptions, visibleOnly });
+    if (cascadingCacheRev === indexRevision && cascadingCache.has(cacheKey)) {
+      return cascadingCache.get(cacheKey);
+    }
+    if (cascadingCacheRev !== indexRevision) {
+      cascadingCacheRev = indexRevision;
+      cascadingCache.clear();
+    }
+    const res = evaluateCascadingFilter({
+      records: getRecords({ visibleOnly }),
+      freeText,
+      rows,
+      maxOptions,
+    });
+    if (cascadingCache.size > 40) cascadingCache.clear();
+    cascadingCache.set(cacheKey, res);
+    return { ...res, revision: indexRevision };
   }
 
   function ingestSyntheticRecords(modelId, modelName, records = [], { visible = true } = {}) {
@@ -700,9 +917,17 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     findItems,
     getSelectSamePresets,
     getSavedSets,
+    getSetsRepositoryInfo,
+    setSetsRepository,
+    refreshSavedSets,
     saveSearchSet,
     saveSelectionSet,
+    updateSavedSet,
+    renameSavedSet,
+    duplicateSavedSet,
     deleteSavedSet,
+    resolveSavedSet,
+    getCascadingFilterResult,
     ingestSyntheticRecords,
     onChange,
     dispose,

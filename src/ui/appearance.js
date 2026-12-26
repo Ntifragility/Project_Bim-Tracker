@@ -19,7 +19,7 @@ export function initAppearance(ctx, dom, api) {
     ctx.selectionHighlightColor = ctx.engine.setSelectionColor(normalizeHexColor(color) || '#6366f1');
     if (dom.selectionHighlightColorInput) dom.selectionHighlightColorInput.value = ctx.selectionHighlightColor;
     if (dom.selectionHighlightHex) dom.selectionHighlightHex.value = ctx.selectionHighlightColor.toUpperCase();
-    localStorage.setItem('bim-selection-highlight-color', ctx.selectionHighlightColor);
+    api.syncUserPreferencesToDb?.();
   }
 
   async function applySelectionHighlightSetting(color) {
@@ -175,7 +175,7 @@ export function initAppearance(ctx, dom, api) {
 
   function setTaggedHighlightActive(active) {
     ctx.isTaggedHighlightActive = Boolean(active);
-    localStorage.setItem('bim-highlight-tagged-active', String(ctx.isTaggedHighlightActive));
+    api.syncUserPreferencesToDb?.();
     if (dom.toggleHighlightTagged) dom.toggleHighlightTagged.checked = ctx.isTaggedHighlightActive;
     if (dom.toggleHighlightTaggedSidebar) dom.toggleHighlightTaggedSidebar.checked = ctx.isTaggedHighlightActive;
     refreshTaggedTrayHighlights();
@@ -188,7 +188,7 @@ export function initAppearance(ctx, dom, api) {
 
   async function setFloatingLabelsActive(active) {
     ctx.isFloatingLabelsActive = Boolean(active);
-    localStorage.setItem('bim-floating-labels-active', String(ctx.isFloatingLabelsActive));
+    api.syncUserPreferencesToDb?.();
     if (dom.toggleFloatingLabels) dom.toggleFloatingLabels.checked = ctx.isFloatingLabelsActive;
     if (dom.toggleFloatingLabelsSidebar) dom.toggleFloatingLabelsSidebar.checked = ctx.isFloatingLabelsActive;
     if (!ctx.tagLabelManager) return;
@@ -202,7 +202,7 @@ export function initAppearance(ctx, dom, api) {
     const normalized = normalizeHexColor(color);
     if (!normalized) return;
     ctx.taggedHighlightColor = normalized;
-    localStorage.setItem('bim-highlight-tagged-color', ctx.taggedHighlightColor);
+    api.syncUserPreferencesToDb?.();
     if (dom.taggedHighlightColorInput) dom.taggedHighlightColorInput.value = ctx.taggedHighlightColor;
     if (dom.taggedHighlightHexInput) dom.taggedHighlightHexInput.value = ctx.taggedHighlightColor.toUpperCase();
     if (ctx.isTaggedHighlightActive) {
