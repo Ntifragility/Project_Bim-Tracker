@@ -17,6 +17,15 @@ import { SAVED_SET_SCHEMA_VERSION } from "./saved-sets-repository.js";
 export const CASCADING_ALL = "";
 export const CASCADING_ASSIGNED = "__ASSIGNED__";
 export const CASCADING_UNASSIGNED = "__UNASSIGNED__";
+export const MAX_FIND_TAGS_ROWS = 5;
+
+export const UNIQUE_TAG_FIELD = Object.freeze({
+  namespace: "engineering",
+  origin: "effective",
+  category: "CCP_TRAY_SYSTEM",
+  property: "UNIQUE TAG",
+});
+export const UNIQUE_TAG_FIELD_ID = encodeFieldRef(UNIQUE_TAG_FIELD);
 
 export const DEFAULT_FIND_TAGS_ROWS = [
   {
@@ -30,6 +39,163 @@ export const DEFAULT_FIND_TAGS_ROWS = [
     value: CASCADING_ALL,
   },
 ];
+
+function isUniqueTagField(field, fieldId) {
+  if (fieldId && fieldId === UNIQUE_TAG_FIELD_ID) return true;
+  if (!field) return false;
+  const prop = String(field.property || "").trim().toUpperCase();
+  const cat = String(field.category || "").trim().toUpperCase();
+  return prop === "UNIQUE TAG" && (cat === "CCP_TRAY_SYSTEM" || field.namespace === "engineering");
+}
+
+function formatOriginTag(field) {
+  if (!field) return "";
+  if (field.namespace === "dimensions" || field.origin === "normalized") return "Norm";
+  if (field.origin === "instance") return "Inst";
+  if (field.origin === "type") return "Type";
+  if (field.namespace === "engineering") return "Eng";
+  if (field.namespace === "identity") return "Core";
+  return field.origin || "";
+}
+
+/**
+ * Derives ordered Find Tags Search result columns directly from `normalizedRows`.
+ * - Column 0 is always `TAG UNICO` (identity).
+ * - Appends each distinct selected property in cascade order (even when set to All).
+ * - Deduplicates by canonical `encodeFieldRef` ID and never duplicates UNIQUE TAG.
+ * - Disambiguates columns sharing the same property name using category and origin.
+ */
+export function deriveFindTagsColumns(normalizedRows = []) {
+  const identityCol = {
+    colId: UNIQUE_TAG_FIELD_ID,
+    isIdentity: true,
+    field: { ...UNIQUE_TAG_FIELD },
+    label: "TAG UNICO",
+    fullLabel: "TAG UNICO · CCP_TRAY_SYSTEM",
+    minWidth: 96,
+    defaultFlex: 1.25,
+  };
+
+  const seenIds = new Set([UNIQUE_TAG_FIELD_ID]);
+  const dynamicCols = [];
+
+  for (const row of normalizedRows || []) {
+    const field = row?.field || (row?.fieldId ? decodeFieldRef(row.fieldId) : null);
+    if (!field || (!field.property && !field.category)) continue;
+    const colId = encodeFieldRef(field);
+    if (isUniqueTagField(field, colId) || seenIds.has(colId)) continue;
+    seenIds.add(colId);
+
+    const propName = String(field.property || field.category || "").trim();
+    const catName = String(field.category || "").trim();
+    const originTag = formatOriginTag(field);
+    const fullLabel = originTag
+      ? `${propName} · ${catName} (${originTag})`
+      : catName ? `${propName} · ${catName}` : propName;
+
+    dynamicCols.push({
+      colId,
+      isIdentity: false,
+      field: {
+        namespace: field.namespace || "",
+        origin: field.origin || "",
+        category: catName,
+        property: propName,
+      },
+      propKey: propName.toLowerCase(),
+      label: propName,
+      fullLabel,
+      minWidth: 80,
+      defaultFlex: 1,
+    });
+  }
+
+  // Disambiguate columns that share the same property name
+  const nameCounts = new Map();
+  for (const c of dynamicCols) {
+    nameCounts.set(c.propKey, (nameCounts.get(c.propKey) || 0) + 1);
+  }
+  for (const c of dynamicCols) {
+    if ((nameCounts.get(c.propKey) || 0) > 1) {
+      const originTag = formatOriginTag(c.field);
+      const parts = [c.field.property];
+      if (c.field.category && c.field.category !== c.field.property) parts.push(c.field.category);
+      if (originTag) parts.push(originTag);
+      c.label = parts.join(" · ");
+    }
+    delete c.propKey;
+  }
+
+  return [identityCol, ...dynamicCols];
+}
+
+/**
+ * Formats the display string for a single Find Tags Search table cell using the
+ * exact same field resolver as `evaluateCascadingFilter`.
+ * Preserves `0` and `false`, joins multiple distinct values with `, `, and returns
+ * `"-"` for missing/blank values.
+ */
+export function formatCascadingCellValue(record, column, fallbackItem = null) {
+  if (column?.isIdentity) {
+    const eng = record?.properties?.CCP_TRAY_SYSTEM || {};
+    const tag = String(
+      fallbackItem?.elementTag ||
+      fallbackItem?.componentId ||
+      eng["UNIQUE TAG"] ||
+      ""
+    ).trim();
+    if (tag) return tag;
+    const localId = record?.localId ?? fallbackItem?.localId;
+    return localId !== undefined && localId !== null ? `#${localId}` : "-";
+  }
+
+  const fieldRef = column?.field || (column?.colId ? decodeFieldRef(column.colId) : null);
+  if (record && fieldRef) {
+    const vals = extractComparableStrings(record, fieldRef);
+    if (vals.length > 0) {
+      return Array.from(new Set(vals)).join(", ");
+    }
+    return "-";
+  }
+
+  if (fallbackItem && fieldRef) {
+    const prop = String(fieldRef.property || "").trim().toUpperCase();
+    let raw = "";
+    if (prop === "PLANO") raw = fallbackItem.plano;
+    else if (prop === "SUB_TIPO") raw = fallbackItem.subTipo;
+    else if (prop === "SYSTEM TAG") raw = fallbackItem.systemTag;
+    else if (prop === "REV") raw = fallbackItem.rev;
+    else if (prop === "TENSION") raw = fallbackItem.tension;
+    else if (prop === "ESC/ACC") raw = fallbackItem.escAcc;
+    else if (prop === "NAME") raw = fallbackItem.name;
+    else if (prop === "GLOBALID") raw = fallbackItem.globalId;
+    const str = raw === 0 || raw === false ? String(raw) : String(raw ?? "").trim();
+    return str.length > 0 ? str : "-";
+  }
+
+  return "-";
+}
+
+/**
+ * Immutably reorders cascading filter rows from `fromIndex` to `toIndex`.
+ */
+export function reorderCascadingRows(rows = [], fromIndex, toIndex) {
+  const list = Array.isArray(rows) ? rows.slice() : [];
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= list.length ||
+    toIndex >= list.length ||
+    fromIndex === toIndex
+  ) {
+    return list;
+  }
+  const [moved] = list.splice(fromIndex, 1);
+  list.splice(toIndex, 0, moved);
+  return list;
+}
 
 function extractComparableStrings(record, fieldRef) {
   if (!fieldRef || (!fieldRef.category && !fieldRef.property)) return [];

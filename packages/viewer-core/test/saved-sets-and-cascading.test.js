@@ -9,6 +9,11 @@ import {
   LEGACY_SAVED_SETS_KEY,
   evaluateCascadingFilter,
   cascadingRowsToSearchSetDefinition,
+  deriveFindTagsColumns,
+  formatCascadingCellValue,
+  reorderCascadingRows,
+  DEFAULT_FIND_TAGS_ROWS,
+  MAX_FIND_TAGS_ROWS,
   evaluateFindItemsQuery,
   CASCADING_ALL,
   CASCADING_ASSIGNED,
@@ -149,4 +154,53 @@ test("model-property-index: setSetsRepository clears in-memory sets on sign-out 
   // Switch to sign-out (null repo) -> clears in-memory sets cleanly
   await idx.setSetsRepository(null, { clearExisting: true });
   assert.equal(idx.getSavedSets().length, 0);
+});
+
+test("Find Tags dynamic columns: derives ordered columns, deduplicates UNIQUE TAG, disambiguates same-name fields, and formats values", () => {
+  assert.equal(MAX_FIND_TAGS_ROWS, 5);
+
+  // 1. Default rows -> TAG UNICO | PLANO | SUB_TIPO
+  const defCols = deriveFindTagsColumns(DEFAULT_FIND_TAGS_ROWS);
+  assert.deepEqual(defCols.map((c) => c.label), ["TAG UNICO", "PLANO", "SUB_TIPO"]);
+
+  // 2. Five rows including UNIQUE TAG and two same-name Width fields from different origins
+  const rows = [
+    { id: "r1", field: { namespace: "dimensions", origin: "normalized", category: "Dimensions", property: "Width" }, value: CASCADING_ALL },
+    { id: "r2", field: { namespace: "native", origin: "instance", category: "Vendor", property: "Width" }, value: CASCADING_ALL },
+    { id: "r3", field: { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "UNIQUE TAG" }, value: CASCADING_ALL },
+    { id: "r4", field: { namespace: "native", origin: "instance", category: "Dimensions", property: "Size" }, value: CASCADING_ALL },
+    { id: "r5", field: { namespace: "identity", origin: "core", category: "Identity", property: "Family" }, value: CASCADING_ALL },
+  ];
+  const cols = deriveFindTagsColumns(rows);
+  // UNIQUE TAG must appear only once (at index 0), so 1 + 4 = 5 columns
+  assert.equal(cols.length, 5);
+  assert.equal(cols[0].label, "TAG UNICO");
+  assert.equal(cols[1].label, "Width · Dimensions · Norm");
+  assert.equal(cols[2].label, "Width · Vendor · Inst");
+  assert.equal(cols[3].label, "Size");
+  assert.equal(cols[4].label, "Family");
+
+  // 3. Value formatting preserves 0 and false, joins multiple values, and returns "-" for missing
+  const rec = makeRec("M.ifc", 10, "G10", { uniqueTag: "PT1.01", size: "900x100", rating: "0" });
+  rec.nativeProperties.push(
+    { origin: "instance", psetName: "Vendor", propertyName: "Width", kind: "text", isBlank: false, values: [{ display: "300 mm", raw: "300 mm", kind: "text" }, { display: "350 mm", raw: "350 mm", kind: "text" }] },
+    { origin: "instance", psetName: "Vendor", propertyName: "Flag", kind: "boolean", isBlank: false, values: [{ display: "false", raw: false, kind: "boolean" }] },
+  );
+  assert.equal(formatCascadingCellValue(rec, cols[0]), "PT1.01");
+  assert.equal(formatCascadingCellValue(rec, cols[2]), "300 mm, 350 mm");
+  assert.equal(formatCascadingCellValue(rec, cols[3]), "900x100");
+  assert.equal(formatCascadingCellValue(rec, { field: { namespace: "native", origin: "instance", category: "Vendor", property: "Rating" } }), "0");
+  assert.equal(formatCascadingCellValue(rec, { field: { namespace: "native", origin: "instance", category: "Vendor", property: "Flag" } }), "false");
+  assert.equal(formatCascadingCellValue(rec, { field: { namespace: "native", origin: "instance", category: "Vendor", property: "MissingProp" } }), "-");
+
+  // 4. Reordering is immutable and handles bounds safely
+  const reordered = reorderCascadingRows(rows, 4, 1);
+  assert.deepEqual(reordered.map((r) => r.id), ["r1", "r5", "r2", "r3", "r4"]);
+  assert.deepEqual(rows.map((r) => r.id), ["r1", "r2", "r3", "r4", "r5"]);
+  assert.deepEqual(reorderCascadingRows(rows, -1, 2).map((r) => r.id), ["r1", "r2", "r3", "r4", "r5"]);
+
+  // 5. evaluateCascadingFilter itself does NOT truncate >5 rows (preserves older saved sets / Find Items)
+  const sixRows = [...rows, { id: "r6", field: { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "PLANO" }, value: CASCADING_ALL }];
+  const res6 = evaluateCascadingFilter({ records: [rec], rows: sixRows });
+  assert.equal(res6.normalizedRows.length, 6);
 });

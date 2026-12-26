@@ -391,6 +391,24 @@ describe('Find Tags Right-Click -> Canonical Context Menu & Focus Integration', 
       doc.body.dispatch(new MiniEvent('keydown', { key: 'Escape' }));
       assert.equal(finder.isOpen(), false, '2nd Escape closes Find Tags');
 
+      // 7. Five-row cap in Find Tags Search mode: Add Filter stops at 5 and re-enables on removal
+      finder.open('search');
+      const addBtn = panel.findAll((n) => n.tagName === 'BUTTON' && n.textContent.startsWith('+ Add Filter'))[0];
+      assert.ok(addBtn, '+ Add Filter button exists');
+      for (let k = 0; k < 5; k += 1) {
+        addBtn.dispatch(new MiniEvent('click'));
+      }
+      const rowsAfterCap = panel.findAll((n) => Boolean(n.dataset?.cascadingRow));
+      assert.equal(rowsAfterCap.length, 5, 'Find Tags caps cascading rows at 5');
+      assert.equal(addBtn.disabled, true, '+ Add Filter disabled at 5 rows');
+
+      // Removing a row re-enables + Add Filter
+      const delBtns = panel.findAll((n) => n.tagName === 'BUTTON' && n.textContent === '×');
+      assert.ok(delBtns.length >= 1);
+      delBtns[delBtns.length - 1].dispatch(new MiniEvent('click'));
+      assert.equal(panel.findAll((n) => Boolean(n.dataset?.cascadingRow)).length, 4);
+      assert.equal(addBtn.disabled, false, '+ Add Filter re-enabled after removal');
+
       esc.destroy();
     } finally {
       globalThis.document = prevDoc;

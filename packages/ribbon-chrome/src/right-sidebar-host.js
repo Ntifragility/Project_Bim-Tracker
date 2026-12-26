@@ -437,12 +437,80 @@ body.dark-mode .rc-right-sidebar {
   opacity: 0.9;
 }
 
-/* Hosted Find Tags flat search rows with guaranteed >= 4.5:1 contrast in light & dark themes */
+/* Hosted Find Tags dynamic resizable table with guaranteed >= 4.5:1 contrast in light & dark themes */
+.rc-right-sidebar .rc-rs-tag-search-table {
+  display: flex;
+  flex-direction: column;
+  min-width: var(--tf-table-min-w, 100%);
+  width: max-content;
+}
+
+.rc-right-sidebar .rc-rs-tag-search-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: var(--tf-grid-cols, 1.25fr 0.9fr 1fr);
+  gap: 0;
+  padding: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--rs-muted);
+  border-bottom: 1px solid var(--rs-border);
+  background: var(--rs-chrome);
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.rc-right-sidebar .rc-rs-tag-header-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 4px 10px 4px 6px;
+  border-right: 1px solid transparent;
+  overflow: hidden;
+}
+
+.rc-right-sidebar .rc-rs-tag-header-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.rc-right-sidebar .rc-rs-tag-col-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+}
+
+.rc-right-sidebar .rc-rs-tag-col-resize::after {
+  content: "";
+  width: 1px;
+  height: 60%;
+  background: var(--rs-border);
+}
+
+.rc-right-sidebar .rc-rs-tag-col-resize:hover::after,
+.rc-right-sidebar .rc-rs-tag-col-resize:focus-visible::after {
+  width: 2px;
+  background: var(--rs-accent);
+}
+
 .rc-right-sidebar .rc-rs-tag-search-row {
   display: grid;
-  grid-template-columns: 1.25fr 0.9fr 1fr;
-  gap: 6px;
-  padding: 4px 6px;
+  grid-template-columns: var(--tf-grid-cols, 1.25fr 0.9fr 1fr);
+  gap: 0;
+  padding: 0;
   border-radius: 0;
   cursor: pointer;
   align-items: center;
@@ -464,17 +532,40 @@ body.dark-mode .rc-right-sidebar {
 .rc-right-sidebar .rc-rs-tag-search-row .rc-rs-tag-cell {
   font: 600 11.5px/1.25 monospace;
   color: inherit;
+  padding: 4px 6px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .rc-right-sidebar .rc-rs-tag-search-row .rc-rs-meta-cell {
   font-size: 11.5px;
   color: inherit;
+  padding: 4px 6px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+
+.rc-right-sidebar .rc-rs-row-drag-handle {
+  width: 16px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  color: var(--rs-muted);
+  user-select: none;
+  flex-shrink: 0;
+  font-size: 11px;
+  letter-spacing: -1px;
+}
+
+.rc-right-sidebar .rc-rs-row-drag-handle:active {
+  cursor: grabbing;
+  color: var(--rs-accent);
 }
 
 /* Hosted Saved Viewpoints flat list overrides */
@@ -580,6 +671,7 @@ export function createRightSidebarHost({
   minWidth = 260,
   maxWidth = 560,
   minCanvasWidth = 320,
+  getWidthPolicy = null,
   onClose = null,
   onResize = null,
   onDockChange = null,
@@ -609,7 +701,9 @@ export function createRightSidebarHost({
   const mountRoot = host || doc.body;
   let activeId = null;
   let docked = true;
-  let widthPx = Math.max(minWidth, Math.min(maxWidth, Number(defaultWidth) || 330));
+  const baseDefaultWidth = Math.max(minWidth, Math.min(maxWidth, Number(defaultWidth) || 330));
+  let widthPx = baseDefaultWidth;
+  const paneWidths = new Map(); // widthKey -> remembered px
   let openerEl = null;
   let closingGuard = false;
   const panes = new Map(); // id -> { paneEl, title, countText, actionsNodes, onShow, onHide, onCloseRequest }
@@ -667,7 +761,10 @@ export function createRightSidebarHost({
     onMove(_e, { dx }) {
       setWidth(resizeStartW - dx);
     },
-    onEnd() {
+    onEnd(_e, { cancelled }) {
+      if (cancelled) {
+        setWidth(resizeStartW);
+      }
       onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
     },
   });
@@ -721,18 +818,40 @@ export function createRightSidebarHost({
   root.append(grip, header, body);
   mountRoot.appendChild(root);
 
-  function clampWidth(px) {
+  function resolveActiveWidthPolicy() {
     const winW = typeof window !== "undefined" ? window.innerWidth : 1920;
-    const maxAllowed = Math.min(maxWidth, Math.max(minWidth, winW - 24));
-    return Math.max(minWidth, Math.min(maxAllowed, Math.round(Number(px) || defaultWidth)));
+    const winH = typeof window !== "undefined" ? window.innerHeight : 1080;
+    const leftEdge = resolveLeftDockRightPx(doc);
+    const policy = typeof getWidthPolicy === "function"
+      ? getWidthPolicy({
+          activeId,
+          docked,
+          winW,
+          winH,
+          leftEdge,
+          minWidth,
+          maxWidth,
+          defaultWidth: baseDefaultWidth,
+        })
+      : null;
+    const effMin = Math.max(120, Number(policy?.minWidth ?? minWidth) || minWidth);
+    const effMaxRaw = Number(policy?.maxWidth ?? maxWidth) || maxWidth;
+    const effMax = Math.max(effMin, Math.min(effMaxRaw, Math.max(effMin, winW - 24)));
+    const widthKey = String(policy?.widthKey || "default");
+    return { winW, winH, leftEdge, minW: effMin, maxW: effMax, widthKey };
+  }
+
+  function clampWidth(px, policyInfo = null) {
+    const info = policyInfo || resolveActiveWidthPolicy();
+    return Math.max(info.minW, Math.min(info.maxW, Math.round(Number(px) || baseDefaultWidth)));
   }
 
   function updateGeometry() {
     const topPx = resolveRibbonBottomPx(doc);
-    const winW = typeof window !== "undefined" ? window.innerWidth : 1920;
-    const winH = typeof window !== "undefined" ? window.innerHeight : 1080;
-    const leftEdge = resolveLeftDockRightPx(doc);
-    const clampedW = clampWidth(widthPx);
+    const info = resolveActiveWidthPolicy();
+    const { winW, winH, leftEdge, widthKey } = info;
+    const preferred = paneWidths.has(widthKey) ? paneWidths.get(widthKey) : baseDefaultWidth;
+    const clampedW = clampWidth(preferred, info);
     widthPx = clampedW;
 
     const narrowOverlay = docked && winW - leftEdge - clampedW < minCanvasWidth;
@@ -748,7 +867,7 @@ export function createRightSidebarHost({
     } else {
       const floatTop = Math.min(topPx + 8, Math.max(8, winH - 220));
       const floatH = Math.max(200, Math.min(600, winH - floatTop - 16));
-      const floatW = Math.min(clampedW, Math.max(minWidth, winW - 28));
+      const floatW = Math.min(clampedW, Math.max(info.minW, winW - 28));
       root.style.top = `${floatTop}px`;
       root.style.right = "12px";
       root.style.bottom = "";
@@ -870,7 +989,9 @@ export function createRightSidebarHost({
   }
 
   function setWidth(px) {
-    const clamped = clampWidth(px);
+    const info = resolveActiveWidthPolicy();
+    const clamped = clampWidth(px, info);
+    paneWidths.set(info.widthKey, clamped);
     if (clamped === widthPx) return;
     widthPx = clamped;
     updateGeometry();
@@ -892,11 +1013,17 @@ export function createRightSidebarHost({
   }
 
   let ribbonObserver = null;
+  let leftDockObserver = null;
   if (typeof ResizeObserver !== "undefined") {
     const ribbon = doc.getElementById?.("ribbon");
     if (ribbon) {
       ribbonObserver = new ResizeObserver(updateGeometry);
       ribbonObserver.observe(ribbon);
+    }
+    const leftDock = doc.getElementById?.("sidebar") || doc.getElementById?.("dock-properties-pane");
+    if (leftDock) {
+      leftDockObserver = new ResizeObserver(updateGeometry);
+      leftDockObserver.observe(leftDock);
     }
   }
 
@@ -918,6 +1045,7 @@ export function createRightSidebarHost({
     updateGeometry,
     destroy() {
       ribbonObserver?.disconnect();
+      leftDockObserver?.disconnect();
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", onWindowResize);
         doc.removeEventListener?.("fullscreenchange", onWindowResize);

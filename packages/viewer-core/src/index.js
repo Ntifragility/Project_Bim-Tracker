@@ -87,7 +87,13 @@ export {
   CASCADING_ALL,
   CASCADING_ASSIGNED,
   CASCADING_UNASSIGNED,
+  MAX_FIND_TAGS_ROWS,
+  UNIQUE_TAG_FIELD,
+  UNIQUE_TAG_FIELD_ID,
   DEFAULT_FIND_TAGS_ROWS,
+  deriveFindTagsColumns,
+  formatCascadingCellValue,
+  reorderCascadingRows,
   evaluateCascadingFilter,
   cascadingRowsToSearchSetDefinition,
 } from "./cascading-filter.js";
