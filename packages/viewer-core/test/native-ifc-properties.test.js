@@ -481,4 +481,105 @@ describe("Native IFC property coverage & field resolution (N1-N5)", () => {
     });
     assert.deepEqual(sizeMatch.matchKeys, ["P22114:37102"]);
   });
+
+  it("N7b: preserves explicitly blank child properties against parent inheritance and records original ancestor provenance", async () => {
+    const grandRaw = {
+      _category: { value: "IFCBUILDINGELEMENTPART" },
+      Name: { value: "Grandparent" },
+      IsDefinedBy: [
+        {
+          _category: { value: "IFCPROPERTYSET" },
+          Name: { value: "General" },
+          HasProperties: [
+            { Name: { value: "System Note" }, NominalValue: { value: "FromGrandparent", type: "IFCTEXT" } },
+          ],
+        },
+      ],
+    };
+    const parentRaw = {
+      _category: { value: "IFCBUILDINGELEMENTPART" },
+      Name: { value: "Parent" },
+      IsDefinedBy: [
+        {
+          _category: { value: "IFCPROPERTYSET" },
+          Name: { value: "Other" },
+          HasProperties: [
+            { Name: { value: "Comments" }, NominalValue: { value: "ParentComment", type: "IFCTEXT" } },
+          ],
+        },
+      ],
+    };
+    const childRaw = {
+      _category: { value: "IFCBUILDINGELEMENTPART" },
+      Name: { value: "Child" },
+      IsDefinedBy: [
+        {
+          _category: { value: "IFCPROPERTYSET" },
+          Name: { value: "Other" },
+          HasProperties: [
+            // Deliberately blank on child — must NOT inherit ParentComment
+            { Name: { value: "Comments" }, NominalValue: { value: "", type: "IFCTEXT" } },
+          ],
+        },
+      ],
+    };
+
+    const fakeModel = {
+      modelId: "H1",
+      name: "H1.ifc",
+      async getSpatialStructure() {
+        return {
+          category: "IFCPROJECT",
+          children: [
+            {
+              category: "IFCBUILDINGSTOREY",
+              localId: 1,
+              children: [
+                {
+                  category: "IFCBUILDINGELEMENTPART",
+                  localId: 10,
+                  children: [
+                    {
+                      category: "IFCBUILDINGELEMENTPART",
+                      localId: 20,
+                      children: [
+                        { category: "IFCBUILDINGELEMENTPART", localId: 30, children: [] },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+      },
+      async getItemsData(ids) {
+        const map = { 10: grandRaw, 20: parentRaw, 30: childRaw };
+        return ids.map((id) => map[id] || {});
+      },
+      async getBoxes(ids) {
+        return ids.map(() => null);
+      },
+    };
+
+    const idx = createModelPropertyIndex();
+    await idx.indexModel(fakeModel, { modelId: "H1", modelName: "H1.ifc" });
+
+    // 1. Explicitly blank child property stays empty (never inherits "ParentComment")
+    const emptyComments = idx.getCustomTree({
+      rules: [{ namespace: "native", origin: "effective", category: "Other", property: "Comments", condition: "empty" }],
+      groupBy: [],
+      filterText: "",
+    });
+    assert.ok(emptyComments.matchKeys.includes("H1:30"), "Explicitly blank child property must stay empty");
+    const childRec = idx.getRecord("H1", 30);
+    assert.equal(childRec.properties?.Other?.Comments, undefined);
+
+    // 2. Provenance of property originating on Grandparent #10 points to #10, NOT intermediate #20
+    const inheritedNote = childRec.nativeProperties.find(
+      (e) => e.psetName === "General" && e.propertyName === "System Note",
+    );
+    assert.ok(inheritedNote, "Child inherited General.System Note");
+    assert.equal(inheritedNote.inheritedFromParentId, 10);
+  });
 });

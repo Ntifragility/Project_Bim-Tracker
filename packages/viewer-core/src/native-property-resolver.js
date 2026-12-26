@@ -791,21 +791,29 @@ export function inheritParentAggregateProperties(recordsMap, parentElementById) 
 
     if (!Array.isArray(childRec.nativeProperties)) childRec.nativeProperties = [];
     const existingSlots = new Set();
+    const blankChildPropSlots = new Set();
     for (const e of childRec.nativeProperties) {
-      if (e.isBlank) continue;
+      // Reserve slot even when e.isBlank === true so an explicitly blank child property
+      // is never overwritten by an inherited parent value.
       existingSlots.add(`${e.origin}\0${e.psetName.toLowerCase()}\0${e.propertyName.toLowerCase()}`);
+      if (e.isBlank && e.origin === "instance") {
+        blankChildPropSlots.add(`${e.psetName.toLowerCase()}\0${e.propertyName.toLowerCase()}`);
+      }
     }
 
     for (const parentRec of ancestors) {
       for (const pe of parentRec.nativeProperties || []) {
         if (pe.isBlank) continue;
         if (pe.psetName.toUpperCase() === "CCP_TRAY_SYSTEM") continue;
-        const slot = `${pe.origin}\0${pe.psetName.toLowerCase()}\0${pe.propertyName.toLowerCase()}`;
+        const propKeyLower = `${pe.psetName.toLowerCase()}\0${pe.propertyName.toLowerCase()}`;
+        if (blankChildPropSlots.has(propKeyLower)) continue;
+        const slot = `${pe.origin}\0${propKeyLower}`;
         if (existingSlots.has(slot)) continue;
         existingSlots.add(slot);
         childRec.nativeProperties.push({
           ...pe,
-          inheritedFromParentId: parentRec.localId,
+          // Preserve original owner ancestor ID rather than overwriting with an intermediate parent
+          inheritedFromParentId: pe.inheritedFromParentId ?? parentRec.localId,
         });
       }
 
@@ -815,6 +823,8 @@ export function inheritParentAggregateProperties(recordsMap, parentElementById) 
         if (!bag || typeof bag !== "object") continue;
         if (!childRec.properties[cat]) childRec.properties[cat] = {};
         for (const [k, v] of Object.entries(bag)) {
+          const propKeyLower = `${cat.toLowerCase()}\0${k.toLowerCase()}`;
+          if (blankChildPropSlots.has(propKeyLower)) continue;
           if (!(k in childRec.properties[cat]) && v !== undefined && v !== null && String(v).trim() !== "") {
             childRec.properties[cat][k] = v;
           }
