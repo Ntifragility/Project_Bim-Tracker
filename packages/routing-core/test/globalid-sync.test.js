@@ -765,6 +765,11 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
       'utf8',
     );
     assert.match(migrationSql, /CREATE OR REPLACE FUNCTION public\.tray_registry_apply_batch/, 'Migration defines atomic batch RPC');
+    const sql = migrationSql.replace(/--.*$/gm, '');
+    assert.match(sql, /AND t\.updated_at = v_expected_ts\s+RETURNING \* INTO v_saved;\s+IF NOT FOUND THEN\s+RAISE EXCEPTION[^;]+40001/s,
+      'Check the update result before resetting the session setting changes FOUND');
+    const guard = sql.match(/CREATE TRIGGER (\w+)\s+BEFORE INSERT OR UPDATE ON public\.tray_tag_registry/i);
+    assert.ok(guard && guard[1] > 'trg_tray_tag_registry_updated_at', 'Version guard must fire after the legacy timestamp trigger');
     assert.match(migrationSql, /GREATEST\(clock_timestamp\(\),\s*OLD\.updated_at \+ interval '1 microsecond'\)/, 'DB strictly advances updated_at');
     assert.match(migrationSql, /app\.expected_updated_at/, 'DB boundary trigger enforces optimistic concurrency for authenticated clients');
     assert.doesNotMatch(migrationSql, /GRANT[^;]*DELETE[^;]*ON TABLE public\.tray_tag_registry TO authenticated/i, 'Direct DELETE revoked from authenticated');

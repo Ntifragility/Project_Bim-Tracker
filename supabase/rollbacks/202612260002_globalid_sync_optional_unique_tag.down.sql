@@ -46,6 +46,7 @@ WHERE source_model_id IS NOT NULL OR unique_tag IS NULL;
 
 -- 3. Remove 202612260002 functions, trigger, and policies (preserving all table columns and rows)
 DROP TRIGGER IF EXISTS trg_tray_tag_registry_guard_identity ON public.tray_tag_registry;
+DROP TRIGGER IF EXISTS trg_tray_tag_registry_z_guard_identity ON public.tray_tag_registry;
 DROP FUNCTION IF EXISTS public.tray_tag_registry_guard_identity();
 DROP FUNCTION IF EXISTS public.tray_registry_apply_batch(text, uuid, text, jsonb);
 DROP FUNCTION IF EXISTS public.preview_legacy_tag_backfill(text, uuid, jsonb);

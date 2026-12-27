@@ -314,7 +314,9 @@ END;
 $$;
 
 DROP TRIGGER IF EXISTS trg_tray_tag_registry_guard_identity ON public.tray_tag_registry;
-CREATE TRIGGER trg_tray_tag_registry_guard_identity
+DROP TRIGGER IF EXISTS trg_tray_tag_registry_z_guard_identity ON public.tray_tag_registry;
+-- Fire after trg_tray_tag_registry_updated_at so its now() cannot undo the version increment.
+CREATE TRIGGER trg_tray_tag_registry_z_guard_identity
   BEFORE INSERT OR UPDATE ON public.tray_tag_registry
   FOR EACH ROW
   EXECUTE FUNCTION public.tray_tag_registry_guard_identity();
@@ -604,12 +606,12 @@ BEGIN
         AND t.ifc_global_id = v_gid
         AND t.updated_at = v_expected_ts
       RETURNING * INTO v_saved;
-      PERFORM set_config('app.expected_updated_at', '', true);
-
+      -- Check UPDATE before PERFORM changes FOUND. Exceptions roll back the local setting.
       IF NOT FOUND THEN
         RAISE EXCEPTION 'Stale edit conflict on %: row missing or updated_at mismatch. Refresh before retrying.', v_gid
           USING ERRCODE = '40001';
       END IF;
+      PERFORM set_config('app.expected_updated_at', '', true);
     END IF;
 
     id := v_saved.id;
