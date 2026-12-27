@@ -19,6 +19,11 @@ import {
 } from '../tagging/material-dictionary.js';
 import { getAssignmentKey } from './helpers.js';
 import { SUPABASE_SYNC_COMMANDS } from './supabase-sync.js';
+import {
+  initExcelExportDialog,
+  evaluateExcelExportState,
+  executeFrozenExcelExport,
+} from './excel-export-dialog.js';
 
 let inMemoryDictRules = [];
 let inMemoryPattern = { prefix: 'CT01.01.', start: 1, digits: 2 };
@@ -507,7 +512,8 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }
 
     const totalTagged = (api.getEffectiveTaggedElements?.() || []).length;
-    btnExportExcel.disabled = totalTagged === 0;
+    const hasModels = (ctx.loadedModels?.length ?? 0) > 0;
+    btnExportExcel.disabled = !hasModels;
     btnExportExcel.style.opacity = btnExportExcel.disabled ? '0.5' : '1';
 
     const syncBusy = !SUPABASE_SYNC_COMMANDS.fromDb.enabled(api);
@@ -1008,69 +1014,28 @@ export function initTaggingAuxBar(ctx, dom, api) {
     return true;
   }
 
-  async function exportExcelSchedule() {
-    const effective = (api.getEffectiveTaggedElements?.() || []).slice().sort((a, b) =>
-      compareNaturalTags(a.elementTag || a.componentId, b.elementTag || b.componentId),
-    );
-    if (!effective.length) {
-      statusText = 'No tagged elements to export yet.';
+  const excelExportDialog = initExcelExportDialog(ctx, api, {
+    getCustomDictRules: () => customDictRules,
+    onStatus: (msg, tone = 'info') => {
+      statusText = msg;
+      api.updateTagAssignmentUi?.(msg, tone);
       syncUi();
-      return false;
-    }
-    statusText = `Reading dimensions for ${effective.length} tagged elements...`;
-    syncUi();
+    },
+  });
 
-    const mainRows = [];
-    const detailRows = [];
-    for (const item of effective) {
-      const dims = (await api.readElementDimensions?.(item)) || { Width: '', Length: '' };
-      const uniqueTag = item.elementTag || item.componentId || item.systemTag || '';
-      const systemTag = item.systemTag ?? '';
-      const escAcc = item.escAcc ?? deriveEscAccFromUniqueTag(uniqueTag);
-      const tension = item.tension || '';
-      const tipoMaterial = item.tipoMaterial || '';
-      const descripcionMaterial = resolveMaterialDescription(item, customDictRules);
-      const metrado = roundUpMetrado1(dims.Length);
-      mainRows.push({
-        plano: item.plano || '',
-        rev: item.rev || '',
-        uniqueTag,
-        tension,
-        escAcc,
-        systemTag,
-        ancho: dims.Width ?? '',
-        subTipo: item.subTipo || '',
-        tipoMaterial,
-        descripcionMaterial,
-        metrado,
-      });
-      detailRows.push({
-        'PLANO': item.plano || '',
-        'REV': item.rev || '',
-        'UNIQUE TAG': uniqueTag,
-        'TENSION': tension,
-        'ESC/ACC': escAcc,
-        'SYSTEM TAG': systemTag,
-        'ANCHO': dims.Width ?? '',
-        'SUB_TIPO': item.subTipo || '',
-        'TIPO DE MATERIAL': tipoMaterial,
-        'DESCRIPCION DE MATERIAL': descripcionMaterial,
-        'METRADO': metrado,
-        'IFC_Type': item.type || '',
-        'Element_Name': item.name || '',
-        'IFC_GlobalId': item.globalId || '',
-        'Local_ID': item.localId ?? '',
-        'Model': item.modelName || '',
+  async function exportExcelSchedule(options = {}) {
+    if (options && options.headless === true) {
+      const evaluated = evaluateExcelExportState(ctx, api, options);
+      return executeFrozenExcelExport(ctx, api, evaluated, {
+        customDictRules,
+        returnBytes: Boolean(options.returnBytes),
+        onProgress: (msg) => {
+          statusText = msg;
+          syncUi();
+        },
       });
     }
-
-    const baseName = String(ctx.loadedModels?.[0]?.name || 'Bandejas').replace(/\.(ifc|frag)$/i, '');
-    const fileName = `${baseName}_Tags.xlsx`;
-    const { exportTrayScheduleExcel } = await import('excel-io');
-    exportTrayScheduleExcel(mainRows, detailRows, fileName);
-    statusText = `Exported ${mainRows.length} rows (PLANO, REV, UNIQUE TAG, TENSION, ESC/ACC, SYSTEM TAG, ANCHO, SUB_TIPO, TIPO DE MATERIAL, DESCRIPCION DE MATERIAL, METRADO) to ${fileName}.`;
-    syncUi();
-    return true;
+    return excelExportDialog.open(options);
   }
 
   // Input handlers
@@ -1294,6 +1259,8 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   api.taggingAuxBar = barApi;
   api.onElementSelectedForTagging = onElementSelected;
+  api.excelExportDialog = excelExportDialog;
+  api.openExcelExportDialog = (opts) => excelExportDialog.open(opts);
   api.exportTrayScheduleExcel = exportExcelSchedule;
   api.exportTagMappingTable = exportExcelSchedule;
   api.editElementTag = editElementTag;

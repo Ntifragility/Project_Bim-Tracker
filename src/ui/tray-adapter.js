@@ -684,10 +684,12 @@ export function createTrayRibbonDef(ctx) {
                   icon: 'export',
                   size: 'small',
                   keytip: 'SEM',
-                  tooltip: 'Export canonical 11-column formatted Cable Tray Excel schedule & BIM audit (.xlsx)',
-                  enabled: () => (api.getEffectiveTaggedElements?.()?.length ?? 0) > 0,
+                  tooltip: 'Export Cable Tray Excel schedule (.xlsx) with scope (Visible / Selected / All) and tag-status filters',
+                  enabled: () => (ctx.loadedModels?.length ?? 0) > 0 || (api.getEffectiveTaggedElements?.()?.length ?? 0) > 0,
                   run: async () => {
-                    if (typeof api.exportTrayScheduleExcel === 'function') {
+                    if (typeof api.openExcelExportDialog === 'function') {
+                      api.openExcelExportDialog();
+                    } else if (typeof api.exportTrayScheduleExcel === 'function') {
                       await api.exportTrayScheduleExcel();
                     } else if (typeof api.exportTagMappingTable === 'function') {
                       await api.exportTagMappingTable();
