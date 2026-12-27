@@ -758,6 +758,7 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     assert.doesNotMatch(gatewaySrc, /resolution=merge-duplicates/, 'Gateway must have zero merge-duplicates paths');
     assert.match(gatewaySrc, /tray_registry_apply_batch/, 'Gateway must invoke atomic batch RPC');
     assert.doesNotMatch(gatewaySrc, /method:\s*['"]DELETE['"]/, 'Gateway must not perform unsafe tag-based DELETE');
+    assert.match(gatewaySrc, /!membership\.can_read \|\| \(needWrite && !membership\.can_write\)/, 'Gateway requires can_read for all ops and can_read && can_write for writes');
 
     const migrationSql = fs.readFileSync(
       path.join(REPO_ROOT, 'supabase', 'migrations', '202612260002_globalid_sync_optional_unique_tag.sql'),
@@ -767,10 +768,28 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     assert.match(migrationSql, /GREATEST\(clock_timestamp\(\),\s*OLD\.updated_at \+ interval '1 microsecond'\)/, 'DB strictly advances updated_at');
     assert.match(migrationSql, /app\.expected_updated_at/, 'DB boundary trigger enforces optimistic concurrency for authenticated clients');
     assert.doesNotMatch(migrationSql, /GRANT[^;]*DELETE[^;]*ON TABLE public\.tray_tag_registry TO authenticated/i, 'Direct DELETE revoked from authenticated');
+    // Caller-scoped view authorization (no direct public.connections queries in RLS!)
+    assert.match(migrationSql, /FROM public\.tray_local_access tla/, 'RLS policies use caller-scoped public.tray_local_access view');
+    assert.doesNotMatch(migrationSql, /FROM public\.connections\b/i, 'Migration must not require direct SELECT on public.connections');
+    assert.match(migrationSql, /tla\.can_read = true\s+AND tla\.can_write = true/, 'Write policies require both can_read and can_write on the same tray_local_access row');
+    for (const legacyPol of ['tray_member_read', 'tray_member_write', 'tray_member_update', 'tray_member_delete']) {
+      assert.match(migrationSql, new RegExp(`DROP POLICY IF EXISTS "${legacyPol}" ON public\\.tray_tag_registry;`), `Explicitly drops legacy policy ${legacyPol}`);
+    }
+    assert.match(migrationSql, /tray_registry_migration_202612260002_snapshot/, 'Migration snapshots prior policies and grants for rollback');
+    assert.match(migrationSql, /unexpected RLS policy/i, 'Migration fails closed on unexpected policies');
+
+    const rollbackSql = fs.readFileSync(
+      path.join(REPO_ROOT, 'supabase', 'rollbacks', '202612260002_globalid_sync_optional_unique_tag.down.sql'),
+      'utf8',
+    );
+    assert.match(rollbackSql, /tray_registry_migration_202612260002_snapshot/, 'Rollback restores captured prior policies and grants');
+    assert.doesNotMatch(rollbackSql, /DELETE\s+FROM\s+public\.tray_tag_registry/i, 'Rollback never deletes rows from tray_tag_registry');
 
     const preflightPath = path.join(REPO_ROOT, 'supabase', 'preflight', '202612260002_preflight_audit.sql');
     assert.equal(fs.existsSync(preflightPath), true, 'Standalone read-only preflight SQL file must exist');
     const preflightSql = fs.readFileSync(preflightPath, 'utf8');
+    assert.match(preflightSql, /tray_local_access/, 'Preflight verifies public.tray_local_access view, grants, and columns');
+    assert.match(preflightSql, /pg_get_viewdef/, 'Preflight inspects tray_local_access view definition for caller isolation');
     // Strip SQL line comments before checking read-only invariant
     const stripped = preflightSql.replace(/--.*$/gm, '');
     assert.doesNotMatch(stripped, /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE)\b/i, 'Preflight SQL must be strictly read-only');

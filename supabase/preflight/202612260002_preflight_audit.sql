@@ -304,3 +304,82 @@ SELECT
   'preferences',
   count(*)
 FROM public.preferences;
+
+-- =============================================================================
+-- 11. CALLER-SCOPED VIEW AUDIT: public.tray_local_access
+--     Verifies view existence, definition (auth.uid() caller isolation),
+--     required columns (id, project_code, can_read, can_write), and grants.
+-- =============================================================================
+SELECT
+  '11a_tray_local_access_view' AS section,
+  c.relname AS view_name,
+  pg_get_userbyid(c.relowner) AS owner_role,
+  c.reloptions AS view_options,
+  pg_get_viewdef(c.oid, true) AS view_definition,
+  (pg_get_viewdef(c.oid, true) ~* 'auth\.uid\(\)') AS references_auth_uid
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relname = 'tray_local_access'
+  AND c.relkind IN ('v', 'm');
+
+SELECT
+  '11b_tray_local_access_columns' AS section,
+  ordinal_position,
+  column_name,
+  data_type,
+  udt_name,
+  is_nullable
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name = 'tray_local_access'
+ORDER BY ordinal_position;
+
+SELECT
+  '11c_tray_local_access_grants' AS section,
+  table_name,
+  grantee,
+  string_agg(privilege_type, ', ' ORDER BY privilege_type) AS privileges
+FROM information_schema.role_table_grants
+WHERE table_schema = 'public'
+  AND table_name = 'tray_local_access'
+GROUP BY table_name, grantee
+ORDER BY grantee;
+
+-- =============================================================================
+-- 12. UNEXPECTED RLS POLICIES CHECK (202612260002 fails closed if any row appears)
+-- =============================================================================
+SELECT
+  '12_unexpected_rls_policies' AS section,
+  tablename AS table_name,
+  policyname AS policy_name,
+  cmd,
+  roles,
+  qual AS using_expr,
+  with_check AS with_check_expr
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND (
+    (
+      tablename = 'tray_tag_registry'
+      AND policyname NOT IN (
+        'tray_member_read',
+        'tray_member_write',
+        'tray_member_update',
+        'tray_member_delete',
+        'tray_tag_registry_select_authorized',
+        'tray_tag_registry_insert_authorized',
+        'tray_tag_registry_update_authorized',
+        'tray_tag_registry_delete_authorized'
+      )
+    )
+    OR (
+      tablename = 'tray_source_models'
+      AND policyname NOT IN (
+        'tray_source_models_select_authorized',
+        'tray_source_models_insert_authorized',
+        'tray_source_models_update_authorized'
+      )
+    )
+  )
+ORDER BY tablename, policyname;

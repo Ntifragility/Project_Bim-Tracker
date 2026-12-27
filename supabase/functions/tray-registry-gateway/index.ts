@@ -94,7 +94,7 @@ Deno.serve(async (req) => {
   }
 
   const needWrite = WRITE_OPERATIONS.has(operation);
-  if ((needWrite && !membership.can_write) || (!needWrite && !membership.can_read)) {
+  if (!membership.can_read || (needWrite && !membership.can_write)) {
     return json({ error: 'Insufficient permissions for this operation' }, 403);
   }
 

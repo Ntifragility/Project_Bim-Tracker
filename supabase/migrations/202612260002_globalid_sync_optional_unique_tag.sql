@@ -4,24 +4,100 @@
 --   2. public.tray_tag_registry  — GlobalId-scoped identity (project_code, source_model_id, ifc_global_id)
 --                                  with optional nullable unique_tag (project-wide unique when non-NULL)
 --   3. Immutability + new-write identity guard trigger
---   4. RLS policies deriving project authorization from public.connections + public.memberships
---   5. Safe dry-run & explicitly-approved 1:1 legacy tag-only backfill helpers
+--   4. RLS policies deriving project authorization via caller-scoped public.tray_local_access
+--      (requires can_read for reads, can_read + can_write on same row for writes; no direct connections grants)
+--   5. Atomic single-transaction batch RPC (tray_registry_apply_batch) + dry-run backfill preview
 --
 -- Deployment order:
---   1) Snapshot rows, grants, and policies in staging first.
---   2) Apply this migration.
---   3) Deploy updated supabase/functions/tray-registry-gateway/index.ts.
---   4) Deploy updated client app.
---   5) Once all legacy tag-only rows are bound via backfill, run Phase 2 NOT NULL tightening.
+--   1) Run read-only supabase/preflight/202612260002_preflight_audit.sql first.
+--   2) Snapshot rows, grants, and policies in staging first.
+--   3) Apply this migration (captures prior policies/grants in snapshot table).
+--   4) Deploy updated supabase/functions/tray-registry-gateway/index.ts.
+--   5) Deploy updated client app.
+--   6) Once all legacy tag-only rows are bound via backfill, run Phase 2 NOT NULL tightening.
 
 BEGIN;
 
--- ── 0. Pre-flight data integrity audit (stop on conflicts) ─────────────────────
+-- ── 0. Pre-flight data integrity, caller-scoped view & policy audit (fail closed) ──
 DO $$
 DECLARE
   v_blank_count integer;
   v_collision_count integer;
+  v_view_oid oid;
+  v_view_def text;
+  v_col_count integer;
+  v_unexpected_policy record;
 BEGIN
+  -- 0a. Verify public.tray_local_access view exists, exposes required columns, grants SELECT to authenticated, and isolates by auth.uid()
+  SELECT c.oid INTO v_view_oid
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relname = 'tray_local_access'
+    AND c.relkind IN ('v', 'm');
+
+  IF v_view_oid IS NULL THEN
+    RAISE EXCEPTION 'Migration aborted: required caller-scoped view public.tray_local_access is missing.'
+      USING ERRCODE = '42P01';
+  END IF;
+
+  SELECT count(*) INTO v_col_count
+  FROM information_schema.columns
+  WHERE table_schema = 'public'
+    AND table_name = 'tray_local_access'
+    AND column_name IN ('id', 'project_code', 'can_read', 'can_write');
+
+  IF v_col_count < 4 THEN
+    RAISE EXCEPTION 'Migration aborted: public.tray_local_access must expose columns (id, project_code, can_read, can_write); found %.', v_col_count
+      USING ERRCODE = '42703';
+  END IF;
+
+  IF NOT has_table_privilege('authenticated', 'public.tray_local_access', 'SELECT') THEN
+    RAISE EXCEPTION 'Migration aborted: role authenticated lacks SELECT privilege on public.tray_local_access.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_view_def := pg_get_viewdef(v_view_oid, true);
+  IF v_view_def IS NULL OR v_view_def !~* 'auth\.uid\(\)' THEN
+    RAISE EXCEPTION 'Migration aborted: public.tray_local_access definition does not reference auth.uid() for caller isolation.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- 0b. Stop on unexpected RLS policies (never blanket-drop unaudited policies)
+  FOR v_unexpected_policy IN
+    SELECT tablename, policyname
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND (
+        (
+          tablename = 'tray_tag_registry'
+          AND policyname NOT IN (
+            'tray_member_read',
+            'tray_member_write',
+            'tray_member_update',
+            'tray_member_delete',
+            'tray_tag_registry_select_authorized',
+            'tray_tag_registry_insert_authorized',
+            'tray_tag_registry_update_authorized',
+            'tray_tag_registry_delete_authorized'
+          )
+        )
+        OR (
+          tablename = 'tray_source_models'
+          AND policyname NOT IN (
+            'tray_source_models_select_authorized',
+            'tray_source_models_insert_authorized',
+            'tray_source_models_update_authorized'
+          )
+        )
+      )
+  LOOP
+    RAISE EXCEPTION 'Migration aborted: unexpected RLS policy "%" on public.%. Review manually before migrating.',
+      v_unexpected_policy.policyname, v_unexpected_policy.tablename
+      USING ERRCODE = '42501';
+  END LOOP;
+
+  -- 0c. Data integrity checks on existing unique_tag values
   SELECT count(*) INTO v_blank_count
   FROM public.tray_tag_registry
   WHERE unique_tag IS NOT NULL AND btrim(unique_tag) = '';
@@ -43,6 +119,60 @@ BEGIN
   IF v_collision_count > 0 THEN
     RAISE EXCEPTION 'Migration aborted: % normalized (project_code, upper(btrim(unique_tag))) collision group(s) exist. Resolve duplicates before migrating.', v_collision_count
       USING ERRCODE = '23505';
+  END IF;
+END;
+$$;
+
+-- ── 0d. Capture prior RLS policies and table grants for deterministic rollback ──
+CREATE TABLE IF NOT EXISTS public.tray_registry_migration_202612260002_snapshot (
+  captured_at timestamptz NOT NULL DEFAULT now(),
+  kind text NOT NULL CHECK (kind IN ('policy', 'grant')),
+  table_name text NOT NULL,
+  object_name text NOT NULL,
+  definition text NOT NULL
+);
+
+REVOKE ALL ON TABLE public.tray_registry_migration_202612260002_snapshot FROM PUBLIC, anon, authenticated;
+
+DO $$
+BEGIN
+  -- Capture only once so re-runs never overwrite the original pre-migration baseline
+  IF NOT EXISTS (SELECT 1 FROM public.tray_registry_migration_202612260002_snapshot) THEN
+    INSERT INTO public.tray_registry_migration_202612260002_snapshot (kind, table_name, object_name, definition)
+    SELECT
+      'policy',
+      p.tablename,
+      p.policyname,
+      format(
+        'CREATE POLICY %I ON public.%I AS %s FOR %s TO %s%s%s;',
+        p.policyname,
+        p.tablename,
+        p.permissive,
+        p.cmd,
+        array_to_string(p.roles, ', '),
+        CASE WHEN p.qual IS NOT NULL THEN ' USING (' || p.qual || ')' ELSE '' END,
+        CASE WHEN p.with_check IS NOT NULL THEN ' WITH CHECK (' || p.with_check || ')' ELSE '' END
+      )
+    FROM pg_policies p
+    WHERE p.schemaname = 'public'
+      AND p.tablename IN ('tray_tag_registry', 'tray_source_models');
+
+    INSERT INTO public.tray_registry_migration_202612260002_snapshot (kind, table_name, object_name, definition)
+    SELECT
+      'grant',
+      g.table_name,
+      g.grantee,
+      format(
+        'GRANT %s ON TABLE public.%I TO %I;',
+        string_agg(g.privilege_type, ', ' ORDER BY g.privilege_type),
+        g.table_name,
+        g.grantee
+      )
+    FROM information_schema.role_table_grants g
+    WHERE g.table_schema = 'public'
+      AND g.table_name IN ('tray_tag_registry', 'tray_source_models')
+      AND g.grantee IN ('anon', 'authenticated')
+    GROUP BY g.table_name, g.grantee;
   END IF;
 END;
 $$;
@@ -189,8 +319,11 @@ CREATE TRIGGER trg_tray_tag_registry_guard_identity
   FOR EACH ROW
   EXECUTE FUNCTION public.tray_tag_registry_guard_identity();
 
--- ── 4. RLS & least-privilege grants (derived from connections + memberships) ───
-REVOKE ALL ON TABLE public.tray_source_models FROM anon, authenticated;
+-- ── 4. RLS & least-privilege grants via caller-scoped public.tray_local_access ──
+-- Uses existing public.tray_local_access (no direct SELECT grant on public.connections).
+-- Reads require can_read = true; writes require BOTH can_read = true AND can_write = true on the same access row.
+-- DELETE and anonymous access are explicitly denied.
+REVOKE ALL ON TABLE public.tray_source_models FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.tray_source_models TO authenticated;
 
 DROP POLICY IF EXISTS "tray_source_models_select_authorized" ON public.tray_source_models;
@@ -201,11 +334,9 @@ CREATE POLICY "tray_source_models_select_authorized"
   USING (
     EXISTS (
       SELECT 1
-      FROM public.connections c
-      JOIN public.memberships m ON m.connection_id = c.id
-      WHERE m.user_id = auth.uid()
-        AND c.project_code = tray_source_models.project_code
-        AND m.can_read = true
+      FROM public.tray_local_access tla
+      WHERE tla.project_code = tray_source_models.project_code
+        AND tla.can_read = true
     )
   );
 
@@ -217,11 +348,10 @@ CREATE POLICY "tray_source_models_insert_authorized"
   WITH CHECK (
     EXISTS (
       SELECT 1
-      FROM public.connections c
-      JOIN public.memberships m ON m.connection_id = c.id
-      WHERE m.user_id = auth.uid()
-        AND c.project_code = tray_source_models.project_code
-        AND m.can_write = true
+      FROM public.tray_local_access tla
+      WHERE tla.project_code = tray_source_models.project_code
+        AND tla.can_read = true
+        AND tla.can_write = true
     )
   );
 
@@ -233,28 +363,33 @@ CREATE POLICY "tray_source_models_update_authorized"
   USING (
     EXISTS (
       SELECT 1
-      FROM public.connections c
-      JOIN public.memberships m ON m.connection_id = c.id
-      WHERE m.user_id = auth.uid()
-        AND c.project_code = tray_source_models.project_code
-        AND m.can_write = true
+      FROM public.tray_local_access tla
+      WHERE tla.project_code = tray_source_models.project_code
+        AND tla.can_read = true
+        AND tla.can_write = true
     )
   )
   WITH CHECK (
     EXISTS (
       SELECT 1
-      FROM public.connections c
-      JOIN public.memberships m ON m.connection_id = c.id
-      WHERE m.user_id = auth.uid()
-        AND c.project_code = tray_source_models.project_code
-        AND m.can_write = true
+      FROM public.tray_local_access tla
+      WHERE tla.project_code = tray_source_models.project_code
+        AND tla.can_read = true
+        AND tla.can_write = true
     )
   );
 
 ALTER TABLE public.tray_tag_registry ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.tray_tag_registry FROM anon, authenticated;
+REVOKE ALL ON TABLE public.tray_tag_registry FROM PUBLIC, anon, authenticated;
 -- Direct DELETE is permanently revoked from authenticated clients to retire tag-based deletes.
 GRANT SELECT, INSERT, UPDATE ON TABLE public.tray_tag_registry TO authenticated;
+
+-- Explicitly remove obsolete legacy policies captured in snapshot above (never blanket-drop)
+DROP POLICY IF EXISTS "tray_member_read" ON public.tray_tag_registry;
+DROP POLICY IF EXISTS "tray_member_write" ON public.tray_tag_registry;
+DROP POLICY IF EXISTS "tray_member_update" ON public.tray_tag_registry;
+DROP POLICY IF EXISTS "tray_member_delete" ON public.tray_tag_registry;
+DROP POLICY IF EXISTS "tray_tag_registry_delete_authorized" ON public.tray_tag_registry;
 
 DROP POLICY IF EXISTS "tray_tag_registry_select_authorized" ON public.tray_tag_registry;
 CREATE POLICY "tray_tag_registry_select_authorized"
@@ -264,11 +399,9 @@ CREATE POLICY "tray_tag_registry_select_authorized"
   USING (
     EXISTS (
       SELECT 1
-      FROM public.connections c
-      JOIN public.memberships m ON m.connection_id = c.id
-      WHERE m.user_id = auth.uid()
-        AND c.project_code = tray_tag_registry.project_code
-        AND m.can_read = true
+      FROM public.tray_local_access tla
+      WHERE tla.project_code = tray_tag_registry.project_code
+        AND tla.can_read = true
     )
   );
 
@@ -282,11 +415,10 @@ CREATE POLICY "tray_tag_registry_insert_authorized"
     AND ifc_global_id IS NOT NULL
     AND EXISTS (
       SELECT 1
-      FROM public.connections c
-      JOIN public.memberships m ON m.connection_id = c.id
-      WHERE m.user_id = auth.uid()
-        AND c.project_code = tray_tag_registry.project_code
-        AND m.can_write = true
+      FROM public.tray_local_access tla
+      WHERE tla.project_code = tray_tag_registry.project_code
+        AND tla.can_read = true
+        AND tla.can_write = true
     )
   );
 
@@ -298,25 +430,21 @@ CREATE POLICY "tray_tag_registry_update_authorized"
   USING (
     EXISTS (
       SELECT 1
-      FROM public.connections c
-      JOIN public.memberships m ON m.connection_id = c.id
-      WHERE m.user_id = auth.uid()
-        AND c.project_code = tray_tag_registry.project_code
-        AND m.can_write = true
+      FROM public.tray_local_access tla
+      WHERE tla.project_code = tray_tag_registry.project_code
+        AND tla.can_read = true
+        AND tla.can_write = true
     )
   )
   WITH CHECK (
     EXISTS (
       SELECT 1
-      FROM public.connections c
-      JOIN public.memberships m ON m.connection_id = c.id
-      WHERE m.user_id = auth.uid()
-        AND c.project_code = tray_tag_registry.project_code
-        AND m.can_write = true
+      FROM public.tray_local_access tla
+      WHERE tla.project_code = tray_tag_registry.project_code
+        AND tla.can_read = true
+        AND tla.can_write = true
     )
   );
-
-DROP POLICY IF EXISTS "tray_tag_registry_delete_authorized" ON public.tray_tag_registry;
 
 -- ── 4b. Atomic single-transaction batch write RPC (SECURITY INVOKER preserves RLS) ──
 -- Validates the ENTIRE batch before writing. Requires strictly ONE mode per row:
@@ -367,6 +495,19 @@ BEGIN
   END IF;
   IF p_rows IS NULL OR jsonb_typeof(p_rows) <> 'array' THEN
     RAISE EXCEPTION 'p_rows must be a JSON array' USING ERRCODE = '22023';
+  END IF;
+
+  -- Explicit caller-scoped authorization check for authenticated callers (requires both can_read and can_write on same row)
+  IF current_user = 'authenticated' THEN
+    IF NOT EXISTS (
+      SELECT 1
+      FROM public.tray_local_access tla
+      WHERE tla.project_code = p_project_code
+        AND tla.can_read = true
+        AND tla.can_write = true
+    ) THEN
+      RAISE EXCEPTION 'Insufficient project write permissions' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   -- Verify source_model_id belongs to p_project_code (respects RLS under SECURITY INVOKER)
@@ -561,7 +702,18 @@ AS $$
   LEFT JOIN cand_stats cs ON cs.norm_tag = upper(btrim(r.unique_tag))
   LEFT JOIN gid_stats gs ON gs.gid = cs.gid
   WHERE r.project_code = p_project_code
+    AND (
+      current_user <> 'authenticated'
+      OR EXISTS (
+        SELECT 1 FROM public.tray_local_access tla
+        WHERE tla.project_code = p_project_code
+          AND tla.can_read = true
+      )
+    )
   ORDER BY r.unique_tag NULLS LAST;
 $$;
+
+REVOKE ALL ON FUNCTION public.preview_legacy_tag_backfill(text, uuid, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.preview_legacy_tag_backfill(text, uuid, jsonb) TO authenticated;
 
 COMMIT;
