@@ -4,6 +4,9 @@
 // Select Same preset generator. Zero DOM / Three.js dependencies.
 
 import {
+  normalizeCcpTraySystemBag,
+} from "./ccp-tray-system-fields.js";
+import {
   collectOriginAwareNativeProperties,
   buildEffectivePsetMap,
   normalizeFieldRef,
@@ -101,7 +104,7 @@ export function matchesQuickSearchRecord(rec, filterText = "") {
   if (!q) return true;
   const terms = q.split(/\s+/).filter(Boolean);
   if (terms.length === 0) return true;
-  const eng = rec?.properties?.CCP_TRAY_SYSTEM || {};
+  const eng = normalizeCcpTraySystemBag(rec?.properties?.CCP_TRAY_SYSTEM || {}).values;
   const haystack = [
     rec?.name,
     rec?.family,
@@ -111,14 +114,14 @@ export function matchesQuickSearchRecord(rec, filterText = "") {
     rec?.modelName || rec?.modelId,
     rec?.globalId,
     rec?.localId != null ? `#${rec.localId}` : "",
-    eng["UNIQUE TAG"],
-    eng["SYSTEM TAG"],
-    eng.PLANO,
-    eng.SUB_TIPO,
-    eng.TENSION,
-    eng["ESC/ACC"],
-    eng.REV,
-    eng["TIPO DE MATERIAL"],
+    eng.CCP_Tag_Unico,
+    eng.SystemTag,
+    eng.Plano,
+    eng.SubTipo,
+    eng.Tension,
+    eng.EscAcc,
+    eng.Rev,
+    eng.TipoMaterial,
   ]
     .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
     .join(" ")

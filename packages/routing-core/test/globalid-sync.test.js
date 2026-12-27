@@ -17,6 +17,7 @@ import {
   buildCustomFieldCatalog,
   normalizeFieldRef,
   resolveFieldValuesForRecord,
+  matchesQuickSearchRecord,
 } from 'viewer-core';
 import { createSupabaseGatewayClient } from 'supabase-io';
 import { initSupabaseSync } from '../../../src/ui/supabase-sync.js';
@@ -405,6 +406,8 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     assert.equal(normalizeFieldRef({ category: 'CCP_TRAY_SYSTEM', property: 'ESC/ACC' }).property, 'EscAcc');
     const resolved = resolveFieldValuesForRecord(rec, { category: 'CCP_TRAY_SYSTEM', property: 'SUB_TIPO' });
     assert.equal(resolved.items[0]?.label, '1200');
+    assert.equal(matchesQuickSearchRecord(rec, 'PT2.01.03'), true, 'Quick search matches canonical CCP_Tag_Unico');
+    assert.equal(matchesQuickSearchRecord(rec, '1200 ACC'), true, 'Quick search matches canonical SubTipo and EscAcc');
 
     // Explicit clear wins over legacy value, and ComponentId never revives cleared CCP_Tag_Unico
     const bag = normalizeCcpTraySystemBag({ CCP_Tag_Unico: '', ElementTag: 'OLD', ComponentId: 'COMP-1' });
