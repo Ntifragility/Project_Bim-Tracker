@@ -71,6 +71,21 @@ function mapDbRowToRegistryRow(row) {
   };
 }
 
+function mapDbRowToGlobalIdRegistryRow(row) {
+  const rawTag = row?.unique_tag !== undefined ? row.unique_tag : row?.uniqueTag;
+  const trimmedTag = rawTag === null || rawTag === undefined ? null : (String(rawTag).trim() || null);
+  return {
+    id: String(row?.id ?? ''),
+    sourceModelId: String(row?.source_model_id ?? row?.sourceModelId ?? ''),
+    ifcGlobalId: String(row?.ifc_global_id ?? row?.ifcGlobalId ?? ''),
+    uniqueTag: trimmedTag,
+    subTipo: String(row?.sub_tipo ?? row?.subTipo ?? '').trim(),
+    tension: String(row?.tension ?? '').trim(),
+    escAcc: String(row?.esc_acc ?? row?.escAcc ?? '').trim(),
+    updatedAt: row?.updated_at || row?.updatedAt ? String(row.updated_at ?? row.updatedAt) : '',
+  };
+}
+
 async function parseErrorFromResponse(res) {
   let bodyText = '';
   try {
@@ -393,6 +408,101 @@ export function createSupabaseRegistryClient(
       }
 
       return { upsertedCount: confirmedCount - deletedCount, deletedCount, confirmedChunks, totalChunks };
+    },
+
+    async listSourceModels({ signal } = {}) {
+      const data = await callGateway({ operation: 'list_sources' }, { signal });
+      const list = Array.isArray(data?.sources) ? data.sources : [];
+      return list.map((s) => ({
+        id: String(s.id ?? ''),
+        projectCode: String(s.project_code ?? s.projectCode ?? ''),
+        label: String(s.label ?? ''),
+        createdAt: s.created_at ? String(s.created_at) : '',
+      }));
+    },
+
+    async createSourceModel(label, { signal } = {}) {
+      const cleanLabel = String(label ?? '').trim();
+      if (!cleanLabel) throw new SupabaseIoError('Source model label is required.', { code: 'INVALID_PAYLOAD' });
+      const data = await callGateway({ operation: 'create_source', label: cleanLabel }, { signal });
+      const s = data?.source || data;
+      return {
+        id: String(s?.id ?? ''),
+        projectCode: String(s?.project_code ?? s?.projectCode ?? ''),
+        label: String(s?.label ?? cleanLabel),
+        createdAt: s?.created_at ? String(s.created_at) : '',
+      };
+    },
+
+    async fetchByGlobalIds({ sourceModelId, globalIds = null, signal } = {}) {
+      const srcId = String(sourceModelId ?? '').trim();
+      if (!srcId) throw new SupabaseIoError('sourceModelId is required.', { code: 'INVALID_PAYLOAD' });
+      const data = await callGateway(
+        {
+          operation: 'pull_by_global_ids',
+          sourceModelId: srcId,
+          ...(Array.isArray(globalIds) ? { globalIds } : {}),
+        },
+        { signal },
+      );
+      const rows = Array.isArray(data?.rows) ? data.rows : [];
+      return rows.map(mapDbRowToGlobalIdRegistryRow).filter((r) => r.ifcGlobalId);
+    },
+
+    async upsertByGlobalId({ sourceModelId, rows = [], signal, onChunk } = {}) {
+      const srcId = String(sourceModelId ?? '').trim();
+      if (!srcId) throw new SupabaseIoError('sourceModelId is required.', { code: 'INVALID_PAYLOAD' });
+      if (!Array.isArray(rows)) throw new SupabaseIoError('rows must be an array.', { code: 'INVALID_PAYLOAD' });
+      const payloadRows = rows.map((r) => {
+        const rawTag = r?.uniqueTag;
+        const cleanTag = rawTag === null || rawTag === undefined ? null : (String(rawTag).trim() || null);
+        return {
+          ifcGlobalId: String(r?.ifcGlobalId ?? ''),
+          uniqueTag: cleanTag,
+          subTipo: String(r?.subTipo ?? '').trim(),
+          tension: String(r?.tension ?? '').trim(),
+          escAcc: String(r?.escAcc ?? '').trim(),
+          ...(r?.expectedUpdatedAt ? { expectedUpdatedAt: String(r.expectedUpdatedAt) } : {}),
+        };
+      });
+      if (payloadRows.length === 0) {
+        return { rows: [], upsertedCount: 0, confirmedChunks: 0, totalChunks: 0 };
+      }
+
+      const totalChunks = Math.ceil(payloadRows.length / safeBatchSize);
+      const totalCount = payloadRows.length;
+      let confirmedChunks = 0;
+      let confirmedCount = 0;
+      const savedRows = [];
+
+      for (let i = 0; i < payloadRows.length; i += safeBatchSize) {
+        const chunk = payloadRows.slice(i, i + safeBatchSize);
+        let res;
+        try {
+          res = await callGateway(
+            { operation: 'push_by_global_id', sourceModelId: srcId, rows: chunk },
+            { signal },
+          );
+        } catch (err) {
+          const partial = { confirmedChunks, totalChunks, confirmedCount, totalCount };
+          if (err instanceof SupabaseIoError) {
+            err.partial = partial;
+            throw err;
+          }
+          throw new SupabaseIoError(err?.message || String(err), {
+            code: err?.code || 'CHUNK_FAILED',
+            status: err?.status || 0,
+            partial,
+          });
+        }
+        const returned = Array.isArray(res?.rows) ? res.rows.map(mapDbRowToGlobalIdRegistryRow) : [];
+        savedRows.push(...returned);
+        confirmedChunks += 1;
+        confirmedCount += chunk.length;
+        onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount });
+      }
+
+      return { rows: savedRows, upsertedCount: confirmedCount, confirmedChunks, totalChunks };
     },
   };
 }
@@ -730,6 +840,101 @@ export function createSupabaseGatewayClient(
       }
 
       return { upsertedCount: confirmedCount - deletedCount, deletedCount, confirmedChunks, totalChunks };
+    },
+
+    async listSourceModels({ signal } = {}) {
+      const data = await callGateway({ operation: 'list_sources' }, { signal });
+      const list = Array.isArray(data?.sources) ? data.sources : [];
+      return list.map((s) => ({
+        id: String(s.id ?? ''),
+        projectCode: String(s.project_code ?? s.projectCode ?? ''),
+        label: String(s.label ?? ''),
+        createdAt: s.created_at ? String(s.created_at) : '',
+      }));
+    },
+
+    async createSourceModel(label, { signal } = {}) {
+      const cleanLabel = String(label ?? '').trim();
+      if (!cleanLabel) throw new SupabaseIoError('Source model label is required.', { code: 'INVALID_PAYLOAD' });
+      const data = await callGateway({ operation: 'create_source', label: cleanLabel }, { signal });
+      const s = data?.source || data;
+      return {
+        id: String(s?.id ?? ''),
+        projectCode: String(s?.project_code ?? s?.projectCode ?? ''),
+        label: String(s?.label ?? cleanLabel),
+        createdAt: s?.created_at ? String(s.created_at) : '',
+      };
+    },
+
+    async fetchByGlobalIds({ sourceModelId, globalIds = null, signal } = {}) {
+      const srcId = String(sourceModelId ?? '').trim();
+      if (!srcId) throw new SupabaseIoError('sourceModelId is required.', { code: 'INVALID_PAYLOAD' });
+      const data = await callGateway(
+        {
+          operation: 'pull_by_global_ids',
+          sourceModelId: srcId,
+          ...(Array.isArray(globalIds) ? { globalIds } : {}),
+        },
+        { signal },
+      );
+      const rows = Array.isArray(data?.rows) ? data.rows : [];
+      return rows.map(mapDbRowToGlobalIdRegistryRow).filter((r) => r.ifcGlobalId);
+    },
+
+    async upsertByGlobalId({ sourceModelId, rows = [], signal, onChunk } = {}) {
+      const srcId = String(sourceModelId ?? '').trim();
+      if (!srcId) throw new SupabaseIoError('sourceModelId is required.', { code: 'INVALID_PAYLOAD' });
+      if (!Array.isArray(rows)) throw new SupabaseIoError('rows must be an array.', { code: 'INVALID_PAYLOAD' });
+      const payloadRows = rows.map((r) => {
+        const rawTag = r?.uniqueTag;
+        const cleanTag = rawTag === null || rawTag === undefined ? null : (String(rawTag).trim() || null);
+        return {
+          ifcGlobalId: String(r?.ifcGlobalId ?? ''),
+          uniqueTag: cleanTag,
+          subTipo: String(r?.subTipo ?? '').trim(),
+          tension: String(r?.tension ?? '').trim(),
+          escAcc: String(r?.escAcc ?? '').trim(),
+          ...(r?.expectedUpdatedAt ? { expectedUpdatedAt: String(r.expectedUpdatedAt) } : {}),
+        };
+      });
+      if (payloadRows.length === 0) {
+        return { rows: [], upsertedCount: 0, confirmedChunks: 0, totalChunks: 0 };
+      }
+
+      const totalChunks = Math.ceil(payloadRows.length / safeBatchSize);
+      const totalCount = payloadRows.length;
+      let confirmedChunks = 0;
+      let confirmedCount = 0;
+      const savedRows = [];
+
+      for (let i = 0; i < payloadRows.length; i += safeBatchSize) {
+        const chunk = payloadRows.slice(i, i + safeBatchSize);
+        let res;
+        try {
+          res = await callGateway(
+            { operation: 'push_by_global_id', sourceModelId: srcId, rows: chunk },
+            { signal },
+          );
+        } catch (err) {
+          const partial = { confirmedChunks, totalChunks, confirmedCount, totalCount };
+          if (err instanceof SupabaseIoError) {
+            err.partial = partial;
+            throw err;
+          }
+          throw new SupabaseIoError(err?.message || String(err), {
+            code: err?.code || 'CHUNK_FAILED',
+            status: err?.status || 0,
+            partial,
+          });
+        }
+        const returned = Array.isArray(res?.rows) ? res.rows.map(mapDbRowToGlobalIdRegistryRow) : [];
+        savedRows.push(...returned);
+        confirmedChunks += 1;
+        confirmedCount += chunk.length;
+        onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount });
+      }
+
+      return { rows: savedRows, upsertedCount: confirmedCount, confirmedChunks, totalChunks };
     },
   };
 }

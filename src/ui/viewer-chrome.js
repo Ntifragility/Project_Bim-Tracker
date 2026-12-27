@@ -491,9 +491,11 @@ export function initViewerChrome(ctx, dom, api) {
         const src = api.getEffectiveElementRecord(modelId, localId);
         if (!src) return projected.delete(key) ? { CCP_TRAY_SYSTEM: {} } : null;
         projected.add(key);
+        const canonicalTag = src.elementTag || '';
         return {
           CCP_TRAY_SYSTEM: {
-            'UNIQUE TAG': src.elementTag || src.componentId || '',
+            CCP_Tag_Unico: canonicalTag,
+            'UNIQUE TAG': canonicalTag || src.componentId || '',
             'SYSTEM TAG': src.systemTag || '',
             PLANO: src.plano || '',
             SUB_TIPO: src.subTipo || '',

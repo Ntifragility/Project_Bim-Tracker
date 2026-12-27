@@ -17,6 +17,18 @@ function json(body: unknown, status = 200) {
   });
 }
 
+const IFC_GLOBAL_ID_RE = /^[0-3][0-9A-Za-z_$]{21}$/;
+const ALLOWED_OPERATIONS = new Set([
+  'test',
+  'pull',
+  'push',
+  'list_sources',
+  'create_source',
+  'pull_by_global_ids',
+  'push_by_global_id',
+]);
+const WRITE_OPERATIONS = new Set(['push', 'create_source', 'push_by_global_id']);
+
 function quoteIn(val: string) {
   return `"${String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
@@ -44,8 +56,8 @@ Deno.serve(async (req) => {
 
   const connectionId = String(payload.connectionId ?? '').trim();
   const operation = String(payload.operation ?? '').trim();
-  if (!connectionId || !['test', 'pull', 'push'].includes(operation)) {
-    return json({ error: 'Valid connectionId and operation (test|pull|push) are required' }, 400);
+  if (!connectionId || !ALLOWED_OPERATIONS.has(operation)) {
+    return json({ error: 'Valid connectionId and operation are required' }, 400);
   }
 
   const centralUrl = Deno.env.get('SUPABASE_URL') ?? '';
@@ -78,7 +90,7 @@ Deno.serve(async (req) => {
     return json({ error: 'Access denied for this connection' }, 403);
   }
 
-  const needWrite = operation === 'push';
+  const needWrite = WRITE_OPERATIONS.has(operation);
   if ((needWrite && !membership.can_write) || (!needWrite && !membership.can_read)) {
     return json({ error: 'Insufficient permissions for this operation' }, 403);
   }
@@ -107,9 +119,216 @@ Deno.serve(async (req) => {
     Authorization: local ? authHeader : `Bearer ${targetKey}`,
     Accept: 'application/json',
   };
-  const tableUrl = `${local ? centralUrl.replace(/\/+$/, '') : targetUrl}/rest/v1/tray_tag_registry`;
+  const baseRestUrl = `${local ? centralUrl.replace(/\/+$/, '') : targetUrl}/rest/v1`;
+  const tableUrl = `${baseRestUrl}/tray_tag_registry`;
+  const sourcesUrl = `${baseRestUrl}/tray_source_models`;
+
+  async function verifySourceModelInProject(sourceModelId: string) {
+    if (!sourceModelId) return false;
+    const checkUrl =
+      `${sourcesUrl}?select=id&project_code=eq.${encodeURIComponent(projectCode)}` +
+      `&id=eq.${encodeURIComponent(sourceModelId)}&limit=1`;
+    const res = await fetch(checkUrl, { headers: targetHeaders });
+    if (!res.ok) return false;
+    const arr = await res.json();
+    return Array.isArray(arr) && arr.length > 0;
+  }
 
   // 3. Execute fixed-target operation without ever leaking target URL or key
+  if (operation === 'list_sources') {
+    const res = await fetch(
+      `${sourcesUrl}?select=id,project_code,label,created_at&project_code=eq.${encodeURIComponent(projectCode)}&order=label.asc`,
+      { headers: targetHeaders },
+    );
+    if (res.status === 404) return json({ error: 'Table missing' }, 404);
+    if (!res.ok) return json({ error: 'Failed to list source models' }, 502);
+    const sources = await res.json();
+    return json({ sources: Array.isArray(sources) ? sources : [] });
+  }
+
+  if (operation === 'create_source') {
+    const label = String(payload.label ?? '').trim();
+    if (!label || label.length > 160) return json({ error: 'Valid source model label is required' }, 400);
+    const res = await fetch(sourcesUrl, {
+      method: 'POST',
+      headers: {
+        ...targetHeaders,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation',
+      },
+      body: JSON.stringify([{ project_code: projectCode, label }]),
+    });
+    if (res.status === 404) return json({ error: 'Table missing' }, 404);
+    if (!res.ok) return json({ error: 'Failed to create source model' }, 502);
+    const created = await res.json();
+    return json({ source: Array.isArray(created) ? created[0] : created });
+  }
+
+  if (operation === 'pull_by_global_ids') {
+    const sourceModelId = String(payload.sourceModelId ?? '').trim();
+    if (!sourceModelId) return json({ error: 'sourceModelId is required' }, 400);
+    const validSource = await verifySourceModelInProject(sourceModelId);
+    if (!validSource) return json({ error: 'Source model does not belong to this project' }, 403);
+
+    const selectCols = 'id,source_model_id,ifc_global_id,unique_tag,sub_tipo,tension,esc_acc,updated_at';
+    const rawGlobalIds = Array.isArray(payload.globalIds) ? payload.globalIds : null;
+    const rows: unknown[] = [];
+
+    if (rawGlobalIds) {
+      const cleanGids = Array.from(new Set(rawGlobalIds.map((g) => String(g ?? '')).filter((g) => IFC_GLOBAL_ID_RE.test(g))));
+      for (let i = 0; i < cleanGids.length; i += 200) {
+        const slice = cleanGids.slice(i, i + 200);
+        const inExpr = `in.(${slice.map(quoteIn).join(',')})`;
+        const url =
+          `${tableUrl}?select=${selectCols}` +
+          `&project_code=eq.${encodeURIComponent(projectCode)}` +
+          `&source_model_id=eq.${encodeURIComponent(sourceModelId)}` +
+          `&ifc_global_id=${encodeURIComponent(inExpr)}`;
+        const res = await fetch(url, { headers: targetHeaders });
+        if (res.status === 404) return json({ error: 'Table missing' }, 404);
+        if (!res.ok) return json({ error: 'Target GlobalId pull failed' }, 502);
+        const part = await res.json();
+        if (Array.isArray(part)) rows.push(...part);
+      }
+    } else {
+      let offset = 0;
+      const limit = 1000;
+      while (true) {
+        const url =
+          `${tableUrl}?select=${selectCols}` +
+          `&project_code=eq.${encodeURIComponent(projectCode)}` +
+          `&source_model_id=eq.${encodeURIComponent(sourceModelId)}` +
+          `&order=ifc_global_id.asc&limit=${limit}&offset=${offset}`;
+        const res = await fetch(url, { headers: targetHeaders });
+        if (res.status === 404) return json({ error: 'Table missing' }, 404);
+        if (!res.ok) return json({ error: 'Target GlobalId pull failed' }, 502);
+        const part = await res.json();
+        if (!Array.isArray(part) || part.length === 0) break;
+        rows.push(...part);
+        if (part.length < limit) break;
+        offset += limit;
+      }
+    }
+    return json({ rows });
+  }
+
+  if (operation === 'push_by_global_id') {
+    const sourceModelId = String(payload.sourceModelId ?? '').trim();
+    if (!sourceModelId) return json({ error: 'sourceModelId is required' }, 400);
+    const validSource = await verifySourceModelInProject(sourceModelId);
+    if (!validSource) return json({ error: 'Source model does not belong to this project' }, 403);
+
+    const rawRows = Array.isArray(payload.rows) ? payload.rows : [];
+    const seenGids = new Set<string>();
+    const seenNormTags = new Set<string>();
+    const normalized: Array<{
+      project_code: string;
+      source_model_id: string;
+      ifc_global_id: string;
+      unique_tag: string | null;
+      sub_tipo: string;
+      tension: string;
+      esc_acc: string;
+      updated_by: string;
+      expectedUpdatedAt: string | null;
+    }> = [];
+
+    for (const r of rawRows as Array<Record<string, unknown>>) {
+      const gid = String(r?.ifcGlobalId ?? '');
+      if (!IFC_GLOBAL_ID_RE.test(gid)) {
+        return json({ error: `Malformed IFC GlobalId: "${gid}"` }, 400);
+      }
+      if (seenGids.has(gid)) {
+        return json({ error: `Duplicate IFC GlobalId in request: "${gid}"` }, 400);
+      }
+      seenGids.add(gid);
+
+      const rawTag = r?.uniqueTag;
+      const cleanTag = rawTag === null || rawTag === undefined ? null : (String(rawTag).trim() || null);
+      if (cleanTag !== null) {
+        const normTag = cleanTag.toUpperCase();
+        if (seenNormTags.has(normTag)) {
+          return json({ error: `Duplicate UNIQUE TAG in request: "${cleanTag}"` }, 400);
+        }
+        seenNormTags.add(normTag);
+      }
+
+      normalized.push({
+        project_code: projectCode,
+        source_model_id: sourceModelId,
+        ifc_global_id: gid,
+        unique_tag: cleanTag,
+        sub_tipo: String(r?.subTipo ?? '').trim(),
+        tension: String(r?.tension ?? '').trim(),
+        esc_acc: String(r?.escAcc ?? '').trim(),
+        updated_by: userData.user.email || userId,
+        expectedUpdatedAt: r?.expectedUpdatedAt ? String(r.expectedUpdatedAt) : null,
+      });
+    }
+
+    if (normalized.length === 0) {
+      return json({ rows: [], upsertedCount: 0 });
+    }
+
+    const selectCols = 'id,source_model_id,ifc_global_id,unique_tag,sub_tipo,tension,esc_acc,updated_at';
+    const savedRows: unknown[] = [];
+    const versioned = normalized.filter((r) => r.expectedUpdatedAt);
+    const unversioned = normalized.filter((r) => !r.expectedUpdatedAt);
+
+    // Atomic optimistic concurrency check for versioned updates
+    for (const row of versioned) {
+      const patchUrl =
+        `${tableUrl}?select=${selectCols}` +
+        `&project_code=eq.${encodeURIComponent(projectCode)}` +
+        `&source_model_id=eq.${encodeURIComponent(sourceModelId)}` +
+        `&ifc_global_id=eq.${encodeURIComponent(row.ifc_global_id)}` +
+        `&updated_at=eq.${encodeURIComponent(row.expectedUpdatedAt!)}`;
+      const res = await fetch(patchUrl, {
+        method: 'PATCH',
+        headers: {
+          ...targetHeaders,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify({
+          unique_tag: row.unique_tag,
+          sub_tipo: row.sub_tipo,
+          tension: row.tension,
+          esc_acc: row.esc_acc,
+          updated_by: row.updated_by,
+        }),
+      });
+      if (res.status === 409) return json({ error: 'Duplicate UNIQUE TAG conflict in project registry' }, 409);
+      if (!res.ok) return json({ error: 'Target conditional update failed' }, 502);
+      const updated = await res.json();
+      if (!Array.isArray(updated) || updated.length === 0) {
+        return json({ error: `Stale edit conflict on ${row.ifc_global_id}. Pull latest before retrying.` }, 409);
+      }
+      savedRows.push(...updated);
+    }
+
+    if (unversioned.length > 0) {
+      const upsertBody = unversioned.map(({ expectedUpdatedAt: _ignored, ...dbRow }) => dbRow);
+      const upsertUrl = `${tableUrl}?select=${selectCols}&on_conflict=project_code,source_model_id,ifc_global_id`;
+      const res = await fetch(upsertUrl, {
+        method: 'POST',
+        headers: {
+          ...targetHeaders,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=representation',
+        },
+        body: JSON.stringify(upsertBody),
+      });
+      if (res.status === 409) return json({ error: 'Duplicate UNIQUE TAG conflict in project registry' }, 409);
+      if (res.status === 404) return json({ error: 'Table missing' }, 404);
+      if (!res.ok) return json({ error: 'Target GlobalId push failed' }, 502);
+      const part = await res.json();
+      if (Array.isArray(part)) savedRows.push(...part);
+    }
+
+    return json({ rows: savedRows, upsertedCount: savedRows.length });
+  }
+
   if (operation === 'test') {
     const res = await fetch(`${tableUrl}?select=unique_tag&project_code=eq.${encodeURIComponent(projectCode)}&limit=1`, { headers: targetHeaders });
     if (res.status === 404) return json({ error: 'Table missing' }, 404);

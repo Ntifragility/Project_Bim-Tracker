@@ -217,8 +217,25 @@ export function extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty 
   for (const [localId, sets] of elementSets) {
     const system = sets.get('CCP_TRAY_SYSTEM');
     const systemTag = system?.values.get('systemtag')?.value || '';
-    const componentId = system?.values.get('componentid')?.value || '';
-    const elementTag = system?.values.get('elementtag')?.value || componentId;
+    const componentIdEntry = system?.values.get('componentid');
+    const componentId = componentIdEntry?.value || '';
+    const ccpTagUnicoEntry = system?.values.get('ccp_tag_unico');
+    const legacyElementTagEntry = system?.values.get('elementtag');
+    const ccpTagUnico = ccpTagUnicoEntry?.value ?? '';
+    const legacyElementTag = legacyElementTagEntry?.value ?? '';
+    const aliasConflict = Boolean(
+      ccpTagUnicoEntry &&
+      legacyElementTagEntry &&
+      ccpTagUnico.trim() &&
+      legacyElementTag.trim() &&
+      ccpTagUnico.trim() !== legacyElementTag.trim(),
+    );
+    // Canonical precedence: CCP_Tag_Unico (even when explicitly empty) > legacy ElementTag > legacy ComponentId
+    const elementTag = ccpTagUnicoEntry
+      ? ccpTagUnico
+      : legacyElementTagEntry
+        ? legacyElementTag
+        : componentId;
     const planoEntry = system?.values.get('plano');
     const revEntry = system?.values.get('rev') || system?.values.get('revision');
     const subTipoEntry = system?.values.get('subtipo') || system?.values.get('sub_tipo');
@@ -242,6 +259,9 @@ export function extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty 
       psetId: system?.psetId,
       systemTag,
       elementTag,
+      ccpTagUnico,
+      legacyElementTag,
+      aliasConflict,
       componentId,
       plano,
       rev,
@@ -255,8 +275,9 @@ export function extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty 
       schemeVersion: system?.values.get('schemeversion')?.value || '',
       originalIfcTag: system?.values.get('originalifctag')?.value || '',
       systemTagPropertyId: system?.values.get('systemtag')?.propertyId,
-      elementTagPropertyId: system?.values.get('elementtag')?.propertyId,
-      componentIdPropertyId: system?.values.get('componentid')?.propertyId,
+      ccpTagUnicoPropertyId: ccpTagUnicoEntry?.propertyId,
+      elementTagPropertyId: legacyElementTagEntry?.propertyId,
+      componentIdPropertyId: componentIdEntry?.propertyId,
       planoPropertyId: planoEntry?.propertyId,
       revPropertyId: revEntry?.propertyId,
       subTipoPropertyId: subTipoEntry?.propertyId,
@@ -285,6 +306,36 @@ function appendPropertyIdsToPropertySet(source, psetId, newPropertyIds = []) {
     const combined = trimmed ? `${trimmed},${additions}` : additions;
     return `${prefix}${combined}${suffix}`;
   });
+}
+
+function removePropertyIdsFromPropertySet(source, psetId, removeIds = []) {
+  if (!psetId || !removeIds.length) return source;
+  const removeSet = new Set(removeIds.map(Number));
+  const psetLine = new RegExp(
+    `(^\\s*#${psetId}\\s*=\\s*IFCPROPERTYSET\\([^;]*?\\()([^)]*)(\\)\\s*\\)\\s*;)`,
+    'gmi',
+  );
+  return source.replace(psetLine, (_m, prefix, listText, suffix) => {
+    const kept = listText
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => {
+        const m = /^#(\d+)$/.exec(s);
+        return !(m && removeSet.has(Number(m[1])));
+      });
+    return `${prefix}${kept.join(',')}${suffix}`;
+  });
+}
+
+function replacePropertyNameAndValue(source, propertyId, newName, value) {
+  const propertyLine = new RegExp(
+    `(^\\s*#${propertyId}\\s*=\\s*IFCPROPERTYSINGLEVALUE\\(\\s*)'(?:''|[^'])*'(\\s*,\\s*[^,]*,\\s*)[A-Z0-9_]+\\(\\s*'(?:''|[^'])*'\\s*\\)(\\s*,[^;]*\\)\\s*;)`,
+    'gmi',
+  );
+  return source.replace(
+    propertyLine,
+    `$1'${escapeStepString(newName)}'$2IFCLABEL('${escapeStepString(value)}')$3`,
+  );
 }
 
 function replacePropertyValue(source, propertyId, value) {
@@ -392,11 +443,21 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
   for (const assignment of assignments) {
     const localId = Number(assignment.localId);
     const current = existing.get(localId);
+    if (current?.aliasConflict && !assignment.resolveAliasConflict) {
+      throw new Error(
+        `Conflicting CCP_Tag_Unico ("${current.ccpTagUnico}") and legacy ElementTag ("${current.legacyElementTag}") on element #${localId}. Resolve the conflict before exporting.`,
+      );
+    }
     const removeAssignment = assignment.delete === true || assignment.action === 'delete';
     const field = key => String(assignment[key] ?? current?.[key] ?? '').trim();
     const systemTag = removeAssignment ? '' : field('systemTag');
-    const componentId = removeAssignment ? '' : String(assignment.componentId ?? assignment.elementTag ?? current?.componentId ?? '').trim();
-    const elementTag = removeAssignment ? '' : String(assignment.elementTag ?? assignment.componentId ?? current?.elementTag ?? '').trim();
+    // Keep ComponentId distinct from CCP_Tag_Unico: preserve existing ComponentId unless explicitly provided.
+    const componentId = removeAssignment
+      ? ''
+      : String(assignment.componentId !== undefined ? assignment.componentId : (current?.componentId ?? '')).trim();
+    const elementTag = removeAssignment
+      ? ''
+      : String(assignment.elementTag !== undefined ? assignment.elementTag : (current?.elementTag ?? '')).trim();
     const plano = field('plano');
     const rev = field('rev');
     const subTipo = field('subTipo');
@@ -433,10 +494,22 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
         }
       };
 
-      if (removeAssignment || hasTagFields || current.elementTag || current.systemTag) {
+      if (removeAssignment || hasTagFields || current.elementTag || current.systemTag || current.ccpTagUnicoPropertyId || current.elementTagPropertyId) {
         upsertProp(current.systemTagPropertyId, 'SystemTag', systemTag, true);
-        upsertProp(current.elementTagPropertyId, 'ElementTag', elementTag, true);
-        upsertProp(current.componentIdPropertyId, 'ComponentId', componentId, true);
+        // Canonical export: write ONLY CCP_Tag_Unico (renaming legacy ElementTag in place or removing duplicate alias)
+        if (current.ccpTagUnicoPropertyId) {
+          source = replacePropertyValue(source, current.ccpTagUnicoPropertyId, elementTag);
+          if (current.elementTagPropertyId && current.psetId) {
+            source = removePropertyIdsFromPropertySet(source, current.psetId, [current.elementTagPropertyId]);
+          }
+        } else if (current.elementTagPropertyId) {
+          source = replacePropertyNameAndValue(source, current.elementTagPropertyId, 'CCP_Tag_Unico', elementTag);
+        } else {
+          upsertProp(null, 'CCP_Tag_Unico', elementTag, true);
+        }
+        if (componentId || current.componentIdPropertyId) {
+          upsertProp(current.componentIdPropertyId, 'ComponentId', componentId);
+        }
         upsertProp(current.elementKindPropertyId, 'ElementKind', elementKind);
         upsertProp(current.typeCodePropertyId, 'TypeCode', typeCode);
         upsertProp(current.sequencePropertyId, 'SequenceNumber', sequenceNumber, true);
@@ -487,13 +560,13 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
     if (hasTagFields) {
       propertyValues.push(
         ['SystemTag', systemTag],
-        ['ElementTag', elementTag],
-        ['ComponentId', componentId],
+        ['CCP_Tag_Unico', elementTag],
         ['ElementKind', elementKind],
         ['TypeCode', typeCode],
         ['SequenceNumber', sequenceNumber],
         ['SchemeVersion', schemeVersion],
       );
+      if (componentId) propertyValues.push(['ComponentId', componentId]);
       if (originalIfcTag) propertyValues.push(['OriginalIfcTag', originalIfcTag]);
     }
     propertyValues.push(

@@ -14,6 +14,8 @@ import {
   extractRegistryUpsertRows,
   computePendingDeletedTags,
   normalizeUniqueTagKey,
+  extractGlobalIdUpsertRows,
+  computeGlobalIdSyncPlan,
 } from '../tagging/tag-sync.js';
 
 const LEGACY_STORAGE_KEY = 'covillaf:traySupabaseConfig';
@@ -104,8 +106,53 @@ export function initSupabaseSync(
   let authorizedConnections = [];
   let activeConnectionId = '';
   let confirmedBrowserConnectionId = '';
+  let sourceModels = [];
+  let activeSourceModelId = '';
+  const syncedVersionByKey = new Map(); // `${sourceModelId}::${ifcGlobalId}` -> updatedAt
   let pendingActionAfterAuth = null; // { kind: 'pull' | 'push' | 'test', allowReplay: boolean }
   const knownSessionTags = new Map();
+
+  function getEligibleSyncElements() {
+    const modelIndex = ctx?.engine?.modelIndex;
+    if (modelIndex && typeof modelIndex.getRecords === 'function') {
+      const records = modelIndex.getRecords({ visibleOnly: false }) || [];
+      if (records.length > 0) {
+        return records.map((rec) => {
+          const eff = api.getEffectiveElementRecord?.(rec.modelId, Number(rec.localId)) || null;
+          return {
+            modelId: rec.modelId,
+            localId: Number(rec.localId),
+            key: rec.key || `${rec.modelId}:${Number(rec.localId)}`,
+            globalId: rec.globalId || eff?.globalId || '',
+            ifcClass: rec.ifcClass || rec.ifcClassUpper || eff?.type || '',
+            elementTag: eff?.delete ? '' : String(eff?.elementTag ?? '').trim(),
+            subTipo: String(eff?.subTipo ?? '').trim(),
+            tension: String(eff?.tension ?? '').trim(),
+            escAcc: String(eff?.escAcc ?? '').trim(),
+          };
+        });
+      }
+    }
+    return api.getEffectiveTaggedElements?.() || [];
+  }
+
+  function recordSyncedVersions(sourceModelId, rows = []) {
+    if (!sourceModelId || !Array.isArray(rows)) return;
+    for (const r of rows) {
+      if (r?.ifcGlobalId && r?.updatedAt) {
+        syncedVersionByKey.set(`${sourceModelId}::${r.ifcGlobalId}`, String(r.updatedAt));
+      }
+    }
+  }
+
+  function getExpectedUpdatedAtMap(sourceModelId) {
+    const out = new Map();
+    const prefix = `${sourceModelId}::`;
+    for (const [k, v] of syncedVersionByKey.entries()) {
+      if (k.startsWith(prefix)) out.set(k.slice(prefix.length), v);
+    }
+    return out;
+  }
 
   function captureKnownTags() {
     const tagged = api.getEffectiveTaggedElements?.() || [];
@@ -136,6 +183,8 @@ export function initSupabaseSync(
   let destSection = null;
   let accountSummary = null;
   let connectionSelect = null;
+  let sourceModelSelect = null;
+  let btnNewSourceModel = null;
   let confirmDestBtn = null;
   let signOutBtn = null;
   let legacyNoticeEl = null;
@@ -438,6 +487,9 @@ export function initSupabaseSync(
     if (err?.status === 404) {
       return { reason: 'table-missing', tone: 'error', message: `${label} · Table missing` };
     }
+    if (err?.status === 409) {
+      return { reason: 'conflict', tone: 'error', message: `${label} · Conflict (${err?.message || 'duplicate tag or stale edit'})` };
+    }
     return { reason: 'network', tone: 'error', message: `${label} · Request failed` };
   }
 
@@ -526,10 +578,73 @@ export function initSupabaseSync(
     }
   }
 
+  async function refreshSourceModels({ signal } = {}) {
+    const normalizedCentral = normalizeCentralAuthConfig(resolvedCentral);
+    if (!activeConnectionId || (!normalizedCentral.valid && typeof createClientImpl !== 'function')) {
+      sourceModels = [];
+      activeSourceModelId = '';
+      syncModalState();
+      return [];
+    }
+    const client = createGatewayOrMockClient(getConfig(), normalizedCentral);
+    if (typeof client?.listSourceModels !== 'function') {
+      sourceModels = [];
+      activeSourceModelId = '';
+      syncModalState();
+      return [];
+    }
+    try {
+      const list = await client.listSourceModels({ signal });
+      sourceModels = Array.isArray(list) ? list : [];
+      if (!sourceModels.some((s) => s.id === activeSourceModelId)) {
+        activeSourceModelId = sourceModels.length === 1 ? sourceModels[0].id : '';
+      }
+      syncModalState();
+      return sourceModels;
+    } catch {
+      sourceModels = [];
+      activeSourceModelId = '';
+      syncModalState();
+      return [];
+    }
+  }
+
+  async function createSourceModel(label, { signal } = {}) {
+    const clean = String(label ?? '').trim();
+    if (!clean) return { ok: false, reason: 'invalid-label' };
+    const normalizedCentral = normalizeCentralAuthConfig(resolvedCentral);
+    const client = createGatewayOrMockClient(getConfig(), normalizedCentral);
+    if (typeof client?.createSourceModel !== 'function') return { ok: false, reason: 'unsupported' };
+    const created = await client.createSourceModel(clean, { signal });
+    if (created?.id) {
+      sourceModels = [...sourceModels, created].sort((a, b) => a.label.localeCompare(b.label));
+      activeSourceModelId = created.id;
+      syncModalState();
+      return { ok: true, source: created };
+    }
+    return { ok: false, reason: 'failed' };
+  }
+
+  function selectSourceModel(sourceModelId) {
+    const id = String(sourceModelId ?? '').trim();
+    if (id && sourceModels.length > 0 && !sourceModels.some((s) => s.id === id)) {
+      return { ok: false, reason: 'invalid-source' };
+    }
+    activeSourceModelId = id;
+    syncModalState();
+    return { ok: true, sourceModelId: activeSourceModelId };
+  }
+
   async function selectConnection(connectionId, { confirm = true } = {}) {
     const target = authorizedConnections.find((c) => c.id === connectionId);
     if (!target) return { ok: false, reason: 'invalid-connection' };
+    const changed = activeConnectionId !== target.id;
     activeConnectionId = target.id;
+    if (changed) {
+      sourceModels = [];
+      activeSourceModelId = '';
+      syncedVersionByKey.clear();
+    }
     if (confirm) {
       confirmedBrowserConnectionId = target.id;
       persistSession(sessionState, confirmedBrowserConnectionId);
@@ -543,6 +658,7 @@ export function initSupabaseSync(
           })
           .catch(() => {});
       }
+      await refreshSourceModels();
     }
     syncModalState();
     const pending = pendingActionAfterAuth;
@@ -565,6 +681,9 @@ export function initSupabaseSync(
     authorizedConnections = [];
     activeConnectionId = '';
     confirmedBrowserConnectionId = '';
+    sourceModels = [];
+    activeSourceModelId = '';
+    syncedVersionByKey.clear();
     persistSession(null, '');
     if (authClient && token) {
       await authClient.signOut({ accessToken: token });
@@ -661,6 +780,7 @@ export function initSupabaseSync(
     const requestEpoch = {
       accountId: sessionState?.user?.id || '',
       connectionId: activeConnectionId,
+      sourceModelId: activeSourceModelId,
       modelKey: getModelSnapshotKey(),
     };
     setBusy(true);
@@ -692,17 +812,104 @@ export function initSupabaseSync(
     }
   }
 
-  async function synchronize({ openSettingsIfMissing = true } = {}) {
+  async function synchronize({ openSettingsIfMissing = true, confirmTagChanges = null } = {}) {
     return runSyncOperation(
       'pull',
       SUPABASE_SYNC_COMMANDS.fromDb.label,
       { openSettingsIfMissing },
       async ({ cfg, client, signal, requestEpoch }) => {
-        const taggedElements = api.getEffectiveTaggedElements?.() || [];
         if (api.rejectTagConflict?.([], true)) {
           return { tone: 'error', toastMessage: 'Duplicate UNIQUE TAG', detailMessage: 'Resolve duplicate tags before sync.',
             result: { ok: false, reason: 'duplicate-tag' } };
         }
+        const projectCode = cfg.projectCode || 'DEFAULT';
+
+        // GlobalId-scoped sync path when client supports fetchByGlobalIds and a source model is confirmed
+        if (typeof client?.fetchByGlobalIds === 'function' && activeSourceModelId) {
+          const eligible = getEligibleSyncElements();
+          const globalIds = eligible.map((e) => e.globalId).filter(Boolean);
+          const registryRows = await client.fetchByGlobalIds({
+            sourceModelId: activeSourceModelId,
+            globalIds: globalIds.length > 0 ? globalIds : null,
+            signal,
+          });
+
+          if (
+            requestEpoch.accountId !== (sessionState?.user?.id || '') ||
+            requestEpoch.connectionId !== activeConnectionId ||
+            requestEpoch.sourceModelId !== activeSourceModelId ||
+            requestEpoch.modelKey !== getModelSnapshotKey()
+          ) {
+            return {
+              tone: 'warning',
+              toastMessage: 'From DB · Cancelled',
+              detailMessage: 'From DB · Discarded stale response after model, source, or account change.',
+              result: { ok: false, reason: 'stale' },
+            };
+          }
+
+          recordSyncedVersions(activeSourceModelId, registryRows);
+          const plan = computeGlobalIdSyncPlan(eligible, registryRows, {
+            sourceModelId: activeSourceModelId,
+            conflictMode: cfg.conflictMode,
+            deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
+          });
+          if (!plan.ok) {
+            return {
+              tone: 'error',
+              toastMessage: `From DB · ${plan.errors.length} invalid GlobalId(s)`,
+              detailMessage: plan.errors[0]?.message || 'Resolve missing/duplicate IFC GlobalIds before sync.',
+              result: { ok: false, reason: 'invalid-global-id', errors: plan.errors },
+            };
+          }
+
+          let approvedTagChanges = [];
+          if (plan.tagChanges.length > 0) {
+            const assigns = plan.tagChanges.filter((c) => c.kind === 'assign').length;
+            const replaces = plan.tagChanges.filter((c) => c.kind === 'replace').length;
+            const clears = plan.tagChanges.filter((c) => c.kind === 'clear').length;
+            const promptText =
+              `Apply ${plan.tagChanges.length} UNIQUE TAG change(s) from [${projectCode}] ` +
+              `(${assigns} assign, ${replaces} replace, ${clears} clear)?`;
+            const confirmed =
+              typeof confirmTagChanges === 'function'
+                ? Boolean(await confirmTagChanges(plan.tagChanges))
+                : typeof globalThis.window?.confirm === 'function'
+                  ? globalThis.window.confirm(promptText)
+                  : false;
+            if (confirmed) approvedTagChanges = plan.tagChanges;
+          }
+
+          const totalChanged = plan.updates.length + approvedTagChanges.length;
+          const toastMessage = totalChanged > 0
+            ? `From DB · ${totalChanged} element${totalChanged === 1 ? '' : 's'} updated`
+            : plan.summary.matchedElements > 0
+              ? 'From DB · Already up to date'
+              : 'From DB · No matching GlobalIds';
+          const tone = totalChanged > 0 || plan.summary.matchedElements > 0 ? 'success' : 'warning';
+          const detailMessage = `${toastMessage} in [${projectCode}] (${plan.summary.matchedElements} matched by GlobalId).`;
+
+          const applyRes = api.applySyncedElementProperties?.(plan.updates, {
+            summaryText: detailMessage,
+            tagChanges: approvedTagChanges,
+          });
+          if (applyRes?.rejected) {
+            return {
+              tone: 'error',
+              toastMessage: 'From DB · Duplicate UNIQUE TAG rejected',
+              detailMessage: 'From DB · Tag changes rejected by IFC-wide uniqueness validation.',
+              result: { ok: false, reason: 'duplicate-tag', plan },
+            };
+          }
+          return {
+            tone,
+            toastMessage,
+            detailMessage,
+            result: { ok: true, plan, appliedTagChanges: approvedTagChanges.length, registryCount: registryRows.length, summaryText: detailMessage },
+          };
+        }
+
+        const taggedElements = api.getEffectiveTaggedElements?.() || [];
         if (taggedElements.length === 0) {
           return {
             tone: 'warning',
@@ -712,7 +919,6 @@ export function initSupabaseSync(
           };
         }
 
-        const projectCode = cfg.projectCode || 'DEFAULT';
         const registryRows = await client.fetchByProject(projectCode, { signal });
 
         // Discard stale pull if account, destination, loaded model, or edits changed mid-flight
@@ -770,13 +976,63 @@ export function initSupabaseSync(
       'push',
       SUPABASE_SYNC_COMMANDS.toDb.label,
       { openSettingsIfMissing },
-      async ({ cfg, client, signal }) => {
+      async ({ cfg, client, signal, requestEpoch }) => {
         captureKnownTags();
-        const taggedElements = api.getEffectiveTaggedElements?.() || [];
         if (api.rejectTagConflict?.([], true)) {
           return { tone: 'error', toastMessage: 'Duplicate UNIQUE TAG', detailMessage: 'Resolve duplicate tags before sync.',
             result: { ok: false, reason: 'duplicate-tag' } };
         }
+        const projectCode = cfg.projectCode || 'DEFAULT';
+
+        // GlobalId-scoped upsert path when client supports upsertByGlobalId and a source model is confirmed
+        if (typeof client?.upsertByGlobalId === 'function' && activeSourceModelId) {
+          const eligible = getEligibleSyncElements();
+          const extracted = extractGlobalIdUpsertRows(eligible, {
+            sourceModelId: activeSourceModelId,
+            deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
+            expectedUpdatedAtByGlobalId: getExpectedUpdatedAtMap(activeSourceModelId),
+          });
+          if (!extracted.ok) {
+            return {
+              tone: 'error',
+              toastMessage: `To DB · ${extracted.errors.length} identity error(s)`,
+              detailMessage: extracted.errors[0]?.message || 'Resolve identity errors before pushing to DB.',
+              result: { ok: false, reason: 'invalid-identity', errors: extracted.errors },
+            };
+          }
+          if (extracted.rows.length === 0) {
+            return {
+              tone: 'warning',
+              toastMessage: 'To DB · No eligible elements',
+              detailMessage: 'To DB · No eligible tray elements found in loaded model.',
+              result: { ok: false, reason: 'no-elements' },
+            };
+          }
+
+          const res = await client.upsertByGlobalId({
+            sourceModelId: activeSourceModelId,
+            rows: extracted.rows,
+            signal,
+          });
+          if (
+            requestEpoch.accountId === (sessionState?.user?.id || '') &&
+            requestEpoch.connectionId === activeConnectionId &&
+            requestEpoch.sourceModelId === activeSourceModelId
+          ) {
+            recordSyncedVersions(activeSourceModelId, res.rows || []);
+          }
+          const saved = res.upsertedCount ?? extracted.rows.length;
+          const toastMessage = `To DB · ${saved} element${saved === 1 ? '' : 's'} saved`;
+          const detailMessage = `${toastMessage} in [${projectCode}] (GlobalId-scoped).`;
+          return {
+            tone: 'success',
+            toastMessage,
+            detailMessage,
+            result: { ok: true, upsertedCount: saved, rows: res.rows || [], summaryText: detailMessage },
+          };
+        }
+
+        const taggedElements = api.getEffectiveTaggedElements?.() || [];
         const rows = extractRegistryUpsertRows(taggedElements, {
           deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
         });
@@ -789,8 +1045,6 @@ export function initSupabaseSync(
             result: { ok: false, reason: 'no-tags' },
           };
         }
-
-        const projectCode = cfg.projectCode || 'DEFAULT';
         if (
           deleteTags.length > 0 &&
           !skipDeleteConfirm &&
@@ -965,7 +1219,35 @@ export function initSupabaseSync(
 
     destSection = document.createElement('div');
     destSection.style.cssText = 'display:none;flex-direction:column;gap:8px;';
-    destSection.append(accountSummary, mkField('Authorized Destination', connectionSelect), destActions);
+
+    sourceModelSelect = document.createElement('select');
+    sourceModelSelect.style.cssText = inputCss.replace('monospace', 'system-ui,sans-serif');
+    sourceModelSelect.addEventListener('change', () => {
+      activeSourceModelId = sourceModelSelect.value;
+    });
+    btnNewSourceModel = document.createElement('button');
+    btnNewSourceModel.type = 'button';
+    btnNewSourceModel.textContent = '+ New Source';
+    btnNewSourceModel.style.cssText =
+      'background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:4px;padding:4px 8px;font-size:11px;cursor:pointer;flex:none;';
+    btnNewSourceModel.addEventListener('click', async () => {
+      const defaultLabel = ctx?.loadedModels?.[0]?.name || 'Model Source';
+      const label = typeof window?.prompt === 'function' ? window.prompt('New logical source model label:', defaultLabel) : defaultLabel;
+      if (!label || !label.trim()) return;
+      const res = await createSourceModel(label.trim());
+      if (res.ok) reportStatus(`Created source model "${res.source.label}".`, 'success', { showToastNotice: false });
+      else reportStatus('Failed to create source model.', 'error');
+    });
+    const sourceRow = document.createElement('div');
+    sourceRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+    sourceRow.append(sourceModelSelect, btnNewSourceModel);
+
+    destSection.append(
+      accountSummary,
+      mkField('Authorized Destination', connectionSelect),
+      mkField('Logical Source Model (GlobalId scope)', sourceRow),
+      destActions,
+    );
 
     legacyNoticeEl = document.createElement('div');
     legacyNoticeEl.style.cssText =
@@ -1118,6 +1400,20 @@ export function initSupabaseSync(
         if (c.id === activeConnectionId) opt.selected = true;
         connectionSelect.appendChild(opt);
       }
+      if (sourceModelSelect) {
+        sourceModelSelect.innerHTML = '';
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = sourceModels.length > 0 ? '— Select confirmed source model —' : '— No source models yet (click + New Source) —';
+        sourceModelSelect.appendChild(placeholder);
+        for (const s of sourceModels) {
+          const opt = document.createElement('option');
+          opt.value = s.id;
+          opt.textContent = s.label;
+          if (s.id === activeSourceModelId) opt.selected = true;
+          sourceModelSelect.appendChild(opt);
+        }
+      }
     }
   }
 
@@ -1172,6 +1468,12 @@ export function initSupabaseSync(
     signOut,
     selectConnection,
     refreshDestinations,
+    refreshSourceModels,
+    createSourceModel,
+    selectSourceModel,
+    getActiveSourceModelId: () => activeSourceModelId,
+    getSourceModels: () => sourceModels.slice(),
+    getEligibleSyncElements,
     captureKnownTags,
     getPendingDeletedTags,
     getConfig,
