@@ -4,6 +4,7 @@
 // renaming, updating, and importing/exporting Saved Viewpoints.
 
 import { computePerfHudTopOffset } from "./perf-hud.js";
+import { createTextMeasurer } from "./column-sizing.js";
 
 export function mountViewpointsPanel(
   container,
@@ -15,6 +16,7 @@ export function mountViewpointsPanel(
     mountTarget = null,
     hosted = false,
     onCountChange = null,
+    onPreferredWidthChange = null,
   } = {},
 ) {
   if (!container || !controller || typeof document === "undefined") {
@@ -330,6 +332,8 @@ export function mountViewpointsPanel(
   hostNextBtn.setAttribute("aria-label", "Next Viewpoint");
   hostNextBtn.addEventListener("click", () => void controller.nextViewpoint({ animate: true }));
 
+  const vpMeasurer = createTextMeasurer({ maxEntries: 512 });
+
   function render(state) {
     countEl.textContent = `(${state.count})`;
     pillCountEl.textContent = String(state.count);
@@ -345,10 +349,17 @@ export function mountViewpointsPanel(
       empty.style.cssText = `color:${hosted ? "var(--rs-muted,#5a636e)" : "#64748b"};text-align:center;padding:18px 8px;line-height:1.4;`;
       empty.textContent = "No saved viewpoints yet. Navigate to any angle and click + Save.";
       listEl.appendChild(empty);
+      if (hosted) onPreferredWidthChange?.(280);
       return;
     }
 
+    let maxRowWidth = 280;
+    const vpFont = '500 12px "Segoe UI", system-ui, -apple-system, sans-serif';
     for (const vp of state.viewpoints) {
+      const nameW = vpMeasurer.measure(vp.name || "", vpFont);
+      // Camera icon (22) + name + 3 action buttons (66) + gaps/padding/scrollbar (48)
+      const needed = 22 + nameW + 66 + 48;
+      if (needed > maxRowWidth) maxRowWidth = needed;
       const isActive = vp.id === state.activeId;
       const row = document.createElement("div");
       row.setAttribute("data-vp-row", vp.id);
@@ -425,6 +436,10 @@ export function mountViewpointsPanel(
         }
       });
       listEl.appendChild(row);
+    }
+
+    if (hosted) {
+      onPreferredWidthChange?.(Math.ceil(maxRowWidth));
     }
   }
 
