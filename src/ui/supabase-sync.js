@@ -9,6 +9,7 @@ import {
   createSupabaseRegistryClient,
   createSavedSetsStore,
 } from 'supabase-io';
+import { normalizeCcpTraySystemBag } from 'viewer-core';
 import {
   computeSyncPlan,
   extractRegistryUpsertRows,
@@ -17,6 +18,8 @@ import {
   isEligibleTrayElement,
   extractGlobalIdUpsertRows,
   computeGlobalIdSyncPlan,
+  planIndependentToDbPush,
+  computeEligibleSnapshotFingerprint,
 } from '../tagging/tag-sync.js';
 
 const LEGACY_STORAGE_KEY = 'covillaf:traySupabaseConfig';
@@ -128,6 +131,10 @@ export function initSupabaseSync(
         for (const rec of records) {
           if (targetModelId && String(rec.modelId || '') !== targetModelId) continue;
           const eff = api.getEffectiveElementRecord?.(rec.modelId, Number(rec.localId)) || null;
+          const rawPset = rec.properties?.CCP_TRAY_SYSTEM || null;
+          const bag = rawPset ? normalizeCcpTraySystemBag(rawPset).values : {};
+          const pickVal = (effVal, bagVal) =>
+            eff && effVal !== undefined ? String(effVal ?? '').trim() : String(bagVal ?? '').trim();
           const candidate = {
             modelId: rec.modelId,
             localId: Number(rec.localId),
@@ -137,11 +144,17 @@ export function initSupabaseSync(
             name: rec.name || eff?.name || '',
             family: rec.family || '',
             typeName: rec.type || '',
-            hasTraySystemPset: Boolean(rec.properties?.CCP_TRAY_SYSTEM || eff),
-            elementTag: eff?.delete ? '' : String(eff?.elementTag ?? '').trim(),
-            subTipo: String(eff?.subTipo ?? '').trim(),
-            tension: String(eff?.tension ?? '').trim(),
-            escAcc: String(eff?.escAcc ?? '').trim(),
+            hasTraySystemPset: Boolean(rawPset || eff),
+            delete: Boolean(eff?.delete === true),
+            elementTag:
+              eff !== null
+                ? eff.delete === true
+                  ? ''
+                  : String(eff.elementTag ?? '').trim()
+                : String(bag.CCP_Tag_Unico ?? '').trim(),
+            subTipo: pickVal(eff?.subTipo, bag.SubTipo),
+            tension: pickVal(eff?.tension, bag.Tension),
+            escAcc: pickVal(eff?.escAcc, bag.EscAcc),
           };
           if (!isEligibleTrayElement(candidate)) continue;
           out.push(candidate);
@@ -153,22 +166,192 @@ export function initSupabaseSync(
     return targetModelId ? fallback.filter((el) => String(el?.modelId || '') === targetModelId) : fallback;
   }
 
-  function recordSyncedVersions(sourceModelId, rows = []) {
-    if (!sourceModelId || !Array.isArray(rows)) return;
+  function makeVersionScopePrefix(scopeOrSourceId) {
+    if (scopeOrSourceId && typeof scopeOrSourceId === 'object') {
+      const a = String(scopeOrSourceId.accountId ?? '');
+      const c = String(scopeOrSourceId.connectionId ?? '');
+      const p = String(scopeOrSourceId.projectCode ?? '');
+      const s = String(scopeOrSourceId.sourceModelId ?? '');
+      const m = String(scopeOrSourceId.boundModelId ?? '');
+      return `${a}::${c}::${p}::${s}::${m}::`;
+    }
+    const activeConn = getActiveConnection();
+    return `${sessionState?.user?.id || ''}::${activeConnectionId}::${activeConn?.projectCode || ''}::${String(scopeOrSourceId ?? '')}::${activeBoundModelId}::`;
+  }
+
+  function recordSyncedVersions(scopeOrSourceId, rows = []) {
+    const prefix = makeVersionScopePrefix(scopeOrSourceId);
+    if (!prefix || !Array.isArray(rows)) return;
     for (const r of rows) {
       if (r?.ifcGlobalId && r?.updatedAt) {
-        syncedVersionByKey.set(`${sourceModelId}::${r.ifcGlobalId}`, String(r.updatedAt));
+        syncedVersionByKey.set(`${prefix}${r.ifcGlobalId}`, String(r.updatedAt));
       }
     }
   }
 
-  function getExpectedUpdatedAtMap(sourceModelId) {
+  function getExpectedUpdatedAtMap(scopeOrSourceId) {
     const out = new Map();
-    const prefix = `${sourceModelId}::`;
+    const prefix = makeVersionScopePrefix(scopeOrSourceId);
     for (const [k, v] of syncedVersionByKey.entries()) {
       if (k.startsWith(prefix)) out.set(k.slice(prefix.length), v);
     }
     return out;
+  }
+
+  function showToDbPreviewModal(plan, { projectCode = '', sourceLabel = '' } = {}) {
+    if (typeof document === 'undefined') {
+      return Promise.resolve({ approved: false, approveUnbaselined: false });
+    }
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.id = 'tray-supabase-todb-preview';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-label', 'To DB Push Preview');
+      overlay.style.cssText =
+        'position:fixed;inset:0;z-index:275;display:flex;align-items:center;justify-content:center;' +
+        'background:rgba(2,6,23,0.72);backdrop-filter:blur(4px);font:12px/1.4 system-ui,-apple-system,sans-serif;';
+      for (const ev of ['pointerdown', 'pointerup', 'click', 'dblclick', 'wheel', 'contextmenu']) {
+        overlay.addEventListener(ev, (e) => e.stopPropagation());
+      }
+
+      const card = document.createElement('div');
+      card.style.cssText =
+        'width:min(540px,calc(100vw - 24px));max-height:82vh;background:#0f172a;color:#e2e8f0;' +
+        'border:1px solid #334155;border-radius:6px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;' +
+        'box-shadow:0 16px 40px rgba(0,0,0,0.6);';
+
+      const header = document.createElement('div');
+      header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;';
+      const title = document.createElement('div');
+      title.textContent = `To DB Preview — ${projectCode || 'Project'}${sourceLabel ? ` · ${sourceLabel}` : ''}`;
+      title.style.cssText = 'font-weight:700;font-size:13px;color:#f8fafc;';
+      header.appendChild(title);
+
+      const summary = document.createElement('div');
+      summary.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;font-size:11px;';
+      const addPill = (label, count, color) => {
+        const p = document.createElement('span');
+        p.textContent = `${label}: ${count}`;
+        p.style.cssText = `padding:2px 8px;border-radius:4px;border:1px solid ${color};color:${color};font-weight:600;`;
+        summary.appendChild(p);
+      };
+      addPill('New', plan.counts.newCount, '#38bdf8');
+      addPill('Changed', plan.counts.changedCount, '#2dd4bf');
+      if (plan.counts.needsApprovalCount > 0) addPill('Needs Approval', plan.counts.needsApprovalCount, '#fbbf24');
+      addPill('Unchanged', plan.counts.unchangedCount, '#94a3b8');
+      if (plan.counts.conflictCount > 0) addPill('Conflicts', plan.counts.conflictCount, '#f87171');
+
+      const diffList = document.createElement('div');
+      diffList.style.cssText =
+        'overflow-y:auto;max-height:260px;border:1px solid #334155;border-radius:4px;padding:6px 8px;' +
+        'background:#0b1220;display:flex;flex-direction:column;gap:6px;font-size:11px;';
+
+      const rowsToDisplay = [
+        ...plan.conflictRows.map((r) => ({ ...r, _badge: r.conflictKind === 'remote-deleted' ? 'CONFLICT (DELETED)' : 'CONFLICT (STALE)', _color: '#f87171' })),
+        ...plan.needsApprovalRows.map((r) => ({ ...r, _badge: 'NO BASELINE', _color: '#fbbf24' })),
+        ...plan.changedRows.map((r) => ({ ...r, _badge: 'CHANGED', _color: '#2dd4bf' })),
+      ];
+
+      if (rowsToDisplay.length === 0) {
+        const note = document.createElement('div');
+        note.textContent = `Ready to insert ${plan.counts.newCount} new element(s). (${plan.counts.unchangedCount} unchanged skipped.)`;
+        note.style.color = '#cbd5e1';
+        diffList.appendChild(note);
+      } else {
+        for (const row of rowsToDisplay.slice(0, 120)) {
+          const item = document.createElement('div');
+          item.style.cssText = 'border-bottom:1px solid #1e293b;padding-bottom:4px;';
+          const top = document.createElement('div');
+          top.style.cssText = 'display:flex;justify-content:space-between;gap:6px;font-family:monospace;';
+          const idSpan = document.createElement('span');
+          idSpan.textContent = `${row.uniqueTag || row.remoteTag || '(untagged)'} · ${row.ifcGlobalId}`;
+          const badge = document.createElement('span');
+          badge.textContent = row._badge;
+          badge.style.cssText = `color:${row._color};font-weight:700;`;
+          top.append(idSpan, badge);
+          item.appendChild(top);
+          for (const d of row.diffs || []) {
+            const line = document.createElement('div');
+            line.style.cssText = 'color:#cbd5e1;padding-left:8px;font-family:monospace;';
+            const targetVal = d.isClear && d.field === 'CCP_Tag_Unico' ? 'NULL (CLEAR)' : (d.localValue || '(blank)');
+            line.textContent = `${d.field}: "${d.remoteValue || '(blank)'}" -> "${targetVal}"`;
+            if (d.isClear) line.style.color = '#fca5a5';
+            item.appendChild(line);
+          }
+          diffList.appendChild(item);
+        }
+        if (rowsToDisplay.length > 120) {
+          const more = document.createElement('div');
+          more.textContent = `...and ${rowsToDisplay.length - 120} more row(s).`;
+          more.style.color = '#94a3b8';
+          diffList.appendChild(more);
+        }
+      }
+
+      let approveCheck = null;
+      const approvalWrap = document.createElement('label');
+      approvalWrap.style.cssText = 'display:none;align-items:center;gap:6px;font-size:11px;color:#fde68a;cursor:pointer;';
+      if (plan.counts.conflictCount === 0 && plan.counts.needsApprovalCount > 0) {
+        approvalWrap.style.display = 'flex';
+        approveCheck = document.createElement('input');
+        approveCheck.type = 'checkbox';
+        const txt = document.createElement('span');
+        txt.textContent = `I reviewed ${plan.counts.needsApprovalCount} differing existing row(s) without a prior baseline and approve updating them.`;
+        approvalWrap.append(approveCheck, txt);
+      }
+
+      const footer = document.createElement('div');
+      footer.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;padding-top:4px;';
+      const btnCancel = document.createElement('button');
+      btnCancel.type = 'button';
+      btnCancel.textContent = 'Cancel';
+      btnCancel.style.cssText =
+        'padding:5px 12px;border-radius:4px;border:1px solid #475569;background:transparent;color:#e2e8f0;cursor:pointer;';
+
+      const btnCommit = document.createElement('button');
+      btnCommit.type = 'button';
+      const totalWrites = plan.counts.newCount + plan.counts.changedCount + plan.counts.needsApprovalCount;
+      btnCommit.textContent = plan.counts.conflictCount > 0 ? 'Blocked by Conflicts' : `Push (${totalWrites})`;
+      btnCommit.style.cssText =
+        'padding:5px 14px;border-radius:4px;border:none;background:#0284c7;color:#ffffff;font-weight:600;cursor:pointer;';
+
+      const updateCommitBtn = () => {
+        const disabled =
+          plan.counts.conflictCount > 0 ||
+          totalWrites === 0 ||
+          (approveCheck !== null && !approveCheck.checked);
+        btnCommit.disabled = disabled;
+        btnCommit.style.opacity = disabled ? '0.5' : '1';
+        btnCommit.style.cursor = disabled ? 'not-allowed' : 'pointer';
+      };
+      updateCommitBtn();
+      approveCheck?.addEventListener('change', updateCommitBtn);
+
+      const finish = (decision) => {
+        window.removeEventListener('keydown', onKey, true);
+        overlay.remove();
+        resolve(decision);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          finish({ approved: false, approveUnbaselined: false });
+        }
+      };
+      window.addEventListener('keydown', onKey, true);
+      btnCancel.addEventListener('click', () => finish({ approved: false, approveUnbaselined: false }));
+      btnCommit.addEventListener('click', () => {
+        if (btnCommit.disabled) return;
+        finish({ approved: true, approveUnbaselined: Boolean(approveCheck?.checked) });
+      });
+
+      footer.append(btnCancel, btnCommit);
+      card.append(header, summary, diffList, approvalWrap, footer);
+      overlay.appendChild(card);
+      (document.getElementById('app') || document.body).appendChild(overlay);
+      (btnCommit.disabled ? btnCancel : btnCommit).focus();
+    });
   }
 
   function captureKnownTags() {
@@ -806,6 +989,7 @@ export function initSupabaseSync(
     const requestEpoch = {
       accountId: sessionState?.user?.id || '',
       connectionId: activeConnectionId,
+      projectCode: cfg.projectCode || '',
       sourceModelId: activeSourceModelId,
       boundModelId: activeBoundModelId,
       modelKey: getModelSnapshotKey(),
@@ -900,7 +1084,7 @@ export function initSupabaseSync(
             };
           }
 
-          recordSyncedVersions(activeSourceModelId, registryRows);
+          recordSyncedVersions(requestEpoch, registryRows);
           const plan = computeGlobalIdSyncPlan(eligible, registryRows, {
             sourceModelId: activeSourceModelId,
             conflictMode: cfg.conflictMode,
@@ -1023,20 +1207,19 @@ export function initSupabaseSync(
     );
   }
 
-  async function pushToRegistry({ openSettingsIfMissing = true, skipDeleteConfirm = false } = {}) {
+  async function pushToRegistry({ openSettingsIfMissing = true, skipDeleteConfirm = false, confirmPush = null } = {}) {
     return runSyncOperation(
       'push',
       SUPABASE_SYNC_COMMANDS.toDb.label,
       { openSettingsIfMissing },
       async ({ cfg, client, signal, requestEpoch }) => {
-        captureKnownTags();
         if (api.rejectTagConflict?.([], true)) {
           return { tone: 'error', toastMessage: 'Duplicate UNIQUE TAG', detailMessage: 'Resolve duplicate tags before sync.',
             result: { ok: false, reason: 'duplicate-tag' } };
         }
         const projectCode = cfg.projectCode || 'DEFAULT';
 
-        // GlobalId-scoped upsert path when client supports upsertByGlobalId (never silently fall back to tag-only!)
+        // Independent To DB flow (GlobalId-scoped preview -> explicit approval -> atomic RPC commit)
         if (typeof client?.upsertByGlobalId === 'function') {
           if (!activeSourceModelId || !activeBoundModelId) {
             return {
@@ -1054,8 +1237,9 @@ export function initSupabaseSync(
               result: { ok: false, reason: 'indexing-incomplete' },
             };
           }
-          const eligible = getEligibleSyncElements({ modelId: activeBoundModelId });
-          if (eligible.length === 0) {
+
+          const frozenEligible = getEligibleSyncElements({ modelId: activeBoundModelId }).map((e) => ({ ...e }));
+          if (frozenEligible.length === 0) {
             return {
               tone: 'warning',
               toastMessage: 'To DB · No eligible tray elements',
@@ -1063,34 +1247,163 @@ export function initSupabaseSync(
               result: { ok: false, reason: 'empty-scope' },
             };
           }
-          const extracted = extractGlobalIdUpsertRows(eligible, {
+          const frozenFingerprint = computeEligibleSnapshotFingerprint(frozenEligible);
+
+          const isScopeAndSnapshotIntact = () => {
+            if (
+              requestEpoch.accountId !== (sessionState?.user?.id || '') ||
+              requestEpoch.connectionId !== activeConnectionId ||
+              requestEpoch.projectCode !== (getActiveConnection()?.projectCode || cfg.projectCode || '') ||
+              requestEpoch.sourceModelId !== activeSourceModelId ||
+              requestEpoch.boundModelId !== activeBoundModelId ||
+              requestEpoch.modelKey !== getModelSnapshotKey()
+            ) {
+              return false;
+            }
+            const loadedIds = new Set((ctx?.loadedModels || []).map(getLoadedModelId));
+            if (loadedIds.size > 0 && !loadedIds.has(requestEpoch.boundModelId)) {
+              return false;
+            }
+            const currentEligible = getEligibleSyncElements({ modelId: requestEpoch.boundModelId });
+            return computeEligibleSnapshotFingerprint(currentEligible) === frozenFingerprint;
+          };
+
+          // Validate local frozen snapshot BEFORE any network call
+          const localPrecheck = planIndependentToDbPush(frozenEligible, [], {
             sourceModelId: activeSourceModelId,
             boundModelId: activeBoundModelId,
-            deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
-            expectedUpdatedAtByGlobalId: getExpectedUpdatedAtMap(activeSourceModelId),
           });
-          if (!extracted.ok) {
+          if (!localPrecheck.ok) {
             return {
               tone: 'error',
-              toastMessage: `To DB · ${extracted.errors.length} identity error(s)`,
-              detailMessage: extracted.errors[0]?.message || 'Resolve identity errors before pushing to DB.',
-              result: { ok: false, reason: 'invalid-identity', errors: extracted.errors },
+              toastMessage: `To DB · ${localPrecheck.errors.length} identity error(s)`,
+              detailMessage: localPrecheck.errors[0]?.message || 'Resolve identity errors before pushing to DB.',
+              result: { ok: false, reason: 'invalid-identity', errors: localPrecheck.errors },
             };
           }
 
-          // Revalidate scope right before issuing write
-          if (
-            requestEpoch.accountId !== (sessionState?.user?.id || '') ||
-            requestEpoch.connectionId !== activeConnectionId ||
-            requestEpoch.sourceModelId !== activeSourceModelId ||
-            requestEpoch.boundModelId !== activeBoundModelId ||
-            requestEpoch.modelKey !== getModelSnapshotKey()
-          ) {
+          // Preview read: fetch current remote state for comparison (separate from recordSyncedVersions!)
+          let remoteRows = [];
+          if (typeof client.fetchByGlobalIds === 'function') {
+            reportStatus('To DB · Reading Supabase for comparison...', 'info', { persistToast: true, canCancel: Boolean(signal) });
+            const globalIds = frozenEligible.map((e) => e.globalId);
+            remoteRows = await client.fetchByGlobalIds({
+              sourceModelId: activeSourceModelId,
+              globalIds,
+              signal,
+            });
+          }
+
+          if (!isScopeAndSnapshotIntact()) {
             return {
               tone: 'warning',
               toastMessage: 'To DB · Cancelled',
-              detailMessage: 'To DB · Aborted stale write after model, source, or account change.',
+              detailMessage: 'To DB · Aborted after model, source, account, or edit change during preview.',
               result: { ok: false, reason: 'stale' },
+            };
+          }
+
+          const knownVersions = getExpectedUpdatedAtMap(requestEpoch);
+          const plan = planIndependentToDbPush(frozenEligible, remoteRows, {
+            sourceModelId: activeSourceModelId,
+            boundModelId: activeBoundModelId,
+            knownVersionsByGlobalId: knownVersions,
+          });
+          if (!plan.ok) {
+            return {
+              tone: 'error',
+              toastMessage: 'To DB · Incomplete or ambiguous remote read',
+              detailMessage: plan.errors[0]?.message || 'Aborted To DB due to incomplete or ambiguous preview read.',
+              result: { ok: false, reason: 'invalid-preview', errors: plan.errors },
+            };
+          }
+
+          // Record versions ONLY for verified identical rows (never overwrite known versions on differing rows!)
+          if (plan.verifiedIdenticalRows.length > 0) {
+            recordSyncedVersions(requestEpoch, plan.verifiedIdenticalRows);
+          }
+
+          // Block on conflicts (remote deletion or stale known version)
+          if (plan.counts.conflictCount > 0) {
+            if (typeof confirmPush === 'function') {
+              await confirmPush(plan);
+            } else if (typeof document !== 'undefined') {
+              const srcLabel = sourceModels.find((s) => s.id === activeSourceModelId)?.label || '';
+              await showToDbPreviewModal(plan, { projectCode, sourceLabel: srcLabel });
+            }
+            return {
+              tone: 'error',
+              toastMessage: `To DB · Blocked (${plan.counts.conflictCount} conflict${plan.counts.conflictCount === 1 ? '' : 's'})`,
+              detailMessage: plan.conflictRows[0]?.message || 'Resolve conflicts and run a fresh To DB preview.',
+              result: { ok: false, reason: 'conflict', plan },
+            };
+          }
+
+          const pendingWriteCount =
+            plan.counts.newCount + plan.counts.changedCount + plan.counts.needsApprovalCount;
+          if (pendingWriteCount === 0) {
+            const msg = `To DB · Already up to date (${plan.counts.unchangedCount} unchanged, 0 writes)`;
+            return {
+              tone: 'success',
+              toastMessage: msg,
+              detailMessage: `${msg} in [${projectCode}].`,
+              result: { ok: true, upsertedCount: 0, unchangedCount: plan.counts.unchangedCount, rows: [], plan },
+            };
+          }
+
+          // Explicit review & approval (mandatory when differing existing rows have no prior baseline)
+          let decision;
+          if (typeof confirmPush === 'function') {
+            decision = await confirmPush(plan);
+          } else if (typeof document !== 'undefined') {
+            const srcLabel = sourceModels.find((s) => s.id === activeSourceModelId)?.label || '';
+            decision = await showToDbPreviewModal(plan, { projectCode, sourceLabel: srcLabel });
+          } else if (plan.counts.needsApprovalCount === 0) {
+            decision = { approved: true, approveUnbaselined: false };
+          } else {
+            return {
+              tone: 'warning',
+              toastMessage: `To DB · Approval required (${plan.counts.needsApprovalCount} unbaselined diff)`,
+              detailMessage: 'Explicit approval is required before updating differing existing rows with no prior baseline.',
+              result: { ok: false, reason: 'approval-required', plan },
+            };
+          }
+
+          if (!decision?.approved) {
+            return {
+              tone: 'warning',
+              toastMessage: 'To DB · Cancelled',
+              detailMessage: 'To DB · Cancelled (0 writes sent).',
+              result: { ok: false, reason: 'cancelled', plan },
+            };
+          }
+
+          if (plan.counts.needsApprovalCount > 0 && !decision.approveUnbaselined) {
+            return {
+              tone: 'warning',
+              toastMessage: 'To DB · Approval required',
+              detailMessage: 'Explicit approval of unbaselined differing rows is required before pushing.',
+              result: { ok: false, reason: 'approval-required', plan },
+            };
+          }
+
+          // Revalidate scope & frozen IFC snapshot right before writing
+          if (!isScopeAndSnapshotIntact()) {
+            return {
+              tone: 'warning',
+              toastMessage: 'To DB · Cancelled',
+              detailMessage: 'To DB · Aborted stale write after model, source, account, or edit change.',
+              result: { ok: false, reason: 'stale', plan },
+            };
+          }
+
+          const approvedRows = plan.buildWriteRows({ approveUnbaselined: Boolean(decision.approveUnbaselined) });
+          if (approvedRows.length === 0) {
+            return {
+              tone: 'warning',
+              toastMessage: 'To DB · Nothing approved to write',
+              detailMessage: 'No approved registry changes to write.',
+              result: { ok: false, reason: 'empty', plan },
             };
           }
 
@@ -1098,41 +1411,80 @@ export function initSupabaseSync(
           try {
             res = await client.upsertByGlobalId({
               sourceModelId: activeSourceModelId,
-              rows: extracted.rows,
+              rows: approvedRows,
               signal,
+              beforeChunk: () => {
+                if (!isScopeAndSnapshotIntact()) {
+                  const driftErr = new Error('Scope or model snapshot drifted before chunk commit.');
+                  driftErr.code = 'DRIFT_ABORT';
+                  throw driftErr;
+                }
+              },
             });
           } catch (err) {
-            // Preserve version tokens for any already-committed chunks while keeping unsaved edits intact
-            if (
-              Array.isArray(err?.partial?.savedRows) &&
-              err.partial.savedRows.length > 0 &&
-              requestEpoch.accountId === (sessionState?.user?.id || '') &&
-              requestEpoch.connectionId === activeConnectionId &&
-              requestEpoch.sourceModelId === activeSourceModelId &&
-              requestEpoch.boundModelId === activeBoundModelId
-            ) {
-              recordSyncedVersions(activeSourceModelId, err.partial.savedRows);
+            if (err?.code === 'DRIFT_ABORT') {
+              return {
+                tone: 'warning',
+                toastMessage: 'To DB · Aborted on drift',
+                detailMessage: 'To DB · Stopped pending chunks after model, source, or edit change.',
+                result: { ok: false, reason: 'stale', plan },
+              };
+            }
+            if (err?.partial) {
+              const savedRows = Array.isArray(err.partial.savedRows) ? err.partial.savedRows : [];
+              if (savedRows.length > 0 && isScopeAndSnapshotIntact()) {
+                recordSyncedVersions(requestEpoch, savedRows);
+              }
+              const committedCount = savedRows.length || err.partial.confirmedCount || 0;
+              const failedCount = Array.isArray(err.partial.failedRows) ? err.partial.failedRows.length : 0;
+              const unsentCount = Array.isArray(err.partial.unsentRows)
+                ? err.partial.unsentRows.length
+                : Math.max(0, approvedRows.length - committedCount - failedCount);
+              const unknownOutcome = Boolean(err.partial.unknownOutcome);
+              const detail = unknownOutcome
+                ? `To DB · Unknown outcome (${committedCount} committed, ${failedCount} unknown, ${unsentCount} unsent). Reread before retrying.`
+                : `To DB · Partial write (${committedCount} committed, ${failedCount} failed, ${unsentCount} unsent).`;
+              return {
+                tone: 'error',
+                toastMessage: detail,
+                detailMessage: detail,
+                result: {
+                  ok: false,
+                  reason: unknownOutcome ? 'unknown-outcome' : 'partial-write',
+                  committedCount,
+                  failedCount,
+                  unsentCount,
+                  unknownOutcome,
+                  error: err?.message || detail,
+                  plan,
+                },
+              };
             }
             throw err;
           }
-          if (
-            requestEpoch.accountId === (sessionState?.user?.id || '') &&
-            requestEpoch.connectionId === activeConnectionId &&
-            requestEpoch.sourceModelId === activeSourceModelId &&
-            requestEpoch.boundModelId === activeBoundModelId
-          ) {
-            recordSyncedVersions(activeSourceModelId, res.rows || []);
+
+          if (isScopeAndSnapshotIntact()) {
+            recordSyncedVersions(requestEpoch, res.rows || []);
           }
-          const saved = res.upsertedCount ?? extracted.rows.length;
-          const toastMessage = `To DB · ${saved} element${saved === 1 ? '' : 's'} saved`;
+          const saved = res.upsertedCount ?? approvedRows.length;
+          const toastMessage = `To DB · ${saved} element${saved === 1 ? '' : 's'} saved (${plan.counts.unchangedCount} unchanged)`;
           const detailMessage = `${toastMessage} in [${projectCode}] (GlobalId-scoped).`;
           return {
             tone: 'success',
             toastMessage,
             detailMessage,
-            result: { ok: true, upsertedCount: saved, rows: res.rows || [], summaryText: detailMessage },
+            result: {
+              ok: true,
+              upsertedCount: saved,
+              unchangedCount: plan.counts.unchangedCount,
+              rows: res.rows || [],
+              plan,
+              summaryText: detailMessage,
+            },
           };
         }
+
+        captureKnownTags();
 
         const taggedElements = api.getEffectiveTaggedElements?.() || [];
         const rows = extractRegistryUpsertRows(taggedElements, {

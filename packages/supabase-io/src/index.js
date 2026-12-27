@@ -698,20 +698,63 @@ export function createSupabaseGatewayClient(
 
     async fetchByGlobalIds({ sourceModelId, globalIds = null, signal } = {}) {
       const srcId = String(sourceModelId ?? '').trim();
-      if (!srcId) throw new SupabaseIoError('sourceModelId is required.', { code: 'INVALID_PAYLOAD' });
+      if (!srcId) throw new SupabaseIoError('sourceModelId is required.', { status: 400, code: 'INVALID_PAYLOAD' });
+
+      if (Array.isArray(globalIds)) {
+        const distinctGids = Array.from(new Set(globalIds.map((g) => String(g ?? '')).filter(Boolean)));
+        if (distinctGids.length === 0) return [];
+        const collected = [];
+        const seen = new Set();
+        for (let i = 0; i < distinctGids.length; i += safeBatchSize) {
+          const slice = distinctGids.slice(i, i + safeBatchSize);
+          const data = await callGateway(
+            { operation: 'pull_by_global_ids', sourceModelId: srcId, globalIds: slice },
+            { signal },
+          );
+          if (data?.complete === false || data?.truncated === true) {
+            throw new SupabaseIoError('Incomplete or truncated GlobalId read response.', {
+              status: 502,
+              code: 'TRUNCATED_READ',
+            });
+          }
+          const rows = Array.isArray(data?.rows) ? data.rows : [];
+          for (const raw of rows) {
+            const mapped = mapDbRowToGlobalIdRegistryRow(raw);
+            if (!mapped.ifcGlobalId) continue;
+            if (mapped.sourceModelId && mapped.sourceModelId !== srcId) {
+              throw new SupabaseIoError(`Ambiguous sourceModelId "${mapped.sourceModelId}" returned.`, {
+                status: 502,
+                code: 'AMBIGUOUS_READ',
+              });
+            }
+            if (seen.has(mapped.ifcGlobalId)) {
+              throw new SupabaseIoError(`Duplicate GlobalId "${mapped.ifcGlobalId}" returned across batches.`, {
+                status: 502,
+                code: 'AMBIGUOUS_READ',
+              });
+            }
+            seen.add(mapped.ifcGlobalId);
+            collected.push(mapped);
+          }
+        }
+        return collected;
+      }
+
       const data = await callGateway(
-        {
-          operation: 'pull_by_global_ids',
-          sourceModelId: srcId,
-          ...(Array.isArray(globalIds) ? { globalIds } : {}),
-        },
+        { operation: 'pull_by_global_ids', sourceModelId: srcId },
         { signal },
       );
+      if (data?.complete === false || data?.truncated === true) {
+        throw new SupabaseIoError('Incomplete or truncated GlobalId read response.', {
+          status: 502,
+          code: 'TRUNCATED_READ',
+        });
+      }
       const rows = Array.isArray(data?.rows) ? data.rows : [];
       return rows.map(mapDbRowToGlobalIdRegistryRow).filter((r) => r.ifcGlobalId);
     },
 
-    async upsertByGlobalId({ sourceModelId, rows = [], signal, onChunk } = {}) {
+    async upsertByGlobalId({ sourceModelId, rows = [], signal, onChunk, beforeChunk } = {}) {
       const srcId = String(sourceModelId ?? '').trim();
       if (!srcId) throw new SupabaseIoError('sourceModelId is required.', { status: 400, code: 'INVALID_PAYLOAD' });
       const payloadRows = validateAndNormalizeGlobalIdBatch(rows);
@@ -727,6 +770,9 @@ export function createSupabaseGatewayClient(
 
       for (let i = 0; i < payloadRows.length; i += safeBatchSize) {
         const chunk = payloadRows.slice(i, i + safeBatchSize);
+        if (typeof beforeChunk === 'function') {
+          await beforeChunk({ chunkIndex: confirmedChunks, totalChunks, chunk });
+        }
         let res;
         try {
           res = await callGateway(
@@ -734,13 +780,16 @@ export function createSupabaseGatewayClient(
             { signal },
           );
         } catch (err) {
+          const unknownOutcome = err?.code === 'TIMEOUT' || err?.code === 'NETWORK_ERROR';
           const partial = {
             confirmedChunks,
             totalChunks,
             confirmedCount,
             totalCount,
             savedRows: savedRows.slice(),
-            failedRows: payloadRows.slice(i),
+            failedRows: chunk.slice(),
+            unsentRows: payloadRows.slice(i + chunk.length),
+            unknownOutcome,
           };
           if (err instanceof SupabaseIoError) {
             err.partial = partial;

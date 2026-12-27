@@ -329,7 +329,8 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
 
     const p2 = await sync.pushToRegistry({ openSettingsIfMissing: false });
     assert.equal(p2.ok, true);
-    assert.equal(p2.rows[0].id, uuid1, 'Second push updates same UUID');
+    assert.equal(p2.upsertedCount, 0, 'Repeat push of unchanged untagged row skips write');
+    assert.equal(db.get(`${SRC_A}::${GID_A}`).id, uuid1, 'Same UUID preserved in DB');
     assert.equal(db.size, 1);
 
     // 2. Assign tag -> same UUID & GlobalId
@@ -353,8 +354,9 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     assert.equal(p5.rows[0].id, uuid1);
     assert.equal(p5.rows[0].uniqueTag, null);
 
-    // 5. Simulate concurrent remote edit -> stale push rejected with 409 conflict!
-    db.get(`${SRC_A}::${GID_A}`).updatedAt = '2026-12-26T99:99:99Z';
+    // 5. Simulate concurrent remote edit -> stale push rejected with conflict!
+    db.get(`${SRC_A}::${GID_A}`).subTipo = 'REMOTE-CONCURRENT';
+    db.get(`${SRC_A}::${GID_A}`).updatedAt = '2026-12-26T23:59:59Z';
     const pStale = await sync.pushToRegistry({ openSettingsIfMissing: false });
     assert.equal(pStale.ok, false);
     assert.equal(pStale.reason, 'conflict');
@@ -719,16 +721,35 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     const clientA = makePeer('900');
     const clientB = makePeer('600');
 
-    // Concurrent insert: A succeeds (1 row), B gets 409 and does NOT overwrite A
+    // Concurrent insert race: both A and B preview while DB is empty; A commits (1 row), B commits -> 409 conflict!
+    let releaseBPreview;
+    const bPreviewReady = new Promise((resolve) => { releaseBPreview = resolve; });
+    const bPromise = clientB.sync.pushToRegistry({
+      openSettingsIfMissing: false,
+      confirmPush: async (plan) => {
+        assert.equal(plan.counts.newCount, 1);
+        await bPreviewReady;
+        return { approved: true, approveUnbaselined: false };
+      },
+    });
+    // Wait a tick for B's preview read to complete while DB is empty, then let A insert first
+    await new Promise((r) => setTimeout(r, 10));
     const insA = await clientA.sync.pushToRegistry({ openSettingsIfMissing: false });
     assert.equal(insA.ok, true);
     assert.equal(db.size, 1);
 
-    const insB = await clientB.sync.pushToRegistry({ openSettingsIfMissing: false });
+    releaseBPreview();
+    const insB = await bPromise;
     assert.equal(insB.ok, false);
     assert.equal(insB.reason, 'conflict');
     assert.equal(db.size, 1);
     assert.equal(db.get(`${SRC}::${GID_A}`).subTipo, '900', 'Concurrent insert from B must not overwrite A');
+
+    // Fresh unbaselined push after A inserted requires explicit approval (never silently overwrites A)
+    const unbaselinedB = await clientB.sync.pushToRegistry({ openSettingsIfMissing: false });
+    assert.equal(unbaselinedB.ok, false);
+    assert.equal(unbaselinedB.reason, 'approval-required');
+    assert.equal(db.get(`${SRC}::${GID_A}`).subTipo, '900');
 
     // Both A and B pull the same version
     await clientA.sync.synchronize({ openSettingsIfMissing: false });

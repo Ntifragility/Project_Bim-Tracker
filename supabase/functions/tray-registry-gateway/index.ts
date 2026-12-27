@@ -178,7 +178,14 @@ Deno.serve(async (req) => {
     const rows: unknown[] = [];
 
     if (rawGlobalIds) {
-      const cleanGids = Array.from(new Set(rawGlobalIds.map((g) => String(g ?? '')).filter((g) => IFC_GLOBAL_ID_RE.test(g))));
+      const requested = rawGlobalIds.map((g) => String(g ?? ''));
+      for (const g of requested) {
+        if (!IFC_GLOBAL_ID_RE.test(g)) {
+          return json({ error: `Malformed IFC GlobalId in pull request: "${g}"` }, 400);
+        }
+      }
+      const cleanGids = Array.from(new Set(requested));
+      const seenReturnedGids = new Set<string>();
       for (let i = 0; i < cleanGids.length; i += 200) {
         const slice = cleanGids.slice(i, i + 200);
         const inExpr = `in.(${slice.map(quoteIn).join(',')})`;
@@ -186,12 +193,39 @@ Deno.serve(async (req) => {
           `${tableUrl}?select=${selectCols}` +
           `&project_code=eq.${encodeURIComponent(projectCode)}` +
           `&source_model_id=eq.${encodeURIComponent(sourceModelId)}` +
-          `&ifc_global_id=${encodeURIComponent(inExpr)}`;
-        const res = await fetch(url, { headers: targetHeaders });
+          `&ifc_global_id=${encodeURIComponent(inExpr)}` +
+          `&limit=${slice.length + 1}`;
+        const res = await fetch(url, {
+          headers: { ...targetHeaders, Prefer: 'count=exact' },
+        });
+        if (res.status === 401) return json({ error: 'Expired or invalid session' }, 401);
+        if (res.status === 403) return json({ error: 'Access denied for this project/source' }, 403);
         if (res.status === 404) return json({ error: 'Table missing' }, 404);
         if (!res.ok) return json({ error: 'Target GlobalId pull failed' }, 502);
         const part = await res.json();
-        if (Array.isArray(part)) rows.push(...part);
+        if (!Array.isArray(part)) return json({ error: 'Invalid GlobalId pull response' }, 502);
+
+        // Verify exact count / Content-Range so truncated reads can never make existing rows appear new
+        const contentRange = res.headers.get('content-range') || '';
+        const slashIdx = contentRange.lastIndexOf('/');
+        if (slashIdx >= 0) {
+          const totalStr = contentRange.slice(slashIdx + 1).trim();
+          const totalCount = Number.parseInt(totalStr, 10);
+          if (Number.isFinite(totalCount) && totalCount > part.length) {
+            return json({ error: 'Truncated GlobalId pull response detected' }, 502);
+          }
+        }
+        if (part.length > slice.length) {
+          return json({ error: 'Ambiguous GlobalId pull response: more rows returned than requested' }, 502);
+        }
+        for (const row of part as Array<Record<string, unknown>>) {
+          const rgid = String(row?.ifc_global_id ?? '');
+          if (seenReturnedGids.has(rgid)) {
+            return json({ error: `Duplicate GlobalId "${rgid}" in pull response` }, 502);
+          }
+          seenReturnedGids.add(rgid);
+          rows.push(row);
+        }
       }
     } else {
       let offset = 0;
@@ -203,6 +237,8 @@ Deno.serve(async (req) => {
           `&source_model_id=eq.${encodeURIComponent(sourceModelId)}` +
           `&order=ifc_global_id.asc&limit=${limit}&offset=${offset}`;
         const res = await fetch(url, { headers: targetHeaders });
+        if (res.status === 401) return json({ error: 'Expired or invalid session' }, 401);
+        if (res.status === 403) return json({ error: 'Access denied for this project/source' }, 403);
         if (res.status === 404) return json({ error: 'Table missing' }, 404);
         if (!res.ok) return json({ error: 'Target GlobalId pull failed' }, 502);
         const part = await res.json();
@@ -212,7 +248,7 @@ Deno.serve(async (req) => {
         offset += limit;
       }
     }
-    return json({ rows });
+    return json({ rows, complete: true });
   }
 
   if (operation === 'push_by_global_id') {
