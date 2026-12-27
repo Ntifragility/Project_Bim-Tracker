@@ -128,10 +128,15 @@ test("column-sizing: text measurer bounds cache memory and async sizer discards 
   const bigB = Array.from({ length: 35 }, (_, i) => makeRec(i + 1, { plano: "SECOND-WINNING-SCAN" }));
 
   const delivered = [];
+  let resolveDone;
+  const done = new Promise((r) => { resolveDone = r; });
   sizer.schedule({ columns: cols, records: bigA }, (layout, gen) => delivered.push({ gen, w: layout.widths[1] }));
-  const winGen = sizer.schedule({ columns: cols, records: bigB }, (layout, gen) => delivered.push({ gen, w: layout.widths[1] }));
+  const winGen = sizer.schedule({ columns: cols, records: bigB }, (layout, gen) => {
+    delivered.push({ gen, w: layout.widths[1] });
+    resolveDone();
+  });
 
-  await new Promise((r) => setTimeout(r, 40));
+  await done;
   assert.equal(delivered.length, 1, "Stale scan must be discarded");
   assert.equal(delivered[0].gen, winGen);
   assert.equal(delivered[0].w, "SECOND-WINNING-SCAN".length * 7 + 16);
