@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { planIndependentToDbPush } from '../../../src/tagging/tag-sync.js';
 import { SupabaseIoError, createSupabaseGatewayClient } from 'supabase-io';
 import { initSupabaseSync } from '../../../src/ui/supabase-sync.js';
+import { handleGatewayRequest } from '../../../supabase/functions/tray-registry-gateway/index.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -345,5 +346,334 @@ describe('Independent To DB — end-to-end UI, concurrency, drift, and partial f
     );
     assert.match(gwSrc, /Prefer:\s*['"]count=exact['"]/, 'Gateway pull_by_global_ids checks exact count to detect truncation');
     assert.match(gwSrc, /complete:\s*true/, 'Gateway pull_by_global_ids explicitly confirms complete read');
+  });
+
+  it('real session-only gateway handler: anon+caller headers only, no privileged env, 401/403/409, and strict Content-Range completeness', async () => {
+    const readEnvKeys = [];
+    const envProxy = new Proxy(
+      { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_ANON_KEY: 'anon-pub-key' },
+      {
+        get(target, prop) {
+          readEnvKeys.push(String(prop));
+          if (prop !== 'SUPABASE_URL' && prop !== 'SUPABASE_ANON_KEY') {
+            throw new Error(`Privileged env read forbidden: ${String(prop)}`);
+          }
+          return target[prop];
+        },
+      },
+    );
+
+    const makeReq = (body, token = 'Bearer user-jwt-1') =>
+      new Request('https://proj.supabase.co/functions/v1/tray-registry-gateway', {
+        method: 'POST',
+        headers: { Authorization: token, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    // 1. Invalid JWT -> 401
+    const r401 = await handleGatewayRequest(
+      makeReq({ connectionId: 'c1', operation: 'list_sources' }, 'Bearer bad-jwt'),
+      {
+        envOverride: envProxy,
+        fetchImpl: async (url, init) => {
+          assert.equal(init.headers.apikey, 'anon-pub-key');
+          assert.equal(init.headers.Authorization, 'Bearer bad-jwt');
+          if (url.endsWith('/auth/v1/user')) return new Response('{}', { status: 401 });
+          throw new Error('Should not proceed past 401');
+        },
+      },
+    );
+    assert.equal(r401.status, 401);
+
+    // 2. Absent tray_local_access row -> 403
+    const rNoAccess = await handleGatewayRequest(
+      makeReq({ connectionId: 'c1', operation: 'list_sources' }),
+      {
+        envOverride: envProxy,
+        fetchImpl: async (url) => {
+          if (url.endsWith('/auth/v1/user')) return new Response(JSON.stringify({ id: 'u1', email: 'u1@test.com' }), { status: 200 });
+          if (url.includes('/tray_local_access')) return new Response(JSON.stringify([]), { status: 200 });
+          throw new Error('Unexpected fetch');
+        },
+      },
+    );
+    assert.equal(rNoAccess.status, 403);
+
+    // 3. Read-only user attempting write -> 403
+    const rReadOnly = await handleGatewayRequest(
+      makeReq({ connectionId: 'c1', operation: 'push_by_global_id', sourceModelId: SRC_A, rows: [] }),
+      {
+        envOverride: envProxy,
+        fetchImpl: async (url) => {
+          if (url.endsWith('/auth/v1/user')) return new Response(JSON.stringify({ id: 'u1' }), { status: 200 });
+          if (url.includes('/tray_local_access')) {
+            return new Response(JSON.stringify([{ id: 'c1', project_code: 'P22114', can_read: true, can_write: false }]), { status: 200 });
+          }
+          throw new Error('Read-only user must be blocked before DB write');
+        },
+      },
+    );
+    assert.equal(rReadOnly.status, 403);
+
+    // 4. Valid empty (*/0) & partial-match (0-0/1) reads + missing/wildcard/inconsistent Content-Range rejections
+    const makePullFetch = (partRows, contentRange) => async (url, init) => {
+      assert.equal(init.headers.apikey, 'anon-pub-key');
+      assert.equal(init.headers.Authorization, 'Bearer user-jwt-1');
+      if (url.endsWith('/auth/v1/user')) return new Response(JSON.stringify({ id: 'u1', email: 'u1@test.com' }), { status: 200 });
+      if (url.includes('/tray_local_access')) {
+        return new Response(JSON.stringify([{ id: 'c1', project_code: 'P22114', can_read: true, can_write: true }]), { status: 200 });
+      }
+      if (url.includes('/tray_source_models')) return new Response(JSON.stringify([{ id: SRC_A }]), { status: 200 });
+      if (url.includes('/tray_tag_registry')) {
+        const headers = contentRange === null ? {} : { 'Content-Range': contentRange };
+        return new Response(JSON.stringify(partRows), { status: 200, headers });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const rEmptyOk = await handleGatewayRequest(
+      makeReq({ connectionId: 'c1', operation: 'pull_by_global_ids', sourceModelId: SRC_A, globalIds: [GID_1, GID_2] }),
+      { envOverride: envProxy, fetchImpl: makePullFetch([], '*/0') },
+    );
+    assert.equal(rEmptyOk.status, 200);
+    const emptyJson = await rEmptyOk.json();
+    assert.equal(emptyJson.complete, true);
+    assert.deepEqual(emptyJson.rows, []);
+
+    const validRow = { id: 'r1', source_model_id: SRC_A, ifc_global_id: GID_1, unique_tag: 'PT1.01.01', sub_tipo: '900', tension: '', esc_acc: '', updated_at: TS_1 };
+    const rPartialOk = await handleGatewayRequest(
+      makeReq({ connectionId: 'c1', operation: 'pull_by_global_ids', sourceModelId: SRC_A, globalIds: [GID_1, GID_2] }),
+      { envOverride: envProxy, fetchImpl: makePullFetch([validRow], '0-0/1') },
+    );
+    assert.equal(rPartialOk.status, 200);
+    const partialJson = await rPartialOk.json();
+    assert.equal(partialJson.complete, true);
+    assert.equal(partialJson.rows.length, 1);
+
+    // Reject missing, wildcard, and inconsistent Content-Range -> 502
+    for (const badRange of [null, '0-0/*', '*/*', '0-0/2', 'malformed']) {
+      const rBad = await handleGatewayRequest(
+        makeReq({ connectionId: 'c1', operation: 'pull_by_global_ids', sourceModelId: SRC_A, globalIds: [GID_1] }),
+        { envOverride: envProxy, fetchImpl: makePullFetch([validRow], badRange) },
+      );
+      assert.equal(rBad.status, 502, `Expected 502 for Content-Range="${badRange}"`);
+    }
+
+    // 5. Valid write via RPC -> 200, and stale RPC (40001) -> 409
+    const rWriteOk = await handleGatewayRequest(
+      makeReq({
+        connectionId: 'c1',
+        operation: 'push_by_global_id',
+        sourceModelId: SRC_A,
+        rows: [{ ifcGlobalId: GID_1, uniqueTag: 'PT1.01.01', subTipo: '900', tension: '', escAcc: '', insertOnly: true }],
+      }),
+      {
+        envOverride: envProxy,
+        fetchImpl: async (url) => {
+          if (url.endsWith('/auth/v1/user')) return new Response(JSON.stringify({ id: 'u1', email: 'u1@test.com' }), { status: 200 });
+          if (url.includes('/tray_local_access')) return new Response(JSON.stringify([{ id: 'c1', project_code: 'P22114', can_read: true, can_write: true }]), { status: 200 });
+          if (url.includes('/tray_source_models')) return new Response(JSON.stringify([{ id: SRC_A }]), { status: 200 });
+          if (url.includes('/rpc/tray_registry_apply_batch')) return new Response(JSON.stringify([validRow]), { status: 200 });
+          throw new Error(`Unexpected URL: ${url}`);
+        },
+      },
+    );
+    assert.equal(rWriteOk.status, 200);
+
+    const rStale409 = await handleGatewayRequest(
+      makeReq({
+        connectionId: 'c1',
+        operation: 'push_by_global_id',
+        sourceModelId: SRC_A,
+        rows: [{ ifcGlobalId: GID_1, uniqueTag: 'PT1.01.01', subTipo: '900', tension: '', escAcc: '', expectedUpdatedAt: TS_1 }],
+      }),
+      {
+        envOverride: envProxy,
+        fetchImpl: async (url) => {
+          if (url.endsWith('/auth/v1/user')) return new Response(JSON.stringify({ id: 'u1' }), { status: 200 });
+          if (url.includes('/tray_local_access')) return new Response(JSON.stringify([{ id: 'c1', project_code: 'P22114', can_read: true, can_write: true }]), { status: 200 });
+          if (url.includes('/tray_source_models')) return new Response(JSON.stringify([{ id: SRC_A }]), { status: 200 });
+          if (url.includes('/rpc/tray_registry_apply_batch')) {
+            return new Response(JSON.stringify({ code: '40001', message: 'Stale edit conflict' }), { status: 400 });
+          }
+          throw new Error(`Unexpected URL: ${url}`);
+        },
+      },
+    );
+    assert.equal(rStale409.status, 409);
+    assert.ok(readEnvKeys.every((k) => k === 'SUPABASE_URL' || k === 'SUPABASE_ANON_KEY'));
+  });
+
+  it('supabase-io fetchByGlobalIds rejects missing complete=true, wrong source, unrequested ID, duplicates, missing version, and truncated final batch', async () => {
+    const makeGw = (handler) =>
+      createSupabaseGatewayClient(
+        { centralUrl: 'https://proj.supabase.co', publishableKey: 'anon-key' },
+        { connectionId: 'c1', batchSize: 1, getAccessToken: async () => 'jwt-1', fetchImpl: handler },
+      );
+
+    // Missing complete: true -> TRUNCATED_READ
+    await assert.rejects(
+      () => makeGw(async () => new Response(JSON.stringify({ rows: [] }), { status: 200 })).fetchByGlobalIds({ sourceModelId: SRC_A, globalIds: [GID_1] }),
+      (err) => err instanceof SupabaseIoError && err.code === 'TRUNCATED_READ',
+    );
+
+    // Wrong sourceModelId -> AMBIGUOUS_READ
+    await assert.rejects(
+      () =>
+        makeGw(async () =>
+          new Response(JSON.stringify({ complete: true, rows: [{ id: '1', source_model_id: SRC_B, ifc_global_id: GID_1, updated_at: TS_1 }] }), { status: 200 }),
+        ).fetchByGlobalIds({ sourceModelId: SRC_A, globalIds: [GID_1] }),
+      (err) => err instanceof SupabaseIoError && err.code === 'AMBIGUOUS_READ',
+    );
+
+    // Unrequested GlobalId -> AMBIGUOUS_READ
+    await assert.rejects(
+      () =>
+        makeGw(async () =>
+          new Response(JSON.stringify({ complete: true, rows: [{ id: '1', source_model_id: SRC_A, ifc_global_id: GID_2, updated_at: TS_1 }] }), { status: 200 }),
+        ).fetchByGlobalIds({ sourceModelId: SRC_A, globalIds: [GID_1] }),
+      (err) => err instanceof SupabaseIoError && err.code === 'AMBIGUOUS_READ',
+    );
+
+    // Missing updated_at -> MISSING_VERSION
+    await assert.rejects(
+      () =>
+        makeGw(async () =>
+          new Response(JSON.stringify({ complete: true, rows: [{ id: '1', source_model_id: SRC_A, ifc_global_id: GID_1, updated_at: '' }] }), { status: 200 }),
+        ).fetchByGlobalIds({ sourceModelId: SRC_A, globalIds: [GID_1] }),
+      (err) => err instanceof SupabaseIoError && err.code === 'MISSING_VERSION',
+    );
+
+    // Truncated final batch (batch 1 succeeds, batch 2 lacks complete=true) -> entire preview fails
+    let call = 0;
+    await assert.rejects(
+      () =>
+        makeGw(async () => {
+          call += 1;
+          if (call === 1) {
+            return new Response(JSON.stringify({ complete: true, rows: [{ id: '1', source_model_id: SRC_A, ifc_global_id: GID_1, updated_at: TS_1 }] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ rows: [] }), { status: 200 });
+        }).fetchByGlobalIds({ sourceModelId: SRC_A, globalIds: [GID_1, GID_2] }),
+      (err) => err instanceof SupabaseIoError && err.code === 'TRUNCATED_READ',
+    );
+  });
+
+  it('drift before batch 1 (0/0/606) and after batch 1 (200/0/406) of 606 writes at 200/batch: records confirmed versions under original scope and never replays confirmed writes', async () => {
+    const elements = makeSyntheticElements(606, 46);
+    const byKey = new Map(elements.map((e) => [`${e.modelId}:${e.localId}`, e]));
+    const db = new Map();
+    let seq = 100000;
+    let pushHttpCalls = 0;
+
+    const realGw = createSupabaseGatewayClient(
+      { centralUrl: 'https://proj.supabase.co', publishableKey: 'anon-key' },
+      {
+        connectionId: 'c1',
+        batchSize: 200,
+        getAccessToken: async () => 'jwt-1',
+        fetchImpl: async (_url, init) => {
+          const body = JSON.parse(init.body);
+          if (body.operation === 'pull_by_global_ids') {
+            const set = new Set(body.globalIds || []);
+            const rows = Array.from(db.values()).filter((r) => r.source_model_id === body.sourceModelId && set.has(r.ifc_global_id));
+            return new Response(JSON.stringify({ rows, complete: true }), { status: 200 });
+          }
+          if (body.operation === 'push_by_global_id') {
+            pushHttpCalls += 1;
+            const saved = [];
+            for (const r of body.rows) {
+              const key = `${body.sourceModelId}::${r.ifcGlobalId}`;
+              if (r.insertOnly && db.has(key)) {
+                return new Response(JSON.stringify({ error: 'Duplicate insert', code: 'CONFLICT' }), { status: 409 });
+              }
+              const row = {
+                id: `uuid-${seq}`,
+                source_model_id: body.sourceModelId,
+                ifc_global_id: r.ifcGlobalId,
+                unique_tag: r.uniqueTag ?? null,
+                sub_tipo: r.subTipo || '',
+                tension: r.tension || '',
+                esc_acc: r.escAcc || '',
+                updated_at: `2026-12-27T12:00:00.${seq++}+00:00`,
+              };
+              db.set(key, row);
+              saved.push(row);
+            }
+            // Trigger drift right after batch 1 commits (mutating an element before batch 2 starts!)
+            if (pushHttpCalls === 1 && triggerDriftAfterBatch1) {
+              elements[500].subTipo = 'DRIFTED-AFTER-BATCH-1';
+            }
+            return new Response(JSON.stringify({ rows: saved, upsertedCount: saved.length }), { status: 200 });
+          }
+          return new Response('{}', { status: 400 });
+        },
+      },
+    );
+
+    const ctx = {
+      loadedModels: [{ name: 'P22114 - AREA HUMEDA_0.ifc', model: { modelId: 'm1' } }],
+      tagAssignments: new Map(),
+      selectionRevision: 1,
+      engine: {
+        modelIndex: {
+          getStatus: () => ({ indexing: false }),
+          getRecords: () => elements.map((e) => ({ key: `${e.modelId}:${e.localId}`, ...e })),
+        },
+      },
+    };
+    const api = {
+      getEffectiveElementRecord: (m, id) => byKey.get(`${m}:${id}`) || null,
+      getEffectiveTaggedElements: () => elements.filter((e) => e.elementTag),
+    };
+
+    const sync = initSupabaseSync(ctx, api, { createClientImpl: () => realGw });
+    sync.selectSourceModel(SRC_A, { modelId: 'm1' });
+
+    // Case A: Drift before batch 1 -> 0 committed / 0 failed / 606 unsent, 0 write HTTP calls
+    let triggerDriftAfterBatch1 = false;
+    const beforeBatch1 = await sync.pushToRegistry({
+      openSettingsIfMissing: false,
+      confirmPush: async () => {
+        elements[0].subTipo = 'DRIFTED-BEFORE-BATCH-1';
+        return { approved: true, approveUnbaselined: false };
+      },
+    });
+    assert.equal(beforeBatch1.ok, false);
+    assert.equal(beforeBatch1.reason, 'stale');
+    assert.equal(beforeBatch1.committedCount, 0);
+    assert.equal(beforeBatch1.failedCount, 0);
+    assert.equal(beforeBatch1.unsentCount, 606);
+    assert.equal(beforeBatch1.unknownOutcome, false);
+    assert.equal(pushHttpCalls, 0, 'Drift before batch 1 must send zero write requests');
+
+    // Case B: Drift after batch 1 (200 committed) of 606 writes -> 200/0/406, NO second write request!
+    triggerDriftAfterBatch1 = true;
+    const afterBatch1 = await sync.pushToRegistry({
+      openSettingsIfMissing: false,
+      confirmPush: async () => ({ approved: true, approveUnbaselined: false }),
+    });
+    assert.equal(afterBatch1.ok, false);
+    assert.equal(afterBatch1.reason, 'stale');
+    assert.equal(afterBatch1.committedCount, 200);
+    assert.equal(afterBatch1.failedCount, 0);
+    assert.equal(afterBatch1.unsentCount, 406);
+    assert.equal(afterBatch1.unknownOutcome, false);
+    assert.equal(pushHttpCalls, 1, 'Must stop immediately before sending batch 2');
+    assert.equal(db.size, 200);
+
+    // Case C: Re-preview & retry -> skips the 200 confirmed rows (0 replays!), writes ONLY remaining 406!
+    triggerDriftAfterBatch1 = false;
+    const retry = await sync.pushToRegistry({
+      openSettingsIfMissing: false,
+      confirmPush: async (plan) => {
+        assert.equal(plan.counts.unchangedCount, 200, '200 previously committed rows skipped on re-preview');
+        assert.equal(plan.counts.newCount, 406, 'Only remaining 406 unsent rows queued');
+        return { approved: true, approveUnbaselined: false };
+      },
+    });
+    assert.equal(retry.ok, true);
+    assert.equal(retry.upsertedCount, 406);
+    assert.equal(db.size, 606);
   });
 });

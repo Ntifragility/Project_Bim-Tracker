@@ -1389,11 +1389,25 @@ export function initSupabaseSync(
 
           // Revalidate scope & frozen IFC snapshot right before writing
           if (!isScopeAndSnapshotIntact()) {
+            const approvedCount =
+              plan.counts.newCount +
+              plan.counts.changedCount +
+              (decision.approveUnbaselined ? plan.counts.needsApprovalCount : 0);
+            const detail = `To DB · Aborted on drift (0 committed, 0 failed, ${approvedCount} unsent). Re-preview before retrying.`;
             return {
               tone: 'warning',
-              toastMessage: 'To DB · Cancelled',
-              detailMessage: 'To DB · Aborted stale write after model, source, account, or edit change.',
-              result: { ok: false, reason: 'stale', plan },
+              toastMessage: detail,
+              detailMessage: detail,
+              result: {
+                ok: false,
+                reason: 'stale',
+                committedCount: 0,
+                failedCount: 0,
+                unsentCount: approvedCount,
+                unknownOutcome: false,
+                savedRows: [],
+                plan,
+              },
             };
           }
 
@@ -1413,6 +1427,13 @@ export function initSupabaseSync(
               sourceModelId: activeSourceModelId,
               rows: approvedRows,
               signal,
+              onChunk: ({ chunkSavedRows } = {}) => {
+                // Record confirmed versions strictly under the ORIGINAL requestEpoch scope
+                // (never contaminates a switched account, connection, source, or model)
+                if (Array.isArray(chunkSavedRows) && chunkSavedRows.length > 0) {
+                  recordSyncedVersions(requestEpoch, chunkSavedRows);
+                }
+              },
               beforeChunk: () => {
                 if (!isScopeAndSnapshotIntact()) {
                   const driftErr = new Error('Scope or model snapshot drifted before chunk commit.');
@@ -1422,17 +1443,10 @@ export function initSupabaseSync(
               },
             });
           } catch (err) {
-            if (err?.code === 'DRIFT_ABORT') {
-              return {
-                tone: 'warning',
-                toastMessage: 'To DB · Aborted on drift',
-                detailMessage: 'To DB · Stopped pending chunks after model, source, or edit change.',
-                result: { ok: false, reason: 'stale', plan },
-              };
-            }
+            // Process partial progress FIRST (including DRIFT_ABORT after earlier committed chunks!)
             if (err?.partial) {
               const savedRows = Array.isArray(err.partial.savedRows) ? err.partial.savedRows : [];
-              if (savedRows.length > 0 && isScopeAndSnapshotIntact()) {
+              if (savedRows.length > 0) {
                 recordSyncedVersions(requestEpoch, savedRows);
               }
               const committedCount = savedRows.length || err.partial.confirmedCount || 0;
@@ -1441,6 +1455,26 @@ export function initSupabaseSync(
                 ? err.partial.unsentRows.length
                 : Math.max(0, approvedRows.length - committedCount - failedCount);
               const unknownOutcome = Boolean(err.partial.unknownOutcome);
+
+              if (err?.code === 'DRIFT_ABORT') {
+                const detail = `To DB · Aborted on drift (${committedCount} committed, ${failedCount} failed, ${unsentCount} unsent). Re-preview before retrying.`;
+                return {
+                  tone: 'warning',
+                  toastMessage: detail,
+                  detailMessage: detail,
+                  result: {
+                    ok: false,
+                    reason: 'stale',
+                    committedCount,
+                    failedCount,
+                    unsentCount,
+                    unknownOutcome: false,
+                    savedRows,
+                    plan,
+                  },
+                };
+              }
+
               const detail = unknownOutcome
                 ? `To DB · Unknown outcome (${committedCount} committed, ${failedCount} unknown, ${unsentCount} unsent). Reread before retrying.`
                 : `To DB · Partial write (${committedCount} committed, ${failedCount} failed, ${unsentCount} unsent).`;
@@ -1455,7 +1489,26 @@ export function initSupabaseSync(
                   failedCount,
                   unsentCount,
                   unknownOutcome,
+                  savedRows,
                   error: err?.message || detail,
+                  plan,
+                },
+              };
+            }
+            if (err?.code === 'DRIFT_ABORT') {
+              const detail = `To DB · Aborted on drift (0 committed, 0 failed, ${approvedRows.length} unsent). Re-preview before retrying.`;
+              return {
+                tone: 'warning',
+                toastMessage: detail,
+                detailMessage: detail,
+                result: {
+                  ok: false,
+                  reason: 'stale',
+                  committedCount: 0,
+                  failedCount: 0,
+                  unsentCount: approvedRows.length,
+                  unknownOutcome: false,
+                  savedRows: [],
                   plan,
                 },
               };
@@ -1463,9 +1516,8 @@ export function initSupabaseSync(
             throw err;
           }
 
-          if (isScopeAndSnapshotIntact()) {
-            recordSyncedVersions(requestEpoch, res.rows || []);
-          }
+          // Record confirmed versions strictly under the original requestEpoch scope
+          recordSyncedVersions(requestEpoch, res.rows || []);
           const saved = res.upsertedCount ?? approvedRows.length;
           const toastMessage = `To DB · ${saved} element${saved === 1 ? '' : 's'} saved (${plan.counts.unchangedCount} unchanged)`;
           const detailMessage = `${toastMessage} in [${projectCode}] (GlobalId-scoped).`;

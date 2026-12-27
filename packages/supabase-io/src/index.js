@@ -700,6 +700,62 @@ export function createSupabaseGatewayClient(
       const srcId = String(sourceModelId ?? '').trim();
       if (!srcId) throw new SupabaseIoError('sourceModelId is required.', { status: 400, code: 'INVALID_PAYLOAD' });
 
+      const validateBatchResponse = (data, requestedSliceSet = null, seenGids = new Set()) => {
+        if (!data || data.complete !== true || !Array.isArray(data.rows)) {
+          throw new SupabaseIoError('Incomplete or unverified GlobalId read response (missing complete=true or rows array).', {
+            status: 502,
+            code: 'TRUNCATED_READ',
+          });
+        }
+        const validated = [];
+        for (const raw of data.rows) {
+          if (!raw || typeof raw !== 'object') {
+            throw new SupabaseIoError('Malformed row in GlobalId read response.', {
+              status: 502,
+              code: 'AMBIGUOUS_READ',
+            });
+          }
+          const mapped = mapDbRowToGlobalIdRegistryRow(raw);
+          if (!IFC_GLOBAL_ID_RE.test(mapped.ifcGlobalId)) {
+            throw new SupabaseIoError(`Invalid IFC GlobalId "${mapped.ifcGlobalId}" returned by gateway.`, {
+              status: 502,
+              code: 'AMBIGUOUS_READ',
+            });
+          }
+          if (requestedSliceSet && !requestedSliceSet.has(mapped.ifcGlobalId)) {
+            throw new SupabaseIoError(`Unrequested IFC GlobalId "${mapped.ifcGlobalId}" returned by gateway.`, {
+              status: 502,
+              code: 'AMBIGUOUS_READ',
+            });
+          }
+          if (!mapped.sourceModelId || mapped.sourceModelId !== srcId) {
+            throw new SupabaseIoError(`Missing or mismatched sourceModelId "${mapped.sourceModelId}" returned.`, {
+              status: 502,
+              code: 'AMBIGUOUS_READ',
+            });
+          }
+          if (
+            !mapped.updatedAt ||
+            !ISO_TIMESTAMP_RE.test(mapped.updatedAt) ||
+            Number.isNaN(Date.parse(mapped.updatedAt))
+          ) {
+            throw new SupabaseIoError(`Missing or malformed updated_at on "${mapped.ifcGlobalId}".`, {
+              status: 502,
+              code: 'MISSING_VERSION',
+            });
+          }
+          if (seenGids.has(mapped.ifcGlobalId)) {
+            throw new SupabaseIoError(`Duplicate GlobalId "${mapped.ifcGlobalId}" returned across batches.`, {
+              status: 502,
+              code: 'AMBIGUOUS_READ',
+            });
+          }
+          seenGids.add(mapped.ifcGlobalId);
+          validated.push(mapped);
+        }
+        return validated;
+      };
+
       if (Array.isArray(globalIds)) {
         const distinctGids = Array.from(new Set(globalIds.map((g) => String(g ?? '')).filter(Boolean)));
         if (distinctGids.length === 0) return [];
@@ -707,35 +763,12 @@ export function createSupabaseGatewayClient(
         const seen = new Set();
         for (let i = 0; i < distinctGids.length; i += safeBatchSize) {
           const slice = distinctGids.slice(i, i + safeBatchSize);
+          const sliceSet = new Set(slice);
           const data = await callGateway(
             { operation: 'pull_by_global_ids', sourceModelId: srcId, globalIds: slice },
             { signal },
           );
-          if (data?.complete === false || data?.truncated === true) {
-            throw new SupabaseIoError('Incomplete or truncated GlobalId read response.', {
-              status: 502,
-              code: 'TRUNCATED_READ',
-            });
-          }
-          const rows = Array.isArray(data?.rows) ? data.rows : [];
-          for (const raw of rows) {
-            const mapped = mapDbRowToGlobalIdRegistryRow(raw);
-            if (!mapped.ifcGlobalId) continue;
-            if (mapped.sourceModelId && mapped.sourceModelId !== srcId) {
-              throw new SupabaseIoError(`Ambiguous sourceModelId "${mapped.sourceModelId}" returned.`, {
-                status: 502,
-                code: 'AMBIGUOUS_READ',
-              });
-            }
-            if (seen.has(mapped.ifcGlobalId)) {
-              throw new SupabaseIoError(`Duplicate GlobalId "${mapped.ifcGlobalId}" returned across batches.`, {
-                status: 502,
-                code: 'AMBIGUOUS_READ',
-              });
-            }
-            seen.add(mapped.ifcGlobalId);
-            collected.push(mapped);
-          }
+          collected.push(...validateBatchResponse(data, sliceSet, seen));
         }
         return collected;
       }
@@ -744,14 +777,7 @@ export function createSupabaseGatewayClient(
         { operation: 'pull_by_global_ids', sourceModelId: srcId },
         { signal },
       );
-      if (data?.complete === false || data?.truncated === true) {
-        throw new SupabaseIoError('Incomplete or truncated GlobalId read response.', {
-          status: 502,
-          code: 'TRUNCATED_READ',
-        });
-      }
-      const rows = Array.isArray(data?.rows) ? data.rows : [];
-      return rows.map(mapDbRowToGlobalIdRegistryRow).filter((r) => r.ifcGlobalId);
+      return validateBatchResponse(data, null, new Set());
     },
 
     async upsertByGlobalId({ sourceModelId, rows = [], signal, onChunk, beforeChunk } = {}) {
@@ -770,42 +796,46 @@ export function createSupabaseGatewayClient(
 
       for (let i = 0; i < payloadRows.length; i += safeBatchSize) {
         const chunk = payloadRows.slice(i, i + safeBatchSize);
-        if (typeof beforeChunk === 'function') {
-          await beforeChunk({ chunkIndex: confirmedChunks, totalChunks, chunk });
-        }
         let res;
+        let dispatched = false;
         try {
+          if (typeof beforeChunk === 'function') {
+            await beforeChunk({ chunkIndex: confirmedChunks, totalChunks, chunk });
+          }
+          dispatched = true;
           res = await callGateway(
             { operation: 'push_by_global_id', sourceModelId: srcId, rows: chunk },
             { signal },
           );
         } catch (err) {
-          const unknownOutcome = err?.code === 'TIMEOUT' || err?.code === 'NETWORK_ERROR';
+          const isPreSendAbort = !dispatched;
+          const unknownOutcome = dispatched && (err?.code === 'TIMEOUT' || err?.code === 'NETWORK_ERROR');
           const partial = {
             confirmedChunks,
             totalChunks,
             confirmedCount,
             totalCount,
             savedRows: savedRows.slice(),
-            failedRows: chunk.slice(),
-            unsentRows: payloadRows.slice(i + chunk.length),
+            failedRows: isPreSendAbort ? [] : chunk.slice(),
+            unsentRows: isPreSendAbort ? payloadRows.slice(i) : payloadRows.slice(i + chunk.length),
             unknownOutcome,
           };
           if (err instanceof SupabaseIoError) {
             err.partial = partial;
             throw err;
           }
-          throw new SupabaseIoError(err?.message || String(err), {
+          const wrapped = new SupabaseIoError(err?.message || String(err), {
             code: err?.code || 'CHUNK_FAILED',
             status: err?.status || 0,
             partial,
           });
+          throw wrapped;
         }
         const returned = Array.isArray(res?.rows) ? res.rows.map(mapDbRowToGlobalIdRegistryRow) : [];
         savedRows.push(...returned);
         confirmedChunks += 1;
         confirmedCount += chunk.length;
-        onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount });
+        onChunk?.({ confirmedChunks, totalChunks, confirmedCount, totalCount, chunkSavedRows: returned });
       }
 
       return { rows: savedRows, upsertedCount: confirmedCount, confirmedChunks, totalChunks };

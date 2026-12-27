@@ -213,6 +213,7 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
       if (body.operation === 'pull_by_global_ids') {
         return new Response(JSON.stringify({
           rows: [{ id: 'row-uuid-1', source_model_id: body.sourceModelId, ifc_global_id: GID_A, unique_tag: null, sub_tipo: '900', tension: '480V', esc_acc: '', updated_at: '2026-12-26T01:00:00Z' }],
+          complete: true,
         }), { status: 200 });
       }
       if (body.operation === 'push_by_global_id') {
@@ -776,6 +777,10 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
       path.join(REPO_ROOT, 'supabase', 'functions', 'tray-registry-gateway', 'index.ts'),
       'utf8',
     );
+    assert.deepEqual([...gatewaySrc.matchAll(/Deno[.]env[.]get[(]([^)]+)[)]/g)].map(m => m[1]),
+      ["'SUPABASE_URL'", "'SUPABASE_ANON_KEY'"]);
+    assert.match(gatewaySrc, /tray_local_access[?]select=id,project_code,can_read,can_write/);
+    assert.match(gatewaySrc, /apikey: anonKey, Authorization: authHeader/);
     assert.doesNotMatch(gatewaySrc, /resolution=merge-duplicates/, 'Gateway must have zero merge-duplicates paths');
     assert.match(gatewaySrc, /tray_registry_apply_batch/, 'Gateway must invoke atomic batch RPC');
     assert.doesNotMatch(gatewaySrc, /method:\s*['"]DELETE['"]/, 'Gateway must not perform unsafe tag-based DELETE');
