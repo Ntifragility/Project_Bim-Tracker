@@ -769,7 +769,12 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     };
   }
 
-  function getCascadingFilterResult({ freeText = "", rows = [], maxOptions = 250, visibleOnly = true } = {}) {
+  function getCascadingFilterResult({ freeText = "", rows = [], maxOptions = 250, visibleOnly = true, isItemVisible } = {}) {
+    // Item visibility may change independently of the property index revision.
+    if (visibleOnly && isItemVisible) {
+      const records = getRecords({ visibleOnly }).filter(r => isItemVisible(r.modelId, Number(r.localId)));
+      return { ...evaluateCascadingFilter({ records, freeText, rows, maxOptions }), revision: indexRevision };
+    }
     const cacheKey = JSON.stringify({ freeText, rows, maxOptions, visibleOnly });
     if (cascadingCacheRev === indexRevision && cascadingCache.has(cacheKey)) {
       return cascadingCache.get(cacheKey);

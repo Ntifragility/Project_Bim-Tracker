@@ -404,7 +404,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   function getAllExistingTagStrings() {
     const effective = api.getEffectiveTaggedElements?.() || [];
-    return effective.map((e) => e.elementTag || e.componentId || '').filter(Boolean);
+    return effective.map((e) => e.elementTag || '').filter(Boolean);
   }
 
   function getSelectedCount() {
@@ -592,7 +592,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const key = getAssignmentKey(assignment.modelId, assignment.localId);
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
       const base = api.getEffectiveElementRecord?.(assignment.modelId, assignment.localId) || prev;
-      const autoEscAcc = deriveEscAccFromUniqueTag(assignment.elementTag || assignment.componentId || '');
+      const autoEscAcc = deriveEscAccFromUniqueTag(assignment.elementTag || '');
       const applied = {
         ...assignment,
         plano: base?.plano || '',
@@ -610,7 +610,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
-      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
+      if (applied.elementTag) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
     }
     undoStack.push({ prevSeq: currentSeq, nextSeq: result.nextSequence, entries: snapshotEntries });
@@ -845,7 +845,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
-      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
+      if (applied.elementTag) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
     }
 
@@ -906,7 +906,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
       const base = api.getEffectiveElementRecord?.(u.modelId, u.localId) || prev;
       const isGlobalIdSync = Boolean(u.ifcGlobalId || u.hasTagChange);
-      const cleanTag = String(base?.elementTag || base?.componentId || u.uniqueTag || '').trim();
+      const cleanTag = String(base?.elementTag || u.uniqueTag || '').trim();
       if (!isGlobalIdSync && (base?.delete || (base && !base.elementTag && !base.componentId))) continue;
 
       const patch = {
@@ -980,7 +980,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     if (!entries.length) return false;
     if (patch.elementTag !== undefined && api.rejectTagConflict?.(entries.map(e => e.applied))) return false;
     for (const {key, applied, clearedTag} of entries) {
-      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
+      if (applied.elementTag) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
       if (clearedTag) justClearedKeys.add(key);
     }
@@ -1176,7 +1176,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       justClearedKeys.clear();
       const already = api.getEffectiveElementRecord?.(identity.modelId, identity.localId) || ctx.tagAssignments.get(key);
       const existingUniqueTag = already && already.delete !== true
-        ? String(already.elementTag || already.componentId || '').trim()
+        ? String(already.elementTag || '').trim()
         : '';
       if (existingUniqueTag) {
         alreadyTagged(existingUniqueTag);

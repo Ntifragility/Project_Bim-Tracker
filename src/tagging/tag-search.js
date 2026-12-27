@@ -23,12 +23,12 @@ export function getDistinctPropertyValues(items = [], field = 'plano') {
 // Project the same visible records used by the tree into the tag finder's row shape.
 // Pending annotations take precedence, including explicit clears. Retain unindexed
 // annotations while the model is loading and for elements absent from the index.
-export function indexedTagItems(index, annotations) {
+export function indexedTagItems(index, annotations, { visibleOnly = true } = {}) {
   if (!index?.getRecords) return annotations;
   const key = row => `${row.modelId}:${Number(row.localId)}`;
   const pending = new Map(annotations.map(row => [key(row), row]));
   const rows = [];
-  for (const rec of index.getRecords({visibleOnly: true})) {
+  for (const rec of index.getRecords({visibleOnly})) {
     const data = rec.properties?.CCP_TRAY_SYSTEM;
     const id = key(rec);
     const annotation = pending.get(id);
@@ -73,7 +73,7 @@ export function filterTaggedItems(items = [], {
   const matches = [];
   for (const item of items || []) {
     if (!item || (item.delete === true && !item.plano && !item.subTipo)) continue;
-    const tag = String(item.elementTag || item.componentId || '').trim();
+    const tag = String(item.elementTag || '').trim();
     const plano = String(item.plano || '').trim();
     const subTipo = String(item.subTipo || '').trim();
 
@@ -116,8 +116,8 @@ export function filterTaggedItems(items = [], {
   }
 
   matches.sort((a, b) => {
-    const tagA = a.elementTag || a.componentId || '';
-    const tagB = b.elementTag || b.componentId || '';
+    const tagA = a.elementTag || '';
+    const tagB = b.elementTag || '';
     if (tagA && !tagB) return -1;
     if (!tagA && tagB) return 1;
     const cmp = compareNaturalTags(tagA, tagB);
@@ -155,8 +155,8 @@ export function groupItemsByField(items = [], field = 'plano') {
     let rawVal = '';
     if (field === 'systemTag') {
       rawVal = String(item.systemTag || '').trim();
-      if (!rawVal && (item.elementTag || item.componentId)) {
-        rawVal = String(item.elementTag || item.componentId)
+      if (!rawVal && (item.elementTag)) {
+        rawVal = String(item.elementTag)
           .replace(/[.\-_]?\d+$/, '')
           .replace(/[.\-_]+$/, '')
           .trim();
