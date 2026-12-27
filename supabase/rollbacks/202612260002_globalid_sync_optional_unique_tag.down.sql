@@ -13,6 +13,7 @@ BEGIN;
 -- 1. Pause writes from authenticated clients immediately while preserving read access
 REVOKE INSERT, UPDATE, DELETE ON TABLE public.tray_tag_registry FROM authenticated;
 REVOKE INSERT, UPDATE ON TABLE public.tray_source_models FROM authenticated;
+REVOKE EXECUTE ON FUNCTION public.tray_registry_apply_batch(text, uuid, text, jsonb) FROM authenticated;
 
 -- 2. Snapshot any newly created GlobalId / untagged rows into a durable recovery archive
 CREATE TABLE IF NOT EXISTS public.tray_tag_registry_rollback_archive (

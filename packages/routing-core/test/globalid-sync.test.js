@@ -1,5 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   isValidIfcGlobalId,
   isEligibleTrayElement,
@@ -19,8 +22,15 @@ import {
   resolveFieldValuesForRecord,
   matchesQuickSearchRecord,
 } from 'viewer-core';
-import { createSupabaseGatewayClient } from 'supabase-io';
+import {
+  SupabaseIoError,
+  createSupabaseGatewayClient,
+  createSupabaseRegistryClient,
+} from 'supabase-io';
 import { initSupabaseSync } from '../../../src/ui/supabase-sync.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 
 const GID_A = '1fLomI4lnAzhimhd8JyB$v'; // Real P22114 #37102 GlobalId
 const GID_B = '2aBCdE4lnAzhimhd8JyB_w';
@@ -497,5 +507,272 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     assert.equal(pushedPayloads[0].rows.length, 1);
     assert.equal(pushedPayloads[0].rows[0].ifcGlobalId, GID_A);
     assert.equal(pushedPayloads[0].rows[0].insertOnly, true, 'Unseen rows use insertOnly creation');
+  });
+
+  it('closes concurrency bypass: validates full batch before writing, preserves microsecond timestamps, retires legacy upsertRows, and reports partial savedRows/failedRows', async () => {
+    let networkCalls = 0;
+    const sentPayloads = [];
+    const MICRO_TS = '2026-12-26T14:22:33.123456+00:00';
+    const MICRO_TS_NEXT = '2026-12-26T14:22:33.123457+00:00';
+
+    const gw = createSupabaseGatewayClient(
+      { centralUrl: 'https://example.supabase.co', publishableKey: 'pk-test' },
+      {
+        connectionId: 'conn-1',
+        batchSize: 1,
+        getAccessToken: async () => 'jwt-1',
+        fetchImpl: async (_url, init) => {
+          networkCalls += 1;
+          const body = JSON.parse(init.body);
+          sentPayloads.push(body);
+          if (body.rows[0].ifcGlobalId === GID_B) {
+            return new Response(JSON.stringify({ error: 'Stale edit conflict', code: 'STALE_CONFLICT' }), { status: 409 });
+          }
+          return new Response(
+            JSON.stringify({
+              rows: [
+                {
+                  id: 'uuid-a',
+                  source_model_id: body.sourceModelId,
+                  ifc_global_id: body.rows[0].ifcGlobalId,
+                  unique_tag: body.rows[0].uniqueTag,
+                  sub_tipo: body.rows[0].subTipo,
+                  tension: body.rows[0].tension,
+                  esc_acc: body.rows[0].escAcc,
+                  updated_at: MICRO_TS_NEXT,
+                },
+              ],
+              upsertedCount: 1,
+            }),
+            { status: 200 },
+          );
+        },
+      },
+    );
+
+    // 1. Legacy upsertRows is retired on BOTH gateway and direct registry clients (410)
+    await assert.rejects(
+      () => gw.upsertRows('P22114', [{ uniqueTag: 'PT1.01.01' }]),
+      (err) => err instanceof SupabaseIoError && err.status === 410 && err.code === 'RETIRED_LEGACY_WRITE',
+    );
+    const directClient = createSupabaseRegistryClient(
+      { url: 'https://example.supabase.co', anonKey: 'anon-test', projectCode: 'P22114' },
+      { fetchImpl: async () => new Response('[]', { status: 200 }) },
+    );
+    await assert.rejects(
+      () => directClient.upsertRows('P22114', [{ uniqueTag: 'PT1.01.01' }]),
+      (err) => err instanceof SupabaseIoError && err.status === 410 && err.code === 'RETIRED_LEGACY_WRITE',
+    );
+    assert.equal(networkCalls, 0);
+
+    // 2. Missing mode (neither insertOnly nor expectedUpdatedAt) -> rejected with 0 network calls
+    await assert.rejects(
+      () => gw.upsertByGlobalId({ sourceModelId: 'src-1', rows: [{ ifcGlobalId: GID_A, uniqueTag: null }] }),
+      (err) => err instanceof SupabaseIoError && err.code === 'INVALID_BATCH_MODE',
+    );
+
+    // 3. Conflicting mode (BOTH insertOnly: true AND expectedUpdatedAt) -> rejected with 0 network calls
+    await assert.rejects(
+      () =>
+        gw.upsertByGlobalId({
+          sourceModelId: 'src-1',
+          rows: [{ ifcGlobalId: GID_A, uniqueTag: null, insertOnly: true, expectedUpdatedAt: MICRO_TS }],
+        }),
+      (err) => err instanceof SupabaseIoError && err.code === 'INVALID_BATCH_MODE',
+    );
+
+    // 4. Malformed expectedUpdatedAt -> rejected with 0 network calls
+    await assert.rejects(
+      () =>
+        gw.upsertByGlobalId({
+          sourceModelId: 'src-1',
+          rows: [{ ifcGlobalId: GID_A, uniqueTag: null, expectedUpdatedAt: 'not-a-timestamp' }],
+        }),
+      (err) => err instanceof SupabaseIoError && err.code === 'INVALID_BATCH_MODE',
+    );
+
+    // 5. Invalid mixed batch (row 0 valid, row 1 missing mode) -> writes NOTHING (0 network calls)
+    await assert.rejects(
+      () =>
+        gw.upsertByGlobalId({
+          sourceModelId: 'src-1',
+          rows: [
+            { ifcGlobalId: GID_A, uniqueTag: null, insertOnly: true },
+            { ifcGlobalId: GID_B, uniqueTag: null },
+          ],
+        }),
+      (err) => err instanceof SupabaseIoError && err.code === 'INVALID_BATCH_MODE',
+    );
+    assert.equal(networkCalls, 0, 'Invalid mixed batch must send zero requests');
+
+    // 6. Microsecond precision preserved verbatim + partial chunk failure reports exact savedRows & failedRows
+    await assert.rejects(
+      () =>
+        gw.upsertByGlobalId({
+          sourceModelId: 'src-1',
+          rows: [
+            { ifcGlobalId: GID_A, uniqueTag: 'PT1.01.01', subTipo: '900', expectedUpdatedAt: MICRO_TS },
+            { ifcGlobalId: GID_B, uniqueTag: 'PT1.01.02', subTipo: '600', expectedUpdatedAt: MICRO_TS },
+          ],
+        }),
+      (err) =>
+        err instanceof SupabaseIoError &&
+        err.status === 409 &&
+        err.partial?.confirmedChunks === 1 &&
+        err.partial?.savedRows?.length === 1 &&
+        err.partial.savedRows[0].id === 'uuid-a' &&
+        err.partial.savedRows[0].updatedAt === MICRO_TS_NEXT &&
+        err.partial?.failedRows?.length === 1 &&
+        err.partial.failedRows[0].ifcGlobalId === GID_B,
+    );
+    assert.equal(sentPayloads[0].rows[0].expectedUpdatedAt, MICRO_TS, 'Exact microsecond timestamp preserved');
+  });
+
+  it('two-client concurrency: first edit succeeds, second gets 409 without overwriting, and concurrent insert yields one row', async () => {
+    const db = new Map();
+    let microSeq = 100000;
+    const SRC = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+    const makeStrictClient = () => ({
+      async listSourceModels() {
+        return [{ id: SRC, projectCode: 'P22114', label: 'Area Humeda' }];
+      },
+      async fetchByGlobalIds({ sourceModelId }) {
+        return Array.from(db.values())
+          .filter((r) => r.sourceModelId === sourceModelId)
+          .map((r) => ({ ...r }));
+      },
+      async upsertByGlobalId({ sourceModelId, rows }) {
+        // Atomic all-or-nothing batch transaction simulation
+        const staged = new Map(db);
+        const saved = [];
+        for (const r of rows) {
+          const hasInsert = r.insertOnly === true;
+          const hasExpected = Boolean(r.expectedUpdatedAt);
+          if (hasInsert === hasExpected) {
+            throw new SupabaseIoError('Exactly one concurrency mode required', { status: 400, code: 'INVALID_BATCH_MODE' });
+          }
+          const key = `${sourceModelId}::${r.ifcGlobalId}`;
+          const existing = staged.get(key);
+          if (hasInsert) {
+            if (existing) {
+              throw new SupabaseIoError('Concurrent insert conflict', { status: 409, code: 'CONFLICT' });
+            }
+            const next = {
+              id: `uuid-${microSeq}`,
+              sourceModelId,
+              ifcGlobalId: r.ifcGlobalId,
+              uniqueTag: r.uniqueTag ?? null,
+              subTipo: r.subTipo || '',
+              tension: r.tension || '',
+              escAcc: r.escAcc || '',
+              updatedAt: `2026-12-26T10:00:00.${microSeq++}+00:00`,
+            };
+            staged.set(key, next);
+            saved.push({ ...next });
+          } else {
+            if (!existing || existing.updatedAt !== r.expectedUpdatedAt) {
+              throw new SupabaseIoError(`Stale edit conflict on ${r.ifcGlobalId}`, { status: 409, code: 'STALE_CONFLICT' });
+            }
+            const next = {
+              ...existing,
+              uniqueTag: r.uniqueTag ?? null,
+              subTipo: r.subTipo || '',
+              tension: r.tension || '',
+              escAcc: r.escAcc || '',
+              updatedAt: `2026-12-26T10:00:00.${microSeq++}+00:00`,
+            };
+            staged.set(key, next);
+            saved.push({ ...next });
+          }
+        }
+        db.clear();
+        for (const [k, v] of staged.entries()) db.set(k, v);
+        return { rows: saved, upsertedCount: saved.length };
+      },
+    });
+
+    const makePeer = (initialSubTipo) => {
+      const state = { modelId: 'm1', localId: 37102, globalId: GID_A, ifcClass: 'IfcCableCarrierFitting', elementTag: '', subTipo: initialSubTipo, tension: '', escAcc: '' };
+      const ctx = {
+        loadedModels: [{ name: 'P22114.ifc', model: { modelId: 'm1' } }],
+        tagAssignments: new Map(),
+        engine: {
+          modelIndex: {
+            getRecords: () => [{ key: 'm1:37102', modelId: 'm1', localId: 37102, globalId: GID_A, ifcClass: 'IfcCableCarrierFitting' }],
+          },
+        },
+      };
+      const api = {
+        getEffectiveElementRecord: () => ({ ...state }),
+        getEffectiveTaggedElements: () => [],
+        applySyncedElementProperties: (updates) => {
+          for (const u of updates) state.subTipo = u.after.subTipo;
+          return { appliedCount: updates.length };
+        },
+      };
+      const sync = initSupabaseSync(ctx, api, { createClientImpl: makeStrictClient });
+      sync.selectSourceModel(SRC, { modelId: 'm1' });
+      return { state, sync };
+    };
+
+    const clientA = makePeer('900');
+    const clientB = makePeer('600');
+
+    // Concurrent insert: A succeeds (1 row), B gets 409 and does NOT overwrite A
+    const insA = await clientA.sync.pushToRegistry({ openSettingsIfMissing: false });
+    assert.equal(insA.ok, true);
+    assert.equal(db.size, 1);
+
+    const insB = await clientB.sync.pushToRegistry({ openSettingsIfMissing: false });
+    assert.equal(insB.ok, false);
+    assert.equal(insB.reason, 'conflict');
+    assert.equal(db.size, 1);
+    assert.equal(db.get(`${SRC}::${GID_A}`).subTipo, '900', 'Concurrent insert from B must not overwrite A');
+
+    // Both A and B pull the same version
+    await clientA.sync.synchronize({ openSettingsIfMissing: false });
+    await clientB.sync.synchronize({ openSettingsIfMissing: false });
+    assert.equal(clientB.state.subTipo, '900');
+
+    // A edits and pushes -> succeeds
+    clientA.state.subTipo = '1200';
+    const updA = await clientA.sync.pushToRegistry({ openSettingsIfMissing: false });
+    assert.equal(updA.ok, true);
+    assert.equal(db.get(`${SRC}::${GID_A}`).subTipo, '1200');
+
+    // B edits stale version and pushes -> 409, cannot overwrite A, local edit preserved
+    clientB.state.subTipo = '300';
+    const updB = await clientB.sync.pushToRegistry({ openSettingsIfMissing: false });
+    assert.equal(updB.ok, false);
+    assert.equal(updB.reason, 'conflict');
+    assert.equal(db.get(`${SRC}::${GID_A}`).subTipo, '1200', 'Stale update must not overwrite A');
+    assert.equal(clientB.state.subTipo, '300', 'Unsaved local edit retained after 409');
+  });
+
+  it('gateway, migration SQL, and read-only preflight SQL enforce concurrency and zero bypasses', () => {
+    const gatewaySrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'supabase', 'functions', 'tray-registry-gateway', 'index.ts'),
+      'utf8',
+    );
+    assert.doesNotMatch(gatewaySrc, /resolution=merge-duplicates/, 'Gateway must have zero merge-duplicates paths');
+    assert.match(gatewaySrc, /tray_registry_apply_batch/, 'Gateway must invoke atomic batch RPC');
+    assert.doesNotMatch(gatewaySrc, /method:\s*['"]DELETE['"]/, 'Gateway must not perform unsafe tag-based DELETE');
+
+    const migrationSql = fs.readFileSync(
+      path.join(REPO_ROOT, 'supabase', 'migrations', '202612260002_globalid_sync_optional_unique_tag.sql'),
+      'utf8',
+    );
+    assert.match(migrationSql, /CREATE OR REPLACE FUNCTION public\.tray_registry_apply_batch/, 'Migration defines atomic batch RPC');
+    assert.match(migrationSql, /GREATEST\(clock_timestamp\(\),\s*OLD\.updated_at \+ interval '1 microsecond'\)/, 'DB strictly advances updated_at');
+    assert.match(migrationSql, /app\.expected_updated_at/, 'DB boundary trigger enforces optimistic concurrency for authenticated clients');
+    assert.doesNotMatch(migrationSql, /GRANT[^;]*DELETE[^;]*ON TABLE public\.tray_tag_registry TO authenticated/i, 'Direct DELETE revoked from authenticated');
+
+    const preflightPath = path.join(REPO_ROOT, 'supabase', 'preflight', '202612260002_preflight_audit.sql');
+    assert.equal(fs.existsSync(preflightPath), true, 'Standalone read-only preflight SQL file must exist');
+    const preflightSql = fs.readFileSync(preflightPath, 'utf8');
+    // Strip SQL line comments before checking read-only invariant
+    const stripped = preflightSql.replace(/--.*$/gm, '');
+    assert.doesNotMatch(stripped, /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE)\b/i, 'Preflight SQL must be strictly read-only');
   });
 });

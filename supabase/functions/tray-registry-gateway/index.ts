@@ -18,16 +18,16 @@ function json(body: unknown, status = 200) {
 }
 
 const IFC_GLOBAL_ID_RE = /^[0-3][0-9A-Za-z_$]{21}$/;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})$/;
 const ALLOWED_OPERATIONS = new Set([
   'test',
   'pull',
-  'push',
   'list_sources',
   'create_source',
   'pull_by_global_ids',
   'push_by_global_id',
 ]);
-const WRITE_OPERATIONS = new Set(['push', 'create_source', 'push_by_global_id']);
+const WRITE_OPERATIONS = new Set(['create_source', 'push_by_global_id']);
 
 function quoteIn(val: string) {
   return `"${String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -56,6 +56,9 @@ Deno.serve(async (req) => {
 
   const connectionId = String(payload.connectionId ?? '').trim();
   const operation = String(payload.operation ?? '').trim();
+  if (operation === 'push') {
+    return json({ error: 'Legacy tag-based push/delete is retired. Use push_by_global_id with optimistic concurrency.' }, 410);
+  }
   if (!connectionId || !ALLOWED_OPERATIONS.has(operation)) {
     return json({ error: 'Valid connectionId and operation are required' }, 400);
   }
@@ -218,33 +221,38 @@ Deno.serve(async (req) => {
     const validSource = await verifySourceModelInProject(sourceModelId);
     if (!validSource) return json({ error: 'Source model does not belong to this project' }, 403);
 
-    const rawRows = Array.isArray(payload.rows) ? payload.rows : [];
+    if (!Array.isArray(payload.rows)) {
+      return json({ error: 'rows must be an array' }, 400);
+    }
+    const rawRows = payload.rows;
     const seenGids = new Set<string>();
     const seenNormTags = new Set<string>();
-    const normalized: Array<{
-      project_code: string;
-      source_model_id: string;
+    const rpcRows: Array<{
       ifc_global_id: string;
       unique_tag: string | null;
       sub_tipo: string;
       tension: string;
       esc_acc: string;
-      updated_by: string;
-      expectedUpdatedAt: string | null;
-      insertOnly: boolean;
+      insert_only: boolean;
+      expected_updated_at: string | null;
     }> = [];
 
-    for (const r of rawRows as Array<Record<string, unknown>>) {
-      const gid = String(r?.ifcGlobalId ?? '');
+    // Validate the ENTIRE batch before issuing any write
+    for (let i = 0; i < rawRows.length; i += 1) {
+      const r = rawRows[i] as Record<string, unknown>;
+      if (!r || typeof r !== 'object') {
+        return json({ error: `Row ${i} must be an object` }, 400);
+      }
+      const gid = String(r.ifcGlobalId ?? '');
       if (!IFC_GLOBAL_ID_RE.test(gid)) {
-        return json({ error: `Malformed IFC GlobalId: "${gid}"` }, 400);
+        return json({ error: `Malformed IFC GlobalId at row ${i}: "${gid}"` }, 400);
       }
       if (seenGids.has(gid)) {
         return json({ error: `Duplicate IFC GlobalId in request: "${gid}"` }, 400);
       }
       seenGids.add(gid);
 
-      const rawTag = r?.uniqueTag;
+      const rawTag = r.uniqueTag;
       const cleanTag = rawTag === null || rawTag === undefined ? null : (String(rawTag).trim() || null);
       if (cleanTag !== null) {
         const normTag = cleanTag.toUpperCase();
@@ -254,102 +262,91 @@ Deno.serve(async (req) => {
         seenNormTags.add(normTag);
       }
 
-      normalized.push({
-        project_code: projectCode,
-        source_model_id: sourceModelId,
+      // Strict concurrency mode validation: EXACTLY ONE of insertOnly=true OR valid ISO expectedUpdatedAt
+      if (r.insertOnly !== undefined && typeof r.insertOnly !== 'boolean') {
+        return json({ error: `Row ${i} (${gid}): insertOnly must be a boolean` }, 400);
+      }
+      const insertOnly = r.insertOnly === true;
+      const rawExpected = r.expectedUpdatedAt;
+      const hasExpected = rawExpected !== undefined && rawExpected !== null && rawExpected !== '';
+      let expectedUpdatedAt: string | null = null;
+      if (hasExpected) {
+        if (typeof rawExpected !== 'string' || !ISO_TIMESTAMP_RE.test(rawExpected.trim()) || Number.isNaN(Date.parse(rawExpected.trim()))) {
+          return json({ error: `Row ${i} (${gid}): malformed expectedUpdatedAt timestamp` }, 400);
+        }
+        // Preserve exact microsecond timestamp precision verbatim
+        expectedUpdatedAt = rawExpected.trim();
+      }
+
+      if (insertOnly && expectedUpdatedAt !== null) {
+        return json({ error: `Row ${i} (${gid}): cannot specify both insertOnly and expectedUpdatedAt` }, 400);
+      }
+      if (!insertOnly && expectedUpdatedAt === null) {
+        return json({ error: `Row ${i} (${gid}): must specify either insertOnly=true or expectedUpdatedAt` }, 400);
+      }
+
+      rpcRows.push({
         ifc_global_id: gid,
         unique_tag: cleanTag,
-        sub_tipo: String(r?.subTipo ?? '').trim(),
-        tension: String(r?.tension ?? '').trim(),
-        esc_acc: String(r?.escAcc ?? '').trim(),
-        updated_by: userData.user.email || userId,
-        expectedUpdatedAt: r?.expectedUpdatedAt ? String(r.expectedUpdatedAt) : null,
-        insertOnly: Boolean(r?.insertOnly),
+        sub_tipo: String(r.subTipo ?? '').trim(),
+        tension: String(r.tension ?? '').trim(),
+        esc_acc: String(r.escAcc ?? '').trim(),
+        insert_only: insertOnly,
+        expected_updated_at: expectedUpdatedAt,
       });
     }
 
-    if (normalized.length === 0) {
+    if (rpcRows.length === 0) {
       return json({ rows: [], upsertedCount: 0 });
     }
 
-    const selectCols = 'id,source_model_id,ifc_global_id,unique_tag,sub_tipo,tension,esc_acc,updated_at';
-    const savedRows: unknown[] = [];
-    const versioned = normalized.filter((r) => r.expectedUpdatedAt);
-    const insertOnlyRows = normalized.filter((r) => !r.expectedUpdatedAt && r.insertOnly);
-    const unversioned = normalized.filter((r) => !r.expectedUpdatedAt && !r.insertOnly);
+    // Single-transaction atomic batch execution via DB RPC (preserves RLS under SECURITY INVOKER)
+    const rpcUrl = `${baseRestUrl}/rpc/tray_registry_apply_batch`;
+    const res = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: {
+        ...targetHeaders,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        p_project_code: projectCode,
+        p_source_model_id: sourceModelId,
+        p_updated_by: userData.user.email || userId,
+        p_rows: rpcRows,
+      }),
+    });
 
-    // Atomic optimistic concurrency check for versioned updates
-    for (const row of versioned) {
-      const patchUrl =
-        `${tableUrl}?select=${selectCols}` +
-        `&project_code=eq.${encodeURIComponent(projectCode)}` +
-        `&source_model_id=eq.${encodeURIComponent(sourceModelId)}` +
-        `&ifc_global_id=eq.${encodeURIComponent(row.ifc_global_id)}` +
-        `&updated_at=eq.${encodeURIComponent(row.expectedUpdatedAt!)}`;
-      const res = await fetch(patchUrl, {
-        method: 'PATCH',
-        headers: {
-          ...targetHeaders,
-          'Content-Type': 'application/json',
-          Prefer: 'return=representation',
-        },
-        body: JSON.stringify({
-          unique_tag: row.unique_tag,
-          sub_tipo: row.sub_tipo,
-          tension: row.tension,
-          esc_acc: row.esc_acc,
-          updated_by: row.updated_by,
-        }),
-      });
-      if (res.status === 409) return json({ error: 'Duplicate UNIQUE TAG conflict in project registry' }, 409);
-      if (!res.ok) return json({ error: 'Target conditional update failed' }, 502);
-      const updated = await res.json();
-      if (!Array.isArray(updated) || updated.length === 0) {
-        return json({ error: `Stale edit conflict on ${row.ifc_global_id}. Pull latest before retrying.` }, 409);
+    if (!res.ok) {
+      let pgCode = '';
+      let pgMsg = '';
+      try {
+        const errJson = await res.json();
+        pgCode = String(errJson?.code ?? '');
+        pgMsg = String(errJson?.message ?? errJson?.error ?? '');
+      } catch {
+        pgMsg = '';
       }
-      savedRows.push(...updated);
+      if (res.status === 409 || pgCode === '23505') {
+        return json({ error: pgMsg || 'Concurrent insert or duplicate UNIQUE TAG conflict', code: 'CONFLICT' }, 409);
+      }
+      if (pgCode === '40001') {
+        return json({ error: pgMsg || 'Stale edit conflict. Pull latest before retrying.', code: 'STALE_CONFLICT' }, 409);
+      }
+      if (pgCode === '22023' || pgCode === '23514') {
+        return json({ error: pgMsg || 'Invalid batch payload', code: 'INVALID_PAYLOAD' }, 400);
+      }
+      if (res.status === 403 || pgCode === '42501') {
+        return json({ error: pgMsg || 'Access denied for this project/source', code: 'FORBIDDEN' }, 403);
+      }
+      if (res.status === 404 || pgCode === '42883' || pgCode === 'PGRST202') {
+        return json({ error: 'Registry batch RPC missing. Apply migration 202612260002 first.', code: 'MIGRATION_REQUIRED' }, 503);
+      }
+      return json({ error: 'Target atomic batch write failed' }, 502);
     }
 
-    // Insert-only creation for unseen rows (fails with 409 if concurrently created by another user)
-    if (insertOnlyRows.length > 0) {
-      const insertBody = insertOnlyRows.map(({ expectedUpdatedAt: _e, insertOnly: _i, ...dbRow }) => dbRow);
-      const insertUrl = `${tableUrl}?select=${selectCols}`;
-      const res = await fetch(insertUrl, {
-        method: 'POST',
-        headers: {
-          ...targetHeaders,
-          'Content-Type': 'application/json',
-          Prefer: 'return=representation',
-        },
-        body: JSON.stringify(insertBody),
-      });
-      if (res.status === 409) return json({ error: 'Concurrent insert or duplicate UNIQUE TAG conflict' }, 409);
-      if (res.status === 404) return json({ error: 'Table missing' }, 404);
-      if (!res.ok) return json({ error: 'Target insert failed' }, 502);
-      const part = await res.json();
-      if (Array.isArray(part)) savedRows.push(...part);
-    }
-
-    if (unversioned.length > 0) {
-      const upsertBody = unversioned.map(({ expectedUpdatedAt: _ignored, insertOnly: _i, ...dbRow }) => dbRow);
-      const upsertUrl = `${tableUrl}?select=${selectCols}&on_conflict=project_code,source_model_id,ifc_global_id`;
-      const res = await fetch(upsertUrl, {
-        method: 'POST',
-        headers: {
-          ...targetHeaders,
-          'Content-Type': 'application/json',
-          Prefer: 'resolution=merge-duplicates,return=representation',
-        },
-        body: JSON.stringify(upsertBody),
-      });
-      if (res.status === 409) return json({ error: 'Duplicate UNIQUE TAG conflict in project registry' }, 409);
-      if (res.status === 404) return json({ error: 'Table missing' }, 404);
-      if (!res.ok) return json({ error: 'Target GlobalId push failed' }, 502);
-      const part = await res.json();
-      if (Array.isArray(part)) savedRows.push(...part);
-    }
-
-    return json({ rows: savedRows, upsertedCount: savedRows.length });
+    const savedRows = await res.json();
+    const arr = Array.isArray(savedRows) ? savedRows : [];
+    return json({ rows: arr, upsertedCount: arr.length });
   }
 
   if (operation === 'test') {
@@ -395,55 +392,5 @@ Deno.serve(async (req) => {
     return json({ rows });
   }
 
-  // operation === 'push'
-  const rawRows = Array.isArray(payload.rows) ? payload.rows : [];
-  const validRows = rawRows
-    .map((r: Record<string, unknown>) => ({
-      project_code: projectCode,
-      unique_tag: String(r?.uniqueTag ?? '').trim(),
-      sub_tipo: String(r?.subTipo ?? '').trim(),
-      tension: String(r?.tension ?? '').trim(),
-      esc_acc: String(r?.escAcc ?? '').trim(),
-      updated_by: userData.user.email || userId,
-    }))
-    .filter((r) => r.unique_tag.length > 0);
-
-  const rawDeleteTags = Array.isArray(payload.deleteTags) ? payload.deleteTags : [];
-  const deleteTags = Array.from(
-    new Set(rawDeleteTags.map((t) => String(t ?? '').trim()).filter(Boolean)),
-  );
-
-  if (validRows.length === 0 && deleteTags.length === 0) {
-    return json({ upsertedCount: 0, deletedCount: 0 });
-  }
-
-  if (validRows.length > 0) {
-    const res = await fetch(`${tableUrl}?on_conflict=project_code,unique_tag`, {
-      method: 'POST',
-      headers: {
-        ...targetHeaders,
-        'Content-Type': 'application/json',
-        Prefer: 'resolution=merge-duplicates,return=minimal',
-      },
-      body: JSON.stringify(validRows),
-    });
-    if (res.status === 404) return json({ error: 'Table missing' }, 404);
-    if (!res.ok) return json({ error: 'Target push failed' }, 502);
-  }
-
-  let deletedCount = 0;
-  for (let i = 0; i < deleteTags.length; i += 200) {
-    const slice = deleteTags.slice(i, i + 200);
-    const inExpr = `in.(${slice.map(quoteIn).join(',')})`;
-    const delUrl = `${tableUrl}?project_code=eq.${encodeURIComponent(projectCode)}&unique_tag=${encodeURIComponent(inExpr)}`;
-    const res = await fetch(delUrl, {
-      method: 'DELETE',
-      headers: { ...targetHeaders, Prefer: 'return=minimal' },
-    });
-    if (res.status === 404) return json({ error: 'Table missing' }, 404);
-    if (!res.ok) return json({ error: 'Target delete failed' }, 502);
-    deletedCount += slice.length;
-  }
-
-  return json({ upsertedCount: validRows.length, deletedCount });
+  return json({ error: 'Unsupported operation' }, 400);
 });

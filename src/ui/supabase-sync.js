@@ -1094,11 +1094,27 @@ export function initSupabaseSync(
             };
           }
 
-          const res = await client.upsertByGlobalId({
-            sourceModelId: activeSourceModelId,
-            rows: extracted.rows,
-            signal,
-          });
+          let res;
+          try {
+            res = await client.upsertByGlobalId({
+              sourceModelId: activeSourceModelId,
+              rows: extracted.rows,
+              signal,
+            });
+          } catch (err) {
+            // Preserve version tokens for any already-committed chunks while keeping unsaved edits intact
+            if (
+              Array.isArray(err?.partial?.savedRows) &&
+              err.partial.savedRows.length > 0 &&
+              requestEpoch.accountId === (sessionState?.user?.id || '') &&
+              requestEpoch.connectionId === activeConnectionId &&
+              requestEpoch.sourceModelId === activeSourceModelId &&
+              requestEpoch.boundModelId === activeBoundModelId
+            ) {
+              recordSyncedVersions(activeSourceModelId, err.partial.savedRows);
+            }
+            throw err;
+          }
           if (
             requestEpoch.accountId === (sessionState?.user?.id || '') &&
             requestEpoch.connectionId === activeConnectionId &&
