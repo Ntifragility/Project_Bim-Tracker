@@ -384,6 +384,7 @@ export function initViewerChrome(ctx, dom, api) {
           defaultWidth: 330,
           minWidth: 260,
           maxWidth: 560,
+          resizable: false,
           getWidthPolicy: ({ activeId, modeKey, docked, winW, leftEdge, minWidth, maxWidth }) => {
             const widthKey = `${activeId || 'default'}:${modeKey || 'default'}`;
             if (!docked) {

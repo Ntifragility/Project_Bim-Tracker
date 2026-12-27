@@ -426,4 +426,22 @@ describe("Shared Navisworks Right Sidebar Host", () => {
       globalThis.window = prevWin;
     }
   });
+
+  it("resizable: false omits the outer resize grip and keeps pure Auto-fit sizing", () => {
+    const { doc } = createDomStub();
+    const host = createRightSidebarHost({
+      host: doc.body,
+      resizable: false,
+      defaultWidth: 330,
+      minWidth: 260,
+      maxWidth: 560,
+    });
+    const pTree = host.registerPane("tree", { title: "Selection Tree" });
+    host.activate("tree");
+    assert.equal(host.el.querySelectorAll("[data-rs-grip]").length, 0, "No outer resize grip mounted");
+    pTree.setPreferredWidth(390, { modeKey: "default" });
+    assert.equal(host.getWidth(), 390);
+    assert.equal(host.getWidthMode("tree", "default"), "auto");
+    host.destroy();
+  });
 });

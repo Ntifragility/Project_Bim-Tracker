@@ -643,6 +643,7 @@ export function createRightSidebarHost({
   minWidth = 260,
   maxWidth = 560,
   minCanvasWidth = 320,
+  resizable = true,
   getWidthPolicy = null,
   onClose = null,
   onResize = null,
@@ -732,72 +733,76 @@ export function createRightSidebarHost({
     }
   });
 
-  // Resize grip
-  const grip = doc.createElement("div");
-  grip.className = "rc-rs-grip";
-  grip.setAttribute("data-rs-grip", "true");
-  grip.setAttribute("role", "separator");
-  grip.setAttribute("aria-orientation", "vertical");
-  grip.setAttribute("aria-label", "Resize right sidebar");
-  grip.tabIndex = 0;
-  grip.title = "Drag to pin width · Double-click to resume Auto";
+  // Resize grip (only mounted when `resizable` is true; pure Auto-fit hosts omit it)
+  let grip = null;
+  let destroyGripDrag = () => {};
+  if (resizable) {
+    grip = doc.createElement("div");
+    grip.className = "rc-rs-grip";
+    grip.setAttribute("data-rs-grip", "true");
+    grip.setAttribute("role", "separator");
+    grip.setAttribute("aria-orientation", "vertical");
+    grip.setAttribute("aria-label", "Resize right sidebar");
+    grip.tabIndex = 0;
+    grip.title = "Drag to pin width · Double-click to resume Auto";
 
-  let resizeStartW = widthPx;
-  let resizeDragMoved = false;
-  let resizeStartPref = null;
-  let resizeStartKey = null;
-  const destroyGripDrag = attachPointerDrag(grip, {
-    doc,
-    onStart() {
-      const info = resolveActiveWidthPolicy();
-      resizeStartW = widthPx;
-      resizeDragMoved = false;
-      resizeStartKey = info.prefKey;
-      const cur = widthPrefs.get(info.prefKey);
-      resizeStartPref = cur ? { ...cur } : null;
-    },
-    onMove(_e, { dx }) {
-      if (!resizeDragMoved && Math.abs(dx) < 2) return;
-      resizeDragMoved = true;
-      setWidth(resizeStartW - dx);
-    },
-    onEnd(_e, { cancelled }) {
-      if (cancelled) {
-        if (resizeStartKey) {
-          if (resizeStartPref) widthPrefs.set(resizeStartKey, { ...resizeStartPref });
-          else widthPrefs.delete(resizeStartKey);
+    let resizeStartW = widthPx;
+    let resizeDragMoved = false;
+    let resizeStartPref = null;
+    let resizeStartKey = null;
+    destroyGripDrag = attachPointerDrag(grip, {
+      doc,
+      onStart() {
+        const info = resolveActiveWidthPolicy();
+        resizeStartW = widthPx;
+        resizeDragMoved = false;
+        resizeStartKey = info.prefKey;
+        const cur = widthPrefs.get(info.prefKey);
+        resizeStartPref = cur ? { ...cur } : null;
+      },
+      onMove(_e, { dx }) {
+        if (!resizeDragMoved && Math.abs(dx) < 2) return;
+        resizeDragMoved = true;
+        setWidth(resizeStartW - dx);
+      },
+      onEnd(_e, { cancelled }) {
+        if (cancelled) {
+          if (resizeStartKey) {
+            if (resizeStartPref) widthPrefs.set(resizeStartKey, { ...resizeStartPref });
+            else widthPrefs.delete(resizeStartKey);
+          }
+          updateGeometry();
         }
-        updateGeometry();
-      }
-      if (resizeDragMoved || cancelled) {
-        onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
-      }
-      resizeDragMoved = false;
-      resizeStartPref = null;
-      resizeStartKey = null;
-    },
-  });
+        if (resizeDragMoved || cancelled) {
+          onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
+        }
+        resizeDragMoved = false;
+        resizeStartPref = null;
+        resizeStartKey = null;
+      },
+    });
 
-  grip.addEventListener("dblclick", (e) => {
-    e.preventDefault?.();
-    e.stopPropagation?.();
-    resetToAuto();
-  });
-
-  grip.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-      e.preventDefault?.();
-      e.stopPropagation?.();
-      const step = e.shiftKey ? 32 : 16;
-      const delta = e.key === "ArrowLeft" ? step : -step;
-      setWidth(widthPx + delta);
-      onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
-    } else if (e.key === "Enter" || e.key === "0") {
+    grip.addEventListener("dblclick", (e) => {
       e.preventDefault?.();
       e.stopPropagation?.();
       resetToAuto();
-    }
-  });
+    });
+
+    grip.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        const step = e.shiftKey ? 32 : 16;
+        const delta = e.key === "ArrowLeft" ? step : -step;
+        setWidth(widthPx + delta);
+        onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
+      } else if (e.key === "Enter" || e.key === "0") {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        resetToAuto();
+      }
+    });
+  }
 
   // Header
   const header = doc.createElement("div");
@@ -845,7 +850,8 @@ export function createRightSidebarHost({
   body.className = "rc-rs-body";
   body.setAttribute("data-rs-body", "true");
 
-  root.append(grip, header, body);
+  if (grip) root.append(grip, header, body);
+  else root.append(header, body);
   mountRoot.appendChild(root);
 
   function getPrefKey(paneId = activeId, modeKey = null) {
