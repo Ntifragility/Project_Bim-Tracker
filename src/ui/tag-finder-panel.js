@@ -29,7 +29,6 @@ import {
   encodeFieldRef,
   decodeFieldRef,
   createTextMeasurer,
-  finalizeColumnLayout,
   createAsyncColumnSizer,
 } from 'viewer-core';
 import { attachPointerDrag } from 'ribbon-chrome';
@@ -43,17 +42,11 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
   let query = '';
   let cascadingRows = DEFAULT_FIND_TAGS_ROWS.map((r) => ({ ...r, field: { ...r.field } }));
   let activeColumns = deriveFindTagsColumns(cascadingRows);
-  const columnWidthsByFieldId = new Map();
   const textMeasurer = createTextMeasurer({ maxEntries: 8000 });
   const columnSizer = createAsyncColumnSizer({ batchSize: 400, measurer: textMeasurer });
-  let latestAutoWidths = activeColumns.map((c) => c.minWidth || 80);
-  let latestRowCount = 0;
   let matchedRecordsByKey = new Map();
   let lastMatchedRecords = null;
   let rowDragCleanups = [];
-  let colResizeCleanups = [];
-  let pendingResizeRaf = null;
-  let pendingLayoutToApply = null;
   let searchTableWrap = null;
   let lastResetNotice = '';
   let nextRowUid = 1;
@@ -340,30 +333,11 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     rowDragCleanups = [];
   }
 
-  function cleanupColResizes() {
-    for (const fn of colResizeCleanups) {
-      try { fn(); } catch { /* ignore */ }
-    }
-    colResizeCleanups = [];
-    if (pendingResizeRaf !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(pendingResizeRaf);
-      pendingResizeRaf = null;
-    }
-    pendingLayoutToApply = null;
-  }
-
-  function getCurrentColumnWidths() {
-    return finalizeColumnLayout({
-      columns: activeColumns,
-      autoWidths: latestAutoWidths,
-      manualWidths: columnWidthsByFieldId,
-      rowCount: latestRowCount,
-    }).widths;
-  }
-
   function applyComputedLayout(layout, { updateHost = true } = {}) {
     if (!layout || !layout.widths?.length) return;
-    const gridTemplate = layout.widths.map((w) => `${w}px`).join(' ');
+    // minmax(Wpx, Wfr): guarantees full-text minimum width (horizontal scroll when overflowing)
+    // while smoothly filling 100% of wider panels with zero dead space or cut-off borders.
+    const gridTemplate = layout.widths.map((w) => `minmax(${w}px, ${w}fr)`).join(' ');
     if (searchTableWrap && typeof searchTableWrap.style?.setProperty === 'function') {
       searchTableWrap.style.setProperty('--tf-grid-cols', gridTemplate);
       searchTableWrap.style.setProperty('--tf-table-min-w', `${layout.totalTableWidth}px`);
@@ -376,52 +350,20 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     }
   }
 
-  function scheduleLayoutApply(layout, opts = { updateHost: true }) {
-    pendingLayoutToApply = { layout, opts };
-    if (typeof requestAnimationFrame !== 'function') {
-      const next = pendingLayoutToApply;
-      pendingLayoutToApply = null;
-      applyComputedLayout(next.layout, next.opts);
-      return;
-    }
-    if (pendingResizeRaf !== null) return;
-    pendingResizeRaf = requestAnimationFrame(() => {
-      pendingResizeRaf = null;
-      const next = pendingLayoutToApply;
-      pendingLayoutToApply = null;
-      if (next) applyComputedLayout(next.layout, next.opts);
-    });
-  }
-
-  function reapplyManualOverrides({ immediate = false } = {}) {
-    const layout = finalizeColumnLayout({
-      columns: activeColumns,
-      autoWidths: latestAutoWidths,
-      manualWidths: columnWidthsByFieldId,
-      rowCount: latestRowCount,
-    });
-    if (immediate) applyComputedLayout(layout, { updateHost: true });
-    else scheduleLayoutApply(layout, { updateHost: true });
-  }
-
   function recomputeSearchColumnLayout() {
     columnSizer.schedule(
       {
         columns: activeColumns,
         records: lastMatchedRecords,
         fallbackItems: lastMatchedRecords ? null : currentMatches,
-        manualWidths: columnWidthsByFieldId,
       },
       (layout) => {
-        latestAutoWidths = layout.autoWidths;
-        latestRowCount = layout.rowCount;
         applyComputedLayout(layout, { updateHost: true });
       },
     );
   }
 
   function renderSearchHeader(columns) {
-    cleanupColResizes();
     const isHosted = Boolean(hostPane);
     listHeader.className = isHosted ? 'rc-rs-tag-search-header' : '';
     if (isHosted) {
@@ -429,14 +371,13 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     }
     listHeader.innerHTML = '';
 
-    columns.forEach((col, colIdx) => {
+    for (const col of columns) {
       const cell = document.createElement('div');
       cell.dataset.colId = col.colId;
-      cell.dataset.colWidthMode = columnWidthsByFieldId.has(col.colId) ? 'manual' : 'auto';
       cell.className = isHosted ? 'rc-rs-tag-header-cell' : '';
       if (!isHosted) {
         cell.style.cssText =
-          'position:relative;display:flex;align-items:center;min-width:0;padding:4px 10px 4px 6px;overflow:hidden;';
+          'display:flex;align-items:center;min-width:0;padding:4px 6px;overflow:hidden;';
       }
 
       const labelSpan = document.createElement('span');
@@ -447,90 +388,9 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       labelSpan.textContent = col.label;
       labelSpan.title = col.fullLabel || col.label;
 
-      const sep = document.createElement('div');
-      sep.className = isHosted ? 'rc-rs-tag-col-resize' : '';
-      if (!isHosted) {
-        sep.style.cssText =
-          'position:absolute;top:0;right:0;bottom:0;width:7px;cursor:col-resize;border-right:1px solid #334155;';
-      }
-      sep.dataset.colResizeHandle = 'true';
-      sep.dataset.colId = col.colId;
-      sep.setAttribute('role', 'separator');
-      sep.setAttribute('aria-orientation', 'vertical');
-      sep.setAttribute('aria-label', `Resize ${col.label} column`);
-      sep.tabIndex = 0;
-      sep.title = 'Drag to pin width · Double-click or Enter to restore Auto · Arrow keys to adjust';
-
-      const syncCellModeAttr = () => {
-        cell.dataset.colWidthMode = columnWidthsByFieldId.has(col.colId) ? 'manual' : 'auto';
-      };
-
-      sep.addEventListener('click', (e) => e.stopPropagation());
-      sep.addEventListener('dblclick', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        // Restore continuous Auto sizing for this field (even after future filter changes)
-        columnWidthsByFieldId.delete(col.colId);
-        syncCellModeAttr();
-        reapplyManualOverrides({ immediate: true });
-      });
-      sep.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === '0') {
-          e.preventDefault();
-          e.stopPropagation();
-          columnWidthsByFieldId.delete(col.colId);
-          syncCellModeAttr();
-          reapplyManualOverrides({ immediate: true });
-          return;
-        }
-        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-        e.preventDefault();
-        e.stopPropagation();
-        const step = e.shiftKey ? 24 : 12;
-        const delta = e.key === 'ArrowRight' ? step : -step;
-        const currentWidths = getCurrentColumnWidths();
-        const cur = currentWidths[colIdx] ?? col.minWidth;
-        columnWidthsByFieldId.set(col.colId, Math.max(col.minWidth, cur + delta));
-        syncCellModeAttr();
-        reapplyManualOverrides({ immediate: true });
-      });
-
-      let startW = col.minWidth;
-      let hadManual = false;
-      let dragMoved = false;
-      const destroyDrag = attachPointerDrag(sep, {
-        doc: document,
-        onStart(e) {
-          e?.stopPropagation?.();
-          dragMoved = false;
-          hadManual = columnWidthsByFieldId.has(col.colId);
-          const currentWidths = getCurrentColumnWidths();
-          startW = currentWidths[colIdx] ?? col.minWidth;
-        },
-        onMove(_e, { dx }) {
-          if (!dragMoved && Math.abs(dx) < 2) return;
-          dragMoved = true;
-          columnWidthsByFieldId.set(col.colId, Math.max(col.minWidth, Math.round(startW + dx)));
-          syncCellModeAttr();
-          reapplyManualOverrides({ immediate: false });
-        },
-        onEnd(_e, { cancelled }) {
-          if (cancelled) {
-            if (hadManual) columnWidthsByFieldId.set(col.colId, startW);
-            else columnWidthsByFieldId.delete(col.colId);
-            syncCellModeAttr();
-            reapplyManualOverrides({ immediate: true });
-          } else if (dragMoved) {
-            reapplyManualOverrides({ immediate: true });
-          }
-          dragMoved = false;
-        },
-      });
-      colResizeCleanups.push(destroyDrag);
-
-      cell.append(labelSpan, sep);
+      cell.append(labelSpan);
       listHeader.appendChild(cell);
-    });
+    }
   }
 
   function renderCascadingControls(cascadingResult) {
@@ -928,7 +788,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       searchTableWrap.className = 'rc-rs-tag-search-table';
     } else {
       searchTableWrap.style.cssText =
-        'display:flex;flex-direction:column;min-width:var(--tf-table-min-w,100%);width:max-content;';
+        'display:flex;flex-direction:column;min-width:max(100%,var(--tf-table-min-w,100%));width:max(100%,var(--tf-table-min-w,100%));';
     }
 
     renderSearchHeader(activeColumns);
@@ -1152,7 +1012,6 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       b.style.opacity = hasMatches ? '1' : '0.45';
     }
 
-    cleanupColResizes();
     searchTableWrap = null;
     listEl.innerHTML = '';
     if (!hasMatches) {
@@ -1320,7 +1179,6 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
         savedScrollTop = listEl.scrollTop || 0;
         columnSizer.cancel();
         cleanupRowDrags();
-        cleanupColResizes();
         if (isOpen) {
           isOpen = false;
           panel.style.display = 'none';
@@ -1382,7 +1240,6 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       isOpen = false;
       columnSizer.cancel();
       cleanupRowDrags();
-      cleanupColResizes();
       if (hostRef) {
         if (hostRef.getActiveId() === 'tags') hostRef.close();
       } else {
