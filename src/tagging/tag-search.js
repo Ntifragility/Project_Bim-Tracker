@@ -35,8 +35,10 @@ export function indexedTagItems(index, annotations) {
     if (!data && !annotation) continue;
     pending.delete(id);
     const fields = annotation || {
-      elementTag: data['UNIQUE TAG'], systemTag: data['SYSTEM TAG'],
-      plano: data.PLANO, subTipo: data.SUB_TIPO,
+      elementTag: data.CCP_Tag_Unico ?? data['UNIQUE TAG'] ?? data.ElementTag ?? '',
+      systemTag: data.SystemTag ?? data['SYSTEM TAG'] ?? '',
+      plano: data.Plano ?? data.PLANO ?? '',
+      subTipo: data.SubTipo ?? data.SUB_TIPO ?? '',
     };
     if (!(fields.elementTag || fields.componentId || fields.systemTag || fields.plano || fields.subTipo)) continue;
     rows.push({modelId: rec.modelId, localId: rec.localId, name: rec.name,

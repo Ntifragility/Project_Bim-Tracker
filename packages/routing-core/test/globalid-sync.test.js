@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isValidIfcGlobalId,
+  isEligibleTrayElement,
   validateSyncSourceElements,
   extractGlobalIdUpsertRows,
   computeGlobalIdSyncPlan,
@@ -10,6 +11,13 @@ import {
   extractTraySystemAssignmentsFromIfc,
   addTraySystemAssignmentsToIfc,
 } from '../../../src/ifc/ifc-tag-exporter.js';
+import {
+  normalizeCcpTrayPropertyName,
+  normalizeCcpTraySystemBag,
+  buildCustomFieldCatalog,
+  normalizeFieldRef,
+  resolveFieldValuesForRecord,
+} from 'viewer-core';
 import { createSupabaseGatewayClient } from 'supabase-io';
 import { initSupabaseSync } from '../../../src/ui/supabase-sync.js';
 
@@ -130,8 +138,8 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
 
     const out = extractGlobalIdUpsertRows(
       [
-        { modelId: 'm1', localId: 37102, globalId: GID_A, elementTag: '   ', subTipo: '900', tension: '480V', escAcc: '' },
-        { modelId: 'm1', localId: 37103, globalId: GID_B, elementTag: 'PT4.02.04', subTipo: '600', tension: '', escAcc: '' },
+        { modelId: 'm1', localId: 37102, globalId: GID_A, ifcClass: 'IfcCableCarrierFitting', elementTag: '   ', subTipo: '900', tension: '480V', escAcc: '' },
+        { modelId: 'm1', localId: 37103, globalId: GID_B, ifcClass: 'IfcCableCarrierFitting', elementTag: 'PT4.02.04', subTipo: '600', tension: '', escAcc: '' },
       ],
       { sourceModelId: sourceA, deriveEscAccWhenBlank: true },
     );
@@ -147,8 +155,8 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     // Duplicate normalized tag (case/whitespace variant) must be rejected
     const dup = extractGlobalIdUpsertRows(
       [
-        { modelId: 'm1', localId: 1, globalId: GID_A, elementTag: 'PT4.02.04' },
-        { modelId: 'm1', localId: 2, globalId: GID_B, elementTag: '  pt4.02.04 ' },
+        { modelId: 'm1', localId: 1, globalId: GID_A, ifcClass: 'IfcCableCarrierFitting', elementTag: 'PT4.02.04' },
+        { modelId: 'm1', localId: 2, globalId: GID_B, ifcClass: 'IfcCableCarrierFitting', elementTag: '  pt4.02.04 ' },
       ],
       { sourceModelId: sourceA },
     );
@@ -157,7 +165,7 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
 
     // Pull engineering fields onto untagged tray WITHOUT altering its tag, and isolate sourceB from sourceA
     const plan = computeGlobalIdSyncPlan(
-      [{ modelId: 'm1', localId: 37102, globalId: GID_A, elementTag: '', subTipo: '', tension: '', escAcc: '' }],
+      [{ modelId: 'm1', localId: 37102, globalId: GID_A, ifcClass: 'IfcCableCarrierFitting', elementTag: '', subTipo: '', tension: '', escAcc: '' }],
       [
         { id: 'row-1', sourceModelId: sourceA, ifcGlobalId: GID_A, uniqueTag: null, subTipo: '900', tension: '480V', escAcc: 'Accesorio', updatedAt: '2026-12-26T00:00:00Z' },
         { id: 'row-2', sourceModelId: sourceB, ifcGlobalId: GID_A, uniqueTag: 'WRONG-MODEL', subTipo: '300', tension: '120V', escAcc: 'Bandeja', updatedAt: '2026-12-26T00:00:00Z' },
@@ -171,7 +179,7 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
 
     // Remote tag assignment on untagged element goes into tagChanges for explicit confirmation
     const planWithTag = computeGlobalIdSyncPlan(
-      [{ modelId: 'm1', localId: 37102, globalId: GID_A, elementTag: '', subTipo: '900', tension: '', escAcc: '' }],
+      [{ modelId: 'm1', localId: 37102, globalId: GID_A, ifcClass: 'IfcCableCarrierFitting', elementTag: '', subTipo: '900', tension: '', escAcc: '' }],
       [{ id: 'row-1', sourceModelId: sourceA, ifcGlobalId: GID_A, uniqueTag: 'PT4.02.04', subTipo: '900', tension: '', escAcc: '', updatedAt: '2026-12-26T00:00:00Z' }],
       { sourceModelId: sourceA },
     );
@@ -347,5 +355,144 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     assert.equal(pullRes.ok, true);
     assert.equal(appliedCalls.at(-1).updates[0].after.subTipo, '1200');
     assert.equal(appliedCalls.at(-1).tagChanges.length, 0);
+  });
+
+  it('centralized CCP_TRAY_SYSTEM registry: deduplicates catalog aliases, resolves legacy saved filters, and keeps ComponentId independent', () => {
+    assert.equal(normalizeCcpTrayPropertyName('ElementTag'), 'CCP_Tag_Unico');
+    assert.equal(normalizeCcpTrayPropertyName('UNIQUE TAG'), 'CCP_Tag_Unico');
+    assert.equal(normalizeCcpTrayPropertyName('Unique Tag'), 'CCP_Tag_Unico');
+    assert.equal(normalizeCcpTrayPropertyName('SYSTEM TAG'), 'SystemTag');
+    assert.equal(normalizeCcpTrayPropertyName('PLANO'), 'Plano');
+    assert.equal(normalizeCcpTrayPropertyName('REV'), 'Rev');
+    assert.equal(normalizeCcpTrayPropertyName('Revision'), 'Rev');
+    assert.equal(normalizeCcpTrayPropertyName('SUB_TIPO'), 'SubTipo');
+    assert.equal(normalizeCcpTrayPropertyName('ESC/ACC'), 'EscAcc');
+    assert.equal(normalizeCcpTrayPropertyName('ESC_ACC'), 'EscAcc');
+    assert.equal(normalizeCcpTrayPropertyName('TENSION'), 'Tension');
+    assert.equal(normalizeCcpTrayPropertyName('TIPO DE MATERIAL'), 'TipoMaterial');
+    assert.equal(normalizeCcpTrayPropertyName('TIPO_MATERIAL'), 'TipoMaterial');
+    assert.equal(normalizeCcpTrayPropertyName('ComponentId'), 'ComponentId');
+
+    // Old duplicate catalog reproduction: record containing both legacy and canonical keys -> ONE entry per alias family
+    const rec = {
+      key: 'm1:1',
+      modelId: 'm1',
+      localId: 1,
+      properties: {
+        Identity: { Name: 'BANDEJA' },
+        CCP_TRAY_SYSTEM: {
+          CCP_Tag_Unico: 'PT2.01.03',
+          'UNIQUE TAG': 'PT2.01.03',
+          ElementTag: 'PT2.01.03',
+          Plano: 'LY-009',
+          PLANO: 'LY-009',
+          SubTipo: '1200',
+          SUB_TIPO: '1200',
+          EscAcc: 'ACC',
+          'ESC/ACC': 'ACC',
+        },
+      },
+      nativeProperties: [],
+    };
+
+    const catalog = buildCustomFieldCatalog([rec]).filter((f) => f.namespace === 'engineering');
+    const propNames = catalog.map((f) => f.property).sort();
+    assert.deepEqual(propNames, ['CCP_Tag_Unico', 'EscAcc', 'Plano', 'SubTipo'], 'Zero duplicate alias fields in catalog');
+
+    // Legacy saved filters normalize and resolve to the canonical field
+    assert.equal(normalizeFieldRef({ category: 'CCP_TRAY_SYSTEM', property: 'UNIQUE TAG' }).property, 'CCP_Tag_Unico');
+    assert.equal(normalizeFieldRef({ category: 'CCP_TRAY_SYSTEM', property: 'SUB_TIPO' }).property, 'SubTipo');
+    assert.equal(normalizeFieldRef({ category: 'CCP_TRAY_SYSTEM', property: 'ESC/ACC' }).property, 'EscAcc');
+    const resolved = resolveFieldValuesForRecord(rec, { category: 'CCP_TRAY_SYSTEM', property: 'SUB_TIPO' });
+    assert.equal(resolved.items[0]?.label, '1200');
+
+    // Explicit clear wins over legacy value, and ComponentId never revives cleared CCP_Tag_Unico
+    const bag = normalizeCcpTraySystemBag({ CCP_Tag_Unico: '', ElementTag: 'OLD', ComponentId: 'COMP-1' });
+    assert.equal(bag.values.CCP_Tag_Unico, '', 'Explicit empty canonical stays empty');
+  });
+
+  it('safe source scope: positive tray eligibility, rejects IfcWall/unrelated parts/mixed batches/unindexed/empty scope, and isolates bound model A from B', async () => {
+    assert.equal(isEligibleTrayElement({ ifcClass: 'IfcCableCarrierFitting', name: 'Bend' }), true);
+    assert.equal(isEligibleTrayElement({ ifcClass: 'IfcBuildingElementPart', name: 'BANDEJA - Horizontal_Bend_90', family: 'BANDEJA' }), true);
+    assert.equal(isEligibleTrayElement({ ifcClass: 'IfcWall', name: 'Wall-1' }), false);
+    assert.equal(isEligibleTrayElement({ ifcClass: 'IfcBuildingElementPart', name: 'Concrete Slab Part', family: 'Floor' }), false);
+
+    // Mixed-model batch rejected
+    const mixed = validateSyncSourceElements(
+      [
+        { modelId: 'model-A', localId: 1, globalId: GID_A, ifcClass: 'IfcCableCarrierFitting' },
+        { modelId: 'model-B', localId: 2, globalId: GID_B, ifcClass: 'IfcCableCarrierFitting' },
+      ],
+      { sourceModelId: 'src-A', boundModelId: 'model-A' },
+    );
+    assert.equal(mixed.ok, false);
+    assert.ok(mixed.errors.some((e) => e.reason === 'mixed-model-batch'));
+
+    // Two loaded IFCs sharing #37102 (GID_A) + distinct elements: bind ONLY A -> only A written, B untouched; empty scope makes 0 requests
+    let networkCalls = 0;
+    const pushedPayloads = [];
+    const mockClient = {
+      async listSourceModels() {
+        return [{ id: 'src-A', projectCode: 'P22114', label: 'Source A' }];
+      },
+      async fetchByGlobalIds({ sourceModelId, globalIds }) {
+        networkCalls += 1;
+        return [];
+      },
+      async upsertByGlobalId({ sourceModelId, rows }) {
+        networkCalls += 1;
+        pushedPayloads.push({ sourceModelId, rows });
+        return { rows: rows.map((r, i) => ({ ...r, id: `u-${i}`, updatedAt: '2026-12-26T00:00:00Z' })), upsertedCount: rows.length };
+      },
+    };
+
+    let indexing = true;
+    const ctx = {
+      loadedModels: [
+        { name: 'A.ifc', visible: true, model: { modelId: 'model-A' } },
+        { name: 'B.ifc', visible: false, model: { modelId: 'model-B' } },
+      ],
+      tagAssignments: new Map(),
+      engine: {
+        modelIndex: {
+          getStatus: () => ({ indexing, indexedCount: 4 }),
+          getRecords: () => [
+            { key: 'model-A:37102', modelId: 'model-A', localId: 37102, globalId: GID_A, ifcClass: 'IfcBuildingElementPart', name: 'BANDEJA - Horizontal_Bend_90', family: 'BANDEJA' },
+            { key: 'model-A:500', modelId: 'model-A', localId: 500, globalId: GID_B, ifcClass: 'IfcWall', name: 'Wall' }, // excluded!
+            { key: 'model-B:37102', modelId: 'model-B', localId: 37102, globalId: GID_A, ifcClass: 'IfcBuildingElementPart', name: 'BANDEJA - Horizontal_Bend_90', family: 'BANDEJA' },
+            { key: 'model-B:999', modelId: 'model-B', localId: 999, globalId: GID_C, ifcClass: 'IfcCableCarrierSegment', name: 'Tray B' },
+          ],
+        },
+      },
+    };
+    const api = {
+      getEffectiveElementRecord: () => null,
+      getEffectiveTaggedElements: () => [],
+      applySyncedElementProperties: () => ({ appliedCount: 0 }),
+    };
+
+    const sync = initSupabaseSync(ctx, api, { createClientImpl: () => mockClient });
+
+    // 1. Missing binding -> blocked, 0 network calls (never silently falls back to tag-only!)
+    const noBind = await sync.pushToRegistry({ openSettingsIfMissing: false });
+    assert.equal(noBind.ok, false);
+    assert.equal(noBind.reason, 'binding-required');
+    assert.equal(networkCalls, 0);
+
+    // 2. Bind model-A -> src-A, but indexing still incomplete -> blocked, 0 network calls!
+    sync.selectSourceModel('src-A', { modelId: 'model-A' });
+    const whileIndexing = await sync.pushToRegistry({ openSettingsIfMissing: false });
+    assert.equal(whileIndexing.ok, false);
+    assert.equal(whileIndexing.reason, 'indexing-incomplete');
+    assert.equal(networkCalls, 0);
+
+    // 3. Indexing finishes -> push sends ONLY eligible model-A element (#37102, NOT Wall #500, NOT model-B!) with insertOnly: true
+    indexing = false;
+    const pushed = await sync.pushToRegistry({ openSettingsIfMissing: false });
+    assert.equal(pushed.ok, true);
+    assert.equal(pushedPayloads.length, 1);
+    assert.equal(pushedPayloads[0].rows.length, 1);
+    assert.equal(pushedPayloads[0].rows[0].ifcGlobalId, GID_A);
+    assert.equal(pushedPayloads[0].rows[0].insertOnly, true, 'Unseen rows use insertOnly creation');
   });
 });

@@ -230,12 +230,13 @@ export function extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty 
       legacyElementTag.trim() &&
       ccpTagUnico.trim() !== legacyElementTag.trim(),
     );
-    // Canonical precedence: CCP_Tag_Unico (even when explicitly empty) > legacy ElementTag > legacy ComponentId
+    // Canonical precedence: CCP_Tag_Unico (even when explicitly empty) > legacy ElementTag.
+    // ComponentId stays strictly independent and never revives a cleared tag.
     const elementTag = ccpTagUnicoEntry
       ? ccpTagUnico
       : legacyElementTagEntry
         ? legacyElementTag
-        : componentId;
+        : '';
     const planoEntry = system?.values.get('plano');
     const revEntry = system?.values.get('rev') || system?.values.get('revision');
     const subTipoEntry = system?.values.get('subtipo') || system?.values.get('sub_tipo');

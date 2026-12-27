@@ -231,6 +231,7 @@ Deno.serve(async (req) => {
       esc_acc: string;
       updated_by: string;
       expectedUpdatedAt: string | null;
+      insertOnly: boolean;
     }> = [];
 
     for (const r of rawRows as Array<Record<string, unknown>>) {
@@ -263,6 +264,7 @@ Deno.serve(async (req) => {
         esc_acc: String(r?.escAcc ?? '').trim(),
         updated_by: userData.user.email || userId,
         expectedUpdatedAt: r?.expectedUpdatedAt ? String(r.expectedUpdatedAt) : null,
+        insertOnly: Boolean(r?.insertOnly),
       });
     }
 
@@ -273,7 +275,8 @@ Deno.serve(async (req) => {
     const selectCols = 'id,source_model_id,ifc_global_id,unique_tag,sub_tipo,tension,esc_acc,updated_at';
     const savedRows: unknown[] = [];
     const versioned = normalized.filter((r) => r.expectedUpdatedAt);
-    const unversioned = normalized.filter((r) => !r.expectedUpdatedAt);
+    const insertOnlyRows = normalized.filter((r) => !r.expectedUpdatedAt && r.insertOnly);
+    const unversioned = normalized.filter((r) => !r.expectedUpdatedAt && !r.insertOnly);
 
     // Atomic optimistic concurrency check for versioned updates
     for (const row of versioned) {
@@ -307,8 +310,28 @@ Deno.serve(async (req) => {
       savedRows.push(...updated);
     }
 
+    // Insert-only creation for unseen rows (fails with 409 if concurrently created by another user)
+    if (insertOnlyRows.length > 0) {
+      const insertBody = insertOnlyRows.map(({ expectedUpdatedAt: _e, insertOnly: _i, ...dbRow }) => dbRow);
+      const insertUrl = `${tableUrl}?select=${selectCols}`;
+      const res = await fetch(insertUrl, {
+        method: 'POST',
+        headers: {
+          ...targetHeaders,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify(insertBody),
+      });
+      if (res.status === 409) return json({ error: 'Concurrent insert or duplicate UNIQUE TAG conflict' }, 409);
+      if (res.status === 404) return json({ error: 'Table missing' }, 404);
+      if (!res.ok) return json({ error: 'Target insert failed' }, 502);
+      const part = await res.json();
+      if (Array.isArray(part)) savedRows.push(...part);
+    }
+
     if (unversioned.length > 0) {
-      const upsertBody = unversioned.map(({ expectedUpdatedAt: _ignored, ...dbRow }) => dbRow);
+      const upsertBody = unversioned.map(({ expectedUpdatedAt: _ignored, insertOnly: _i, ...dbRow }) => dbRow);
       const upsertUrl = `${tableUrl}?select=${selectCols}&on_conflict=project_code,source_model_id,ifc_global_id`;
       const res = await fetch(upsertUrl, {
         method: 'POST',

@@ -14,6 +14,7 @@ import {
   extractRegistryUpsertRows,
   computePendingDeletedTags,
   normalizeUniqueTagKey,
+  isEligibleTrayElement,
   extractGlobalIdUpsertRows,
   computeGlobalIdSyncPlan,
 } from '../tagging/tag-sync.js';
@@ -108,32 +109,48 @@ export function initSupabaseSync(
   let confirmedBrowserConnectionId = '';
   let sourceModels = [];
   let activeSourceModelId = '';
+  let activeBoundModelId = '';
   const syncedVersionByKey = new Map(); // `${sourceModelId}::${ifcGlobalId}` -> updatedAt
   let pendingActionAfterAuth = null; // { kind: 'pull' | 'push' | 'test', allowReplay: boolean }
   const knownSessionTags = new Map();
 
-  function getEligibleSyncElements() {
+  function getLoadedModelId(entry) {
+    return String(entry?.model?.modelId || entry?.model?.uuid || entry?.uuid || '').trim();
+  }
+
+  function getEligibleSyncElements({ modelId = activeBoundModelId } = {}) {
+    const targetModelId = String(modelId ?? '').trim();
     const modelIndex = ctx?.engine?.modelIndex;
     if (modelIndex && typeof modelIndex.getRecords === 'function') {
       const records = modelIndex.getRecords({ visibleOnly: false }) || [];
       if (records.length > 0) {
-        return records.map((rec) => {
+        const out = [];
+        for (const rec of records) {
+          if (targetModelId && String(rec.modelId || '') !== targetModelId) continue;
           const eff = api.getEffectiveElementRecord?.(rec.modelId, Number(rec.localId)) || null;
-          return {
+          const candidate = {
             modelId: rec.modelId,
             localId: Number(rec.localId),
             key: rec.key || `${rec.modelId}:${Number(rec.localId)}`,
             globalId: rec.globalId || eff?.globalId || '',
             ifcClass: rec.ifcClass || rec.ifcClassUpper || eff?.type || '',
+            name: rec.name || eff?.name || '',
+            family: rec.family || '',
+            typeName: rec.type || '',
+            hasTraySystemPset: Boolean(rec.properties?.CCP_TRAY_SYSTEM || eff),
             elementTag: eff?.delete ? '' : String(eff?.elementTag ?? '').trim(),
             subTipo: String(eff?.subTipo ?? '').trim(),
             tension: String(eff?.tension ?? '').trim(),
             escAcc: String(eff?.escAcc ?? '').trim(),
           };
-        });
+          if (!isEligibleTrayElement(candidate)) continue;
+          out.push(candidate);
+        }
+        return out;
       }
     }
-    return api.getEffectiveTaggedElements?.() || [];
+    const fallback = api.getEffectiveTaggedElements?.() || [];
+    return targetModelId ? fallback.filter((el) => String(el?.modelId || '') === targetModelId) : fallback;
   }
 
   function recordSyncedVersions(sourceModelId, rows = []) {
@@ -596,8 +613,9 @@ export function initSupabaseSync(
     try {
       const list = await client.listSourceModels({ signal });
       sourceModels = Array.isArray(list) ? list : [];
+      // Never auto-confirm a sole source model: require explicit user confirmation per binding.
       if (!sourceModels.some((s) => s.id === activeSourceModelId)) {
-        activeSourceModelId = sourceModels.length === 1 ? sourceModels[0].id : '';
+        activeSourceModelId = '';
       }
       syncModalState();
       return sourceModels;
@@ -625,14 +643,20 @@ export function initSupabaseSync(
     return { ok: false, reason: 'failed' };
   }
 
-  function selectSourceModel(sourceModelId) {
+  function selectSourceModel(sourceModelId, { modelId = '' } = {}) {
     const id = String(sourceModelId ?? '').trim();
     if (id && sourceModels.length > 0 && !sourceModels.some((s) => s.id === id)) {
       return { ok: false, reason: 'invalid-source' };
     }
+    const explicitModelId = String(modelId ?? '').trim();
+    if (explicitModelId) {
+      activeBoundModelId = explicitModelId;
+    } else if (!activeBoundModelId && Array.isArray(ctx?.loadedModels) && ctx.loadedModels.length === 1) {
+      activeBoundModelId = getLoadedModelId(ctx.loadedModels[0]);
+    }
     activeSourceModelId = id;
     syncModalState();
-    return { ok: true, sourceModelId: activeSourceModelId };
+    return { ok: true, sourceModelId: activeSourceModelId, boundModelId: activeBoundModelId };
   }
 
   async function selectConnection(connectionId, { confirm = true } = {}) {
@@ -643,6 +667,7 @@ export function initSupabaseSync(
     if (changed) {
       sourceModels = [];
       activeSourceModelId = '';
+      activeBoundModelId = '';
       syncedVersionByKey.clear();
     }
     if (confirm) {
@@ -683,6 +708,7 @@ export function initSupabaseSync(
     confirmedBrowserConnectionId = '';
     sourceModels = [];
     activeSourceModelId = '';
+    activeBoundModelId = '';
     syncedVersionByKey.clear();
     persistSession(null, '');
     if (authClient && token) {
@@ -781,6 +807,7 @@ export function initSupabaseSync(
       accountId: sessionState?.user?.id || '',
       connectionId: activeConnectionId,
       sourceModelId: activeSourceModelId,
+      boundModelId: activeBoundModelId,
       modelKey: getModelSnapshotKey(),
     };
     setBusy(true);
@@ -824,9 +851,33 @@ export function initSupabaseSync(
         }
         const projectCode = cfg.projectCode || 'DEFAULT';
 
-        // GlobalId-scoped sync path when client supports fetchByGlobalIds and a source model is confirmed
-        if (typeof client?.fetchByGlobalIds === 'function' && activeSourceModelId) {
-          const eligible = getEligibleSyncElements();
+        // GlobalId-scoped sync path when client supports fetchByGlobalIds (never silently fall back to tag-only!)
+        if (typeof client?.fetchByGlobalIds === 'function') {
+          if (!activeSourceModelId || !activeBoundModelId) {
+            return {
+              tone: 'warning',
+              toastMessage: 'From DB · Bind model & source first',
+              detailMessage: 'Select and confirm one loaded model and one logical source model before pulling.',
+              result: { ok: false, reason: 'binding-required' },
+            };
+          }
+          if (ctx?.engine?.modelIndex?.getStatus?.()?.indexing) {
+            return {
+              tone: 'warning',
+              toastMessage: 'From DB · Indexing in progress',
+              detailMessage: 'Wait for model property indexing to finish before syncing.',
+              result: { ok: false, reason: 'indexing-incomplete' },
+            };
+          }
+          const eligible = getEligibleSyncElements({ modelId: activeBoundModelId });
+          if (eligible.length === 0) {
+            return {
+              tone: 'warning',
+              toastMessage: 'From DB · No eligible tray elements',
+              detailMessage: 'No eligible cable tray elements found in the bound model (0 requests sent).',
+              result: { ok: false, reason: 'empty-scope' },
+            };
+          }
           const globalIds = eligible.map((e) => e.globalId).filter(Boolean);
           const registryRows = await client.fetchByGlobalIds({
             sourceModelId: activeSourceModelId,
@@ -838,6 +889,7 @@ export function initSupabaseSync(
             requestEpoch.accountId !== (sessionState?.user?.id || '') ||
             requestEpoch.connectionId !== activeConnectionId ||
             requestEpoch.sourceModelId !== activeSourceModelId ||
+            requestEpoch.boundModelId !== activeBoundModelId ||
             requestEpoch.modelKey !== getModelSnapshotKey()
           ) {
             return {
@@ -984,11 +1036,36 @@ export function initSupabaseSync(
         }
         const projectCode = cfg.projectCode || 'DEFAULT';
 
-        // GlobalId-scoped upsert path when client supports upsertByGlobalId and a source model is confirmed
-        if (typeof client?.upsertByGlobalId === 'function' && activeSourceModelId) {
-          const eligible = getEligibleSyncElements();
+        // GlobalId-scoped upsert path when client supports upsertByGlobalId (never silently fall back to tag-only!)
+        if (typeof client?.upsertByGlobalId === 'function') {
+          if (!activeSourceModelId || !activeBoundModelId) {
+            return {
+              tone: 'warning',
+              toastMessage: 'To DB · Bind model & source first',
+              detailMessage: 'Select and confirm one loaded model and one logical source model before pushing.',
+              result: { ok: false, reason: 'binding-required' },
+            };
+          }
+          if (ctx?.engine?.modelIndex?.getStatus?.()?.indexing) {
+            return {
+              tone: 'warning',
+              toastMessage: 'To DB · Indexing in progress',
+              detailMessage: 'Wait for model property indexing to finish before pushing.',
+              result: { ok: false, reason: 'indexing-incomplete' },
+            };
+          }
+          const eligible = getEligibleSyncElements({ modelId: activeBoundModelId });
+          if (eligible.length === 0) {
+            return {
+              tone: 'warning',
+              toastMessage: 'To DB · No eligible tray elements',
+              detailMessage: 'No eligible cable tray elements found in the bound model (0 requests sent).',
+              result: { ok: false, reason: 'empty-scope' },
+            };
+          }
           const extracted = extractGlobalIdUpsertRows(eligible, {
             sourceModelId: activeSourceModelId,
+            boundModelId: activeBoundModelId,
             deriveEscAccWhenBlank: cfg.deriveEscAccWhenBlank,
             expectedUpdatedAtByGlobalId: getExpectedUpdatedAtMap(activeSourceModelId),
           });
@@ -1000,12 +1077,20 @@ export function initSupabaseSync(
               result: { ok: false, reason: 'invalid-identity', errors: extracted.errors },
             };
           }
-          if (extracted.rows.length === 0) {
+
+          // Revalidate scope right before issuing write
+          if (
+            requestEpoch.accountId !== (sessionState?.user?.id || '') ||
+            requestEpoch.connectionId !== activeConnectionId ||
+            requestEpoch.sourceModelId !== activeSourceModelId ||
+            requestEpoch.boundModelId !== activeBoundModelId ||
+            requestEpoch.modelKey !== getModelSnapshotKey()
+          ) {
             return {
               tone: 'warning',
-              toastMessage: 'To DB · No eligible elements',
-              detailMessage: 'To DB · No eligible tray elements found in loaded model.',
-              result: { ok: false, reason: 'no-elements' },
+              toastMessage: 'To DB · Cancelled',
+              detailMessage: 'To DB · Aborted stale write after model, source, or account change.',
+              result: { ok: false, reason: 'stale' },
             };
           }
 
@@ -1017,7 +1102,8 @@ export function initSupabaseSync(
           if (
             requestEpoch.accountId === (sessionState?.user?.id || '') &&
             requestEpoch.connectionId === activeConnectionId &&
-            requestEpoch.sourceModelId === activeSourceModelId
+            requestEpoch.sourceModelId === activeSourceModelId &&
+            requestEpoch.boundModelId === activeBoundModelId
           ) {
             recordSyncedVersions(activeSourceModelId, res.rows || []);
           }
@@ -1472,6 +1558,7 @@ export function initSupabaseSync(
     createSourceModel,
     selectSourceModel,
     getActiveSourceModelId: () => activeSourceModelId,
+    getActiveBoundModelId: () => activeBoundModelId,
     getSourceModels: () => sourceModels.slice(),
     getEligibleSyncElements,
     captureKnownTags,

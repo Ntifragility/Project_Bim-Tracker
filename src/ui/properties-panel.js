@@ -79,7 +79,7 @@ export function initPropertiesPanel(ctx, dom, api) {
 
     const uniqueTag = assignment?.delete
       ? ''
-      : (assignment?.elementTag ?? assignment?.componentId ?? existing?.elementTag ?? existing?.componentId ?? '');
+      : (assignment?.elementTag !== undefined ? assignment.elementTag : (existing?.elementTag ?? ''));
     const systemTag = assignment?.delete
       ? ''
       : (assignment?.systemTag ?? existing?.systemTag ?? '');
@@ -190,17 +190,16 @@ export function initPropertiesPanel(ctx, dom, api) {
       }
     }
 
-    // Editable electrical & tagging group (pinned at the top by Properties Palette)
-    // All fields use type-in text input + Enter to Apply for fast, reliable keyboard entry.
-    parameters['Electrical'] = [
-      { name: 'Unique Tag', value: uniqueTag, type: 'text', readonly: false },
-      { name: 'System Tag', value: systemTag, type: 'text', readonly: false },
-      { name: 'PLANO', value: plano, type: 'text', readonly: false },
-      { name: 'REV', value: rev, type: 'text', readonly: false },
-      { name: 'SUB_TIPO', value: subTipo, type: 'text', readonly: false },
-      { name: 'ESC/ACC', value: escAcc, type: 'text', readonly: false },
-      { name: 'TENSION', value: tension, type: 'text', readonly: false },
-      { name: 'TIPO DE MATERIAL', value: tipoMaterial, type: 'text', readonly: false },
+    // Editable engineering group (pinned first & expanded by default, canonical CCP_TRAY_SYSTEM keys only)
+    parameters['CCP_TRAY_SYSTEM'] = [
+      { name: 'CCP_Tag_Unico', value: uniqueTag, type: 'text', readonly: false },
+      { name: 'SystemTag', value: systemTag, type: 'text', readonly: false },
+      { name: 'Plano', value: plano, type: 'text', readonly: false },
+      { name: 'Rev', value: rev, type: 'text', readonly: false },
+      { name: 'SubTipo', value: subTipo, type: 'text', readonly: false },
+      { name: 'EscAcc', value: escAcc, type: 'text', readonly: false },
+      { name: 'Tension', value: tension, type: 'text', readonly: false },
+      { name: 'TipoMaterial', value: tipoMaterial, type: 'text', readonly: false },
     ];
 
     const paletteData = {
@@ -897,7 +896,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       for (const el of elements) {
         const a = api.getEffectiveElementRecord?.(el) || api.getAssignmentForElement?.(el);
         systemTagValues.add(a?.systemTag ?? '');
-        uniqueTagValues.add(a ? (a.elementTag || a.componentId || '') : '');
+        uniqueTagValues.add(a ? (a.elementTag || '') : '');
         planoValues.add(a ? (a.plano || '') : '');
         revValues.add(a ? (a.rev || '') : '');
         subTipoValues.add(a ? (a.subTipo || '') : '');
@@ -939,15 +938,15 @@ export function initPropertiesPanel(ctx, dom, api) {
             { name: 'Express ID', value: '<Varies>', readonly: true },
             { name: 'Model', value: modelText, readonly: true },
           ],
-          'Electrical': [
-            { name: 'Unique Tag', value: uniqueTagText, type: 'text', readonly: false },
-            { name: 'System Tag', value: systemTagValues.size === 1 ? [...systemTagValues][0] : '<Varies>', type: 'text', readonly: false },
-            { name: 'PLANO', value: planoText, type: 'text', readonly: false },
-            { name: 'REV', value: revText, type: 'text', readonly: false },
-            { name: 'SUB_TIPO', value: subTipoText, type: 'text', readonly: false },
-            { name: 'ESC/ACC', value: escAccText, type: 'text', readonly: false },
-            { name: 'TENSION', value: tensionText, type: 'text', readonly: false },
-            { name: 'TIPO DE MATERIAL', value: tipoMaterialText, type: 'text', readonly: false },
+          'CCP_TRAY_SYSTEM': [
+            { name: 'CCP_Tag_Unico', value: uniqueTagText, type: 'text', readonly: false },
+            { name: 'SystemTag', value: systemTagValues.size === 1 ? [...systemTagValues][0] : '<Varies>', type: 'text', readonly: false },
+            { name: 'Plano', value: planoText, type: 'text', readonly: false },
+            { name: 'Rev', value: revText, type: 'text', readonly: false },
+            { name: 'SubTipo', value: subTipoText, type: 'text', readonly: false },
+            { name: 'EscAcc', value: escAccText, type: 'text', readonly: false },
+            { name: 'Tension', value: tensionText, type: 'text', readonly: false },
+            { name: 'TipoMaterial', value: tipoMaterialText, type: 'text', readonly: false },
           ],
         },
       });

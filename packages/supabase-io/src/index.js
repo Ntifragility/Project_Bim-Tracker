@@ -463,6 +463,7 @@ export function createSupabaseRegistryClient(
           tension: String(r?.tension ?? '').trim(),
           escAcc: String(r?.escAcc ?? '').trim(),
           ...(r?.expectedUpdatedAt ? { expectedUpdatedAt: String(r.expectedUpdatedAt) } : {}),
+          ...(r?.insertOnly ? { insertOnly: true } : {}),
         };
       });
       if (payloadRows.length === 0) {
@@ -895,6 +896,7 @@ export function createSupabaseGatewayClient(
           tension: String(r?.tension ?? '').trim(),
           escAcc: String(r?.escAcc ?? '').trim(),
           ...(r?.expectedUpdatedAt ? { expectedUpdatedAt: String(r.expectedUpdatedAt) } : {}),
+          ...(r?.insertOnly ? { insertOnly: true } : {}),
         };
       });
       if (payloadRows.length === 0) {

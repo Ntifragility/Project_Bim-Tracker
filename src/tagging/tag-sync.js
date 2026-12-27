@@ -54,13 +54,45 @@ export function isExcludedMetadataClass(ifcClass = '') {
   return false;
 }
 
+const POSITIVE_TRAY_CLASSES = new Set([
+  'IFCCABLECARRIERSEGMENT',
+  'IFCCABLECARRIERFITTING',
+  'IFCCABLEFITTING',
+]);
+
+const TRAY_PART_MARKER_RE = /cable\s*tray|bandeja|ladder|escalerilla|\btray\b/i;
+
+/**
+ * Positive eligibility check for cable tray segments and fittings (including
+ * verified P22114 IfcBuildingElementPart tray parts).
+ * Rejects IfcWall, IfcSlab, metadata, and unrelated IfcBuildingElementPart items.
+ */
+export function isEligibleTrayElement(el = null) {
+  if (!el || typeof el !== 'object') return false;
+  const ifcClass = String(el.ifcClass || el.ifcClassUpper || el.type || '').trim().toUpperCase();
+  if (!ifcClass || isExcludedMetadataClass(ifcClass)) return false;
+  if (POSITIVE_TRAY_CLASSES.has(ifcClass)) return true;
+
+  if (ifcClass === 'IFCBUILDINGELEMENTPART') {
+    if (el.hasTraySystemPset === true) return true;
+    if (String(el.elementTag ?? '').trim().length > 0) return true;
+    const text = [el.name, el.family, el.category, el.objectType, el.typeName]
+      .filter(Boolean)
+      .join(' ');
+    return TRAY_PART_MARKER_RE.test(text);
+  }
+  return false;
+}
+
 /**
  * Enumerates eligible tray elements and fittings (including untagged elements
- * with no CCP_TRAY_SYSTEM property set), excludes metadata, and rejects missing,
- * malformed, or duplicate GlobalIds within a source model.
+ * with no CCP_TRAY_SYSTEM property set) using positive eligibility, rejects
+ * mixed-model batches when `boundModelId` is provided, and rejects missing,
+ * malformed, or duplicate GlobalIds within the bound source model.
  */
-export function validateSyncSourceElements(elements = [], { sourceModelId = '' } = {}) {
+export function validateSyncSourceElements(elements = [], { sourceModelId = '', boundModelId = '' } = {}) {
   const safeElements = Array.isArray(elements) ? elements : [];
+  const boundId = String(boundModelId ?? '').trim();
   const eligibleElements = [];
   const errors = [];
   const seenGlobalIds = new Map(); // exact case-sensitive globalId -> first element
@@ -68,14 +100,25 @@ export function validateSyncSourceElements(elements = [], { sourceModelId = '' }
 
   for (const el of safeElements) {
     if (!el) continue;
-    const ifcClass = el.ifcClass || el.ifcClassUpper || el.type || '';
-    if (isExcludedMetadataClass(ifcClass)) {
+    const modelId = String(el.modelId ?? '');
+    const localId = Number(el.localId ?? 0);
+
+    if (boundId && modelId !== boundId) {
+      errors.push({
+        modelId,
+        localId,
+        globalId: String(el.globalId ?? ''),
+        reason: 'mixed-model-batch',
+        message: `Element ${modelId}:${localId} does not belong to bound model "${boundId}".`,
+      });
+      continue;
+    }
+
+    if (!isEligibleTrayElement(el)) {
       excludedMetadataCount += 1;
       continue;
     }
 
-    const modelId = String(el.modelId ?? '');
-    const localId = Number(el.localId ?? 0);
     const gid = typeof el.globalId === 'string' ? el.globalId : String(el.globalId ?? '');
 
     if (!gid) {
@@ -120,6 +163,7 @@ export function validateSyncSourceElements(elements = [], { sourceModelId = '' }
   return {
     ok: errors.length === 0,
     sourceModelId: String(sourceModelId || ''),
+    boundModelId: boundId,
     eligibleElements,
     errors,
     excludedMetadataCount,
@@ -129,13 +173,14 @@ export function validateSyncSourceElements(elements = [], { sourceModelId = '' }
 /**
  * Extracts GlobalId-keyed outbound upsert rows for a logical source model.
  * - Includes untagged elements with `uniqueTag: null`.
- * - Rejects missing/malformed/duplicate GlobalIds and normalized duplicate non-blank UNIQUE TAGs.
- * - Never derives ESC/ACC for untagged elements.
+ * - Rejects mixed-model batches, missing/malformed/duplicate GlobalIds, and normalized duplicate non-blank UNIQUE TAGs.
+ * - Marks unseen rows as `insertOnly: true` and seen rows with `expectedUpdatedAt` for version-checked updates.
  */
 export function extractGlobalIdUpsertRows(
   elements = [],
   {
     sourceModelId = '',
+    boundModelId = '',
     deriveEscAccWhenBlank = true,
     expectedUpdatedAtByGlobalId = null,
   } = {},
@@ -149,7 +194,7 @@ export function extractGlobalIdUpsertRows(
     };
   }
 
-  const validation = validateSyncSourceElements(elements, { sourceModelId: srcId });
+  const validation = validateSyncSourceElements(elements, { sourceModelId: srcId, boundModelId });
   if (!validation.ok) {
     return { ok: false, rows: [], errors: validation.errors, excludedMetadataCount: validation.excludedMetadataCount };
   }
@@ -203,7 +248,7 @@ export function extractGlobalIdUpsertRows(
       subTipo,
       tension,
       escAcc,
-      ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+      ...(expectedUpdatedAt ? { expectedUpdatedAt } : { insertOnly: true }),
     });
   }
 
