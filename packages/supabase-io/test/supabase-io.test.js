@@ -113,82 +113,32 @@ describe('supabase-io standalone PostgREST plugin', () => {
     assert.equal(tagFiltered.length, 2);
   });
 
-  it('upsertRows sends merge-duplicates Prefer header and throws SupabaseIoError on 500', async () => {
-    const requests = [];
+  it('retires legacy tag-based upsertRows on direct PostgREST client (410 RETIRED_LEGACY_WRITE)', async () => {
+    let called = false;
     const client = createSupabaseRegistryClient(
       { url: 'https://demo.supabase.co', anonKey: 'test-key', projectCode: 'PROJ_B' },
       {
-        batchSize: 2,
-        fetchImpl: async (url, init) => {
-          requests.push({ url, init, body: JSON.parse(init.body) });
+        fetchImpl: async () => {
+          called = true;
           return makeJsonResponse(null, 204);
         },
       },
     );
 
-    const out = await client.upsertRows('PROJ_B', [
-      { uniqueTag: 'CT01.01.01', subTipo: 'ESCALERILLA', tension: 'MT', escAcc: 'Bandeja' },
-      { uniqueTag: 'CT01.02.01', subTipo: 'TEE', tension: 'BT', escAcc: 'Accesorio' },
-      { uniqueTag: '   ', subTipo: 'IGNORED' },
-      { uniqueTag: 'CT01.01.09', subTipo: 'LISA', tension: 'INST', escAcc: 'Bandeja' },
-    ]);
-
-    assert.equal(out.upsertedCount, 3);
-    assert.equal(requests.length, 2);
-    assert.match(requests[0].url, /on_conflict=project_code,unique_tag/);
-    assert.equal(
-      requests[0].init.headers.Prefer,
-      'resolution=merge-duplicates,return=minimal',
-    );
-    assert.deepEqual(requests[0].body[0], {
-      project_code: 'PROJ_B',
-      unique_tag: 'CT01.01.01',
-      sub_tipo: 'ESCALERILLA',
-      tension: 'MT',
-      esc_acc: 'Bandeja',
-    });
-
-    const failingClient = createSupabaseRegistryClient(
-      { url: 'https://demo.supabase.co', anonKey: 'test-key' },
-      {
-        fetchImpl: async () =>
-          makeJsonResponse({ message: 'permission denied for table tray_tag_registry', code: '42501' }, 403),
-      },
-    );
     await assert.rejects(
-      () => failingClient.upsertRows('DEFAULT', [{ uniqueTag: 'CT01.01.01' }]),
-      (err) => err instanceof SupabaseIoError && err.status === 403 && err.code === '42501',
+      () => client.upsertRows('PROJ_B', [{ uniqueTag: 'CT01.01.01' }]),
+      (err) => err instanceof SupabaseIoError && err.status === 410 && err.code === 'RETIRED_LEGACY_WRITE',
     );
+    assert.equal(called, false, 'Retired legacy write must make zero network requests');
   });
 
-  it('upsertRows attaches partial chunk progress when a later chunk fails and respects AbortSignal/timeout', async () => {
-    let callCount = 0;
+  it('respects AbortSignal and timeout on direct PostgREST reads', async () => {
     const partialClient = createSupabaseRegistryClient(
       { url: 'https://demo.supabase.co', anonKey: 'test-key', projectCode: 'P1' },
       {
         batchSize: 2,
-        fetchImpl: async () => {
-          callCount += 1;
-          if (callCount === 1) return makeJsonResponse(null, 204);
-          return makeJsonResponse({ message: 'Server error' }, 500);
-        },
+        fetchImpl: async () => makeJsonResponse([], 200),
       },
-    );
-
-    await assert.rejects(
-      () =>
-        partialClient.upsertRows('P1', [
-          { uniqueTag: 'T1' },
-          { uniqueTag: 'T2' },
-          { uniqueTag: 'T3' },
-        ]),
-      (err) =>
-        err instanceof SupabaseIoError &&
-        err.status === 500 &&
-        err.partial?.confirmedChunks === 1 &&
-        err.partial?.totalChunks === 2 &&
-        err.partial?.confirmedCount === 2 &&
-        err.partial?.totalCount === 3,
     );
 
     const ac = new AbortController();
@@ -273,8 +223,20 @@ describe('supabase-io standalone PostgREST plugin', () => {
             rows: [{ unique_tag: 'CT01.01.01', sub_tipo: 'ESCALERA', tension: 'MT', esc_acc: 'Bandeja' }],
           });
         }
-        if (body.operation === 'push') {
-          return makeJsonResponse({ upsertedCount: body.rows.length });
+        if (body.operation === 'push_by_global_id') {
+          return makeJsonResponse({
+            rows: body.rows.map((r) => ({
+              id: 'u-1',
+              source_model_id: body.sourceModelId,
+              ifc_global_id: r.ifcGlobalId,
+              unique_tag: r.uniqueTag,
+              sub_tipo: r.subTipo,
+              tension: r.tension,
+              esc_acc: r.escAcc,
+              updated_at: '2026-12-26T12:00:00.123456+00:00',
+            })),
+            upsertedCount: body.rows.length,
+          });
         }
         return makeJsonResponse({ ok: true, projectCode: 'PA' });
       },
@@ -284,11 +246,19 @@ describe('supabase-io standalone PostgREST plugin', () => {
     assert.equal(testRes.ok, true);
     const pulled = await gw.fetchByProject('IGNORED');
     assert.equal(pulled.length, 1);
-    const pushed = await gw.upsertRows('IGNORED', [{ uniqueTag: 'T1' }, { uniqueTag: 'T2' }], {
-      deleteTags: ['T-DEL'],
+    await assert.rejects(
+      () => gw.upsertRows('IGNORED', [{ uniqueTag: 'T1' }]),
+      (err) => err instanceof SupabaseIoError && err.status === 410 && err.code === 'RETIRED_LEGACY_WRITE',
+    );
+    const pushed = await gw.upsertByGlobalId({
+      sourceModelId: 'src-1',
+      rows: [
+        { ifcGlobalId: '1fLomI4lnAzhimhd8JyB$v', uniqueTag: 'T1', insertOnly: true },
+        { ifcGlobalId: '2aBCdE4lnAzhimhd8JyB_w', uniqueTag: 'T2', expectedUpdatedAt: '2026-12-26T11:00:00.123456+00:00' },
+      ],
     });
     assert.equal(pushed.upsertedCount, 2);
-    assert.equal(pushed.deletedCount, 1);
-    assert.equal(pushed.confirmedChunks, 3);
+    assert.equal(pushed.confirmedChunks, 2);
+    assert.equal(pushed.rows[0].updatedAt, '2026-12-26T12:00:00.123456+00:00');
   });
 });

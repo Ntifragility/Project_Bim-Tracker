@@ -310,17 +310,18 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
 
   function recordToDisplayItem(rec) {
     const eng = rec?.properties?.CCP_TRAY_SYSTEM || {};
+    const tag = String(eng.CCP_Tag_Unico ?? eng['UNIQUE TAG'] ?? '').trim();
     return {
       modelId: rec.modelId,
       localId: Number(rec.localId),
-      elementTag: String(eng['UNIQUE TAG'] || ''),
-      componentId: String(eng['UNIQUE TAG'] || ''),
-      systemTag: String(eng['SYSTEM TAG'] || ''),
-      plano: String(eng.PLANO || ''),
-      subTipo: String(eng.SUB_TIPO || ''),
-      tension: String(eng.TENSION || ''),
-      escAcc: String(eng['ESC/ACC'] || ''),
-      rev: String(eng.REV || ''),
+      elementTag: tag,
+      componentId: String(eng.ComponentId || ''),
+      systemTag: String(eng.SystemTag ?? eng['SYSTEM TAG'] ?? ''),
+      plano: String(eng.Plano ?? eng.PLANO ?? ''),
+      subTipo: String(eng.SubTipo ?? eng.SUB_TIPO ?? ''),
+      tension: String(eng.Tension ?? eng.TENSION ?? ''),
+      escAcc: String(eng.EscAcc ?? eng['ESC/ACC'] ?? ''),
+      rev: String(eng.Rev ?? eng.REV ?? ''),
       name: String(rec.name || ''),
       globalId: String(rec.globalId || ''),
     };

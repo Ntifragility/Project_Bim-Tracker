@@ -491,16 +491,17 @@ export function initViewerChrome(ctx, dom, api) {
         const src = api.getEffectiveElementRecord(modelId, localId);
         if (!src) return projected.delete(key) ? { CCP_TRAY_SYSTEM: {} } : null;
         projected.add(key);
+        // Emit ONLY canonical CCP_TRAY_SYSTEM keys (no duplicate legacy aliases)
         return {
           CCP_TRAY_SYSTEM: {
-            'UNIQUE TAG': src.elementTag || src.componentId || '',
-            'SYSTEM TAG': src.systemTag || '',
-            PLANO: src.plano || '',
-            SUB_TIPO: src.subTipo || '',
-            REV: src.rev || '',
-            'TIPO DE MATERIAL': src.tipoMaterial || '',
-            'ESC/ACC': src.escAcc || '',
-            TENSION: src.tension || '',
+            CCP_Tag_Unico: src.elementTag || '',
+            SystemTag: src.systemTag || '',
+            Plano: src.plano || '',
+            SubTipo: src.subTipo || '',
+            Rev: src.rev || '',
+            TipoMaterial: src.tipoMaterial || '',
+            EscAcc: src.escAcc || '',
+            Tension: src.tension || '',
           },
         };
       });
@@ -521,9 +522,9 @@ export function initViewerChrome(ctx, dom, api) {
         customTree: {
           enabled: true,
           defaultGroupBy: [
-            { category: 'CCP_TRAY_SYSTEM', property: 'PLANO' },
-            { category: 'CCP_TRAY_SYSTEM', property: 'SUB_TIPO' },
-            { category: 'CCP_TRAY_SYSTEM', property: 'ESC/ACC' },
+            { category: 'CCP_TRAY_SYSTEM', property: 'Plano' },
+            { category: 'CCP_TRAY_SYSTEM', property: 'SubTipo' },
+            { category: 'CCP_TRAY_SYSTEM', property: 'EscAcc' },
           ],
         },
         getSelectedKeys: () => modelIdMapToKeys(api.getSelectedModelIdMap?.() || {}),

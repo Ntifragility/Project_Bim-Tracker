@@ -866,8 +866,10 @@ export function initTaggingAuxBar(ctx, dom, api) {
     return setElementsUniqueTag([element], opts);
   }
 
-  function applySyncedElementProperties(updates = [], { summaryText = '' } = {}) {
-    if (!Array.isArray(updates) || updates.length === 0) {
+  function applySyncedElementProperties(updates = [], { summaryText = '', tagChanges = [] } = {}) {
+    const safeUpdates = Array.isArray(updates) ? updates : [];
+    const safeTagChanges = Array.isArray(tagChanges) ? tagChanges : [];
+    if (safeUpdates.length === 0 && safeTagChanges.length === 0) {
       if (summaryText) {
         statusText = summaryText;
         api.updateTagAssignmentUi?.(statusText, 'success');
@@ -876,34 +878,69 @@ export function initTaggingAuxBar(ctx, dom, api) {
       return { appliedCount: 0 };
     }
 
-    const snapshotEntries = [];
-    for (const u of updates) {
+    const byKey = new Map();
+    for (const u of safeUpdates) {
       if (!u?.modelId || u.localId === undefined || !u.after) continue;
       const localId = Number(u.localId);
       const key = getAssignmentKey(u.modelId, localId);
+      byKey.set(key, { modelId: u.modelId, localId, ifcGlobalId: u.ifcGlobalId || '', uniqueTag: u.uniqueTag, after: u.after });
+    }
+    for (const tc of safeTagChanges) {
+      if (!tc?.modelId || tc.localId === undefined) continue;
+      const localId = Number(tc.localId);
+      const key = getAssignmentKey(tc.modelId, localId);
+      const existingEntry = byKey.get(key) || { modelId: tc.modelId, localId, ifcGlobalId: tc.ifcGlobalId || '', after: {} };
+      existingEntry.afterTag = String(tc.afterTag ?? '').trim();
+      existingEntry.hasTagChange = true;
+      byKey.set(key, existingEntry);
+    }
+
+    const snapshotEntries = [];
+    for (const [key, u] of byKey.entries()) {
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
-      const base = api.getEffectiveElementRecord?.(u.modelId, localId) || prev;
+      const base = api.getEffectiveElementRecord?.(u.modelId, u.localId) || prev;
+      const isGlobalIdSync = Boolean(u.ifcGlobalId || u.hasTagChange);
       const cleanTag = String(base?.elementTag || base?.componentId || u.uniqueTag || '').trim();
-      if (base?.delete || (base && !base.elementTag && !base.componentId)) continue;
-      const applied = patchRecord({modelId:u.modelId,localId}, base || {
-        elementTag: cleanTag, componentId: cleanTag,
-      }, {
-        subTipo: u.after.subTipo ?? undefined,
-        escAcc: u.after.escAcc ?? undefined,
-        tension: u.after.tension ?? undefined,
-      });
+      if (!isGlobalIdSync && (base?.delete || (base && !base.elementTag && !base.componentId))) continue;
+
+      const patch = {
+        subTipo: u.after?.subTipo ?? undefined,
+        escAcc: u.after?.escAcc ?? undefined,
+        tension: u.after?.tension ?? undefined,
+      };
+      if (u.hasTagChange) {
+        patch.elementTag = u.afterTag;
+      }
+      const applied = patchRecord(
+        { modelId: u.modelId, localId: u.localId, globalId: u.ifcGlobalId || base?.globalId || '' },
+        base || {
+          elementTag: u.hasTagChange ? u.afterTag : cleanTag,
+          componentId: base?.componentId || (isGlobalIdSync ? '' : cleanTag),
+        },
+        patch,
+      );
       snapshotEntries.push({
         key,
         modelId: u.modelId,
-        localId,
+        localId: u.localId,
         previous: prev,
         applied,
+        clearedTag: Boolean(u.hasTagChange && !applied.elementTag),
       });
-      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
-      ctx.tagAssignments.set(key, applied);
     }
 
     if (!snapshotEntries.length) return { appliedCount: 0 };
+
+    // Validate IFC-wide UNIQUE TAG uniqueness before committing any confirmed tag changes
+    if (safeTagChanges.length > 0 && api.rejectTagConflict?.(snapshotEntries.map((e) => e.applied))) {
+      return { appliedCount: 0, rejected: true };
+    }
+
+    for (const entry of snapshotEntries) {
+      if (entry.applied.elementTag || entry.applied.componentId) justClearedKeys.delete(entry.key);
+      if (entry.clearedTag) justClearedKeys.add(entry.key);
+      ctx.tagAssignments.set(entry.key, entry.applied);
+    }
 
     redoStack.length = 0;
     undoStack.push({

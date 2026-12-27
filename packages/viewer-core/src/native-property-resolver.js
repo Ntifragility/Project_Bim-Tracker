@@ -2,6 +2,12 @@
 // Centralized origin-aware IFC property ingestion and structured field resolver
 // (namespace, origin, category, property). Zero DOM / Three.js dependencies.
 
+import {
+  CCP_TRAY_SYSTEM_PSET,
+  normalizeCcpTrayPropertyName,
+  normalizeCcpTraySystemBag,
+} from "./ccp-tray-system-fields.js";
+
 const NORMALIZED_DIM_PROPS = new Set(["width", "height", "length", "diameter"]);
 
 const IFC_LENGTH_TYPES = new Set([
@@ -512,7 +518,9 @@ export function normalizeFieldRef(raw = {}) {
     return { namespace: "dimensions", origin: "normalized", category: category || "Dimensions", property };
   }
   if (nsRaw === "engineering") {
-    return { namespace: "engineering", origin: "effective", category: category || "CCP_TRAY_SYSTEM", property };
+    const cat = category || CCP_TRAY_SYSTEM_PSET;
+    const normProp = cat.toUpperCase() === CCP_TRAY_SYSTEM_PSET ? normalizeCcpTrayPropertyName(property) : property;
+    return { namespace: "engineering", origin: "effective", category: cat, property: normProp };
   }
   if (nsRaw === "native") {
     const origin = ["instance", "type", "unknown", "effective"].includes(originRaw) ? originRaw : "effective";
@@ -530,7 +538,12 @@ export function normalizeFieldRef(raw = {}) {
     return { namespace: "dimensions", origin: "normalized", category: "Dimensions", property };
   }
   if (catLower === "ccp_tray_system") {
-    return { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property };
+    return {
+      namespace: "engineering",
+      origin: "effective",
+      category: CCP_TRAY_SYSTEM_PSET,
+      property: normalizeCcpTrayPropertyName(property),
+    };
   }
   return { namespace: "native", origin: "effective", category, property };
 }
@@ -595,18 +608,14 @@ export function resolveFieldValuesForRecord(record, fieldInput) {
     return { kind: "length", items: [] };
   }
 
-  // 3. Effective Engineering Overlays (CCP_TRAY_SYSTEM)
+  // 3. Effective Engineering Overlays (CCP_TRAY_SYSTEM, normalized to canonical keys)
   if (ref.namespace === "engineering") {
-    const engBag = record?.properties?.CCP_TRAY_SYSTEM || {};
-    for (const [k, v] of Object.entries(engBag)) {
-      if (k.toLowerCase() === propLower) {
-        if (v === null || v === undefined) return { kind: "text", items: [] };
-        const str = String(v).trim();
-        if (!str) return { kind: "text", items: [] };
-        return { kind: "text", items: [{ normKey: `v:${str.toLowerCase()}`, label: str, lengthMm: null, numericValue: null, raw: str }] };
-      }
-    }
-    return { kind: "text", items: [] };
+    const normalizedEng = normalizeCcpTraySystemBag(record?.properties?.CCP_TRAY_SYSTEM || {}).values;
+    const val = normalizedEng[ref.property];
+    if (val === null || val === undefined) return { kind: "text", items: [] };
+    const str = String(val).trim();
+    if (!str) return { kind: "text", items: [] };
+    return { kind: "text", items: [{ normKey: `v:${str.toLowerCase()}`, label: str, lengthMm: null, numericValue: null, raw: str }] };
   }
 
   // 4. Native IFC Properties (origin-aware: instance | type | unknown | effective)
@@ -732,9 +741,10 @@ export function buildCustomFieldCatalog(records = []) {
       const suffix = rec?.dimensionSource === "bbox" ? " (Normalized / Est.)" : " (Normalized)";
       addField({ namespace: "dimensions", origin: "normalized", category: "Dimensions", property: prop }, `${prop} · Dimensions${suffix}`, "length");
     }
-    // Engineering Overlays
-    for (const prop of Object.keys(rec?.properties?.CCP_TRAY_SYSTEM || {})) {
-      addField({ namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: prop }, `${prop} · Engineering`, "text");
+    // Engineering Overlays (normalized strictly within CCP_TRAY_SYSTEM — never expose aliases as separate fields)
+    const normalizedEng = normalizeCcpTraySystemBag(rec?.properties?.CCP_TRAY_SYSTEM || {}).values;
+    for (const prop of Object.keys(normalizedEng)) {
+      addField({ namespace: "engineering", origin: "effective", category: CCP_TRAY_SYSTEM_PSET, property: prop }, `${prop} · Engineering`, "text");
     }
     // Origin-aware Native IFC Properties
     if (Array.isArray(rec?.nativeProperties)) {

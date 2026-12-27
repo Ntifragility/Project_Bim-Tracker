@@ -270,11 +270,11 @@ export function initLateralDock(ctx, dom, api) {
   }
 
   // 1. Properties Palette
-  // Pin Electrical at the top; all remaining categories (Constraints, Dimensions,
-  // Identity Data, IFC Attributes, native IFC Psets) sort alphabetically below.
+  // Pin CCP_TRAY_SYSTEM at the top (expanded by default); all remaining categories
+  // (Constraints, Dimensions, Identity Data, IFC Attributes, native IFC Psets) sort alphabetically below.
   const propertiesPalette = createPropertiesPalette(propsPane, {
     title: 'Properties',
-    categories: ['Electrical'],
+    categories: ['CCP_TRAY_SYSTEM'],
     sortOtherCategories: 'asc',
     onTypeChange(newType, element) {
       console.log('[Properties] Type changed to:', newType, element);

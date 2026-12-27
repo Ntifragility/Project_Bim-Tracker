@@ -23,19 +23,19 @@ export const UNIQUE_TAG_FIELD = Object.freeze({
   namespace: "engineering",
   origin: "effective",
   category: "CCP_TRAY_SYSTEM",
-  property: "UNIQUE TAG",
+  property: "CCP_Tag_Unico",
 });
 export const UNIQUE_TAG_FIELD_ID = encodeFieldRef(UNIQUE_TAG_FIELD);
 
 export const DEFAULT_FIND_TAGS_ROWS = [
   {
     id: "row-plano",
-    field: { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "PLANO" },
+    field: { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "Plano" },
     value: CASCADING_ALL,
   },
   {
     id: "row-sub-tipo",
-    field: { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "SUB_TIPO" },
+    field: { namespace: "engineering", origin: "effective", category: "CCP_TRAY_SYSTEM", property: "SubTipo" },
     value: CASCADING_ALL,
   },
 ];
@@ -45,7 +45,10 @@ function isUniqueTagField(field, fieldId) {
   if (!field) return false;
   const prop = String(field.property || "").trim().toUpperCase();
   const cat = String(field.category || "").trim().toUpperCase();
-  return prop === "UNIQUE TAG" && (cat === "CCP_TRAY_SYSTEM" || field.namespace === "engineering");
+  return (
+    (prop === "CCP_TAG_UNICO" || prop === "UNIQUE TAG" || prop === "ELEMENTTAG") &&
+    (cat === "CCP_TRAY_SYSTEM" || field.namespace === "engineering")
+  );
 }
 
 function formatOriginTag(field) {
@@ -140,8 +143,9 @@ export function formatCascadingCellValue(record, column, fallbackItem = null) {
     const eng = record?.properties?.CCP_TRAY_SYSTEM || {};
     const tag = String(
       fallbackItem?.elementTag ||
-      fallbackItem?.componentId ||
+      eng.CCP_Tag_Unico ||
       eng["UNIQUE TAG"] ||
+      eng.ElementTag ||
       ""
     ).trim();
     if (tag) return tag;
@@ -162,11 +166,12 @@ export function formatCascadingCellValue(record, column, fallbackItem = null) {
     const prop = String(fieldRef.property || "").trim().toUpperCase();
     let raw = "";
     if (prop === "PLANO") raw = fallbackItem.plano;
-    else if (prop === "SUB_TIPO") raw = fallbackItem.subTipo;
-    else if (prop === "SYSTEM TAG") raw = fallbackItem.systemTag;
+    else if (prop === "SUB_TIPO" || prop === "SUBTIPO") raw = fallbackItem.subTipo;
+    else if (prop === "SYSTEM TAG" || prop === "SYSTEMTAG") raw = fallbackItem.systemTag;
     else if (prop === "REV") raw = fallbackItem.rev;
     else if (prop === "TENSION") raw = fallbackItem.tension;
-    else if (prop === "ESC/ACC") raw = fallbackItem.escAcc;
+    else if (prop === "ESC/ACC" || prop === "ESCACC") raw = fallbackItem.escAcc;
+    else if (prop === "TIPOMATERIAL" || prop === "TIPO DE MATERIAL") raw = fallbackItem.tipoMaterial;
     else if (prop === "NAME") raw = fallbackItem.name;
     else if (prop === "GLOBALID") raw = fallbackItem.globalId;
     const str = raw === 0 || raw === false ? String(raw) : String(raw ?? "").trim();

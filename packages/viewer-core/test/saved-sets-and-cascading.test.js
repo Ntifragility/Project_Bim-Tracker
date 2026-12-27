@@ -159,9 +159,9 @@ test("model-property-index: setSetsRepository clears in-memory sets on sign-out 
 test("Find Tags dynamic columns: derives ordered columns, deduplicates UNIQUE TAG, disambiguates same-name fields, and formats values", () => {
   assert.equal(MAX_FIND_TAGS_ROWS, 5);
 
-  // 1. Default rows -> TAG UNICO | PLANO | SUB_TIPO
+  // 1. Default rows -> TAG UNICO | Plano | SubTipo
   const defCols = deriveFindTagsColumns(DEFAULT_FIND_TAGS_ROWS);
-  assert.deepEqual(defCols.map((c) => c.label), ["TAG UNICO", "PLANO", "SUB_TIPO"]);
+  assert.deepEqual(defCols.map((c) => c.label), ["TAG UNICO", "Plano", "SubTipo"]);
 
   // 2. Five rows including UNIQUE TAG and two same-name Width fields from different origins
   const rows = [

@@ -113,6 +113,13 @@ export {
   isDimensionField,
 } from "./custom-tree.js";
 export {
+  CCP_TRAY_SYSTEM_PSET,
+  CCP_TRAY_CANONICAL_FIELDS,
+  normalizeCcpTrayPropertyName,
+  isCcpTrayCanonicalProperty,
+  normalizeCcpTraySystemBag,
+} from "./ccp-tray-system-fields.js";
+export {
   collectOriginAwareNativeProperties,
   buildEffectivePsetMap,
   encodeFieldRef,

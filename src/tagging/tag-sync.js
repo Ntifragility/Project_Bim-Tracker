@@ -6,6 +6,407 @@ import { deriveEscAccFromUniqueTag } from './material-dictionary.js';
 
 const SYNC_FIELDS = ['subTipo', 'tension', 'escAcc'];
 
+export const IFC_GLOBAL_ID_REGEX = /^[0-3][0-9A-Za-z_$]{21}$/;
+
+const EXCLUDED_METADATA_CLASSES = new Set([
+  'IFCPROPERTYSET',
+  'IFCELEMENTQUANTITY',
+  'IFCRELDEFINESBYPROPERTIES',
+  'IFCRELDEFINESBYTYPE',
+  'IFCRELCONTAINEDINSPATIALSTRUCTURE',
+  'IFCRELAGGREGATES',
+  'IFCRELASSOCIATESMATERIAL',
+  'IFCRELASSIGNSTOGROUP',
+  'IFCOWNERHISTORY',
+  'IFCPROJECT',
+  'IFCSITE',
+  'IFCBUILDING',
+  'IFCBUILDINGSTOREY',
+  'IFCSPACE',
+  'IFCMATERIAL',
+  'IFCMATERIALLAYERSET',
+  'IFCPROPERTYSINGLEVALUE',
+  'IFCQUANTITYLENGTH',
+  'IFCQUANTITYAREA',
+  'IFCQUANTITYVOLUME',
+  'IFCQUANTITYCOUNT',
+  'IFCQUANTITYWEIGHT',
+]);
+
+/**
+ * Validates an exact case-sensitive 22-character IFC GlobalId.
+ * @param {string} globalId
+ * @returns {boolean}
+ */
+export function isValidIfcGlobalId(globalId = '') {
+  return typeof globalId === 'string' && IFC_GLOBAL_ID_REGEX.test(globalId);
+}
+
+/**
+ * Returns true if an IFC class is non-element metadata or spatial container
+ * that must be excluded from tray registry synchronization.
+ */
+export function isExcludedMetadataClass(ifcClass = '') {
+  const upper = String(ifcClass ?? '').trim().toUpperCase();
+  if (!upper) return false;
+  if (EXCLUDED_METADATA_CLASSES.has(upper)) return true;
+  if (upper.startsWith('IFCREL') || upper.endsWith('TYPE')) return true;
+  return false;
+}
+
+const POSITIVE_TRAY_CLASSES = new Set([
+  'IFCCABLECARRIERSEGMENT',
+  'IFCCABLECARRIERFITTING',
+  'IFCCABLEFITTING',
+]);
+
+const TRAY_PART_MARKER_RE = /cable\s*tray|bandeja|ladder|escalerilla|\btray\b/i;
+
+/**
+ * Positive eligibility check for cable tray segments and fittings (including
+ * verified P22114 IfcBuildingElementPart tray parts).
+ * Rejects IfcWall, IfcSlab, metadata, and unrelated IfcBuildingElementPart items.
+ */
+export function isEligibleTrayElement(el = null) {
+  if (!el || typeof el !== 'object') return false;
+  const ifcClass = String(el.ifcClass || el.ifcClassUpper || el.type || '').trim().toUpperCase();
+  if (!ifcClass || isExcludedMetadataClass(ifcClass)) return false;
+  if (POSITIVE_TRAY_CLASSES.has(ifcClass)) return true;
+
+  if (ifcClass === 'IFCBUILDINGELEMENTPART') {
+    if (el.hasTraySystemPset === true) return true;
+    if (String(el.elementTag ?? '').trim().length > 0) return true;
+    const text = [el.name, el.family, el.category, el.objectType, el.typeName]
+      .filter(Boolean)
+      .join(' ');
+    return TRAY_PART_MARKER_RE.test(text);
+  }
+  return false;
+}
+
+/**
+ * Enumerates eligible tray elements and fittings (including untagged elements
+ * with no CCP_TRAY_SYSTEM property set) using positive eligibility, rejects
+ * mixed-model batches when `boundModelId` is provided, and rejects missing,
+ * malformed, or duplicate GlobalIds within the bound source model.
+ */
+export function validateSyncSourceElements(elements = [], { sourceModelId = '', boundModelId = '' } = {}) {
+  const safeElements = Array.isArray(elements) ? elements : [];
+  const boundId = String(boundModelId ?? '').trim();
+  const eligibleElements = [];
+  const errors = [];
+  const seenGlobalIds = new Map(); // exact case-sensitive globalId -> first element
+  let excludedMetadataCount = 0;
+
+  for (const el of safeElements) {
+    if (!el) continue;
+    const modelId = String(el.modelId ?? '');
+    const localId = Number(el.localId ?? 0);
+
+    if (boundId && modelId !== boundId) {
+      errors.push({
+        modelId,
+        localId,
+        globalId: String(el.globalId ?? ''),
+        reason: 'mixed-model-batch',
+        message: `Element ${modelId}:${localId} does not belong to bound model "${boundId}".`,
+      });
+      continue;
+    }
+
+    if (!isEligibleTrayElement(el)) {
+      excludedMetadataCount += 1;
+      continue;
+    }
+
+    const gid = typeof el.globalId === 'string' ? el.globalId : String(el.globalId ?? '');
+
+    if (!gid) {
+      errors.push({
+        modelId,
+        localId,
+        globalId: '',
+        reason: 'missing-global-id',
+        message: `Element ${modelId}:${localId} is missing an IFC GlobalId.`,
+      });
+      continue;
+    }
+
+    if (!isValidIfcGlobalId(gid)) {
+      errors.push({
+        modelId,
+        localId,
+        globalId: gid,
+        reason: 'malformed-global-id',
+        message: `Element ${modelId}:${localId} has malformed IFC GlobalId "${gid}".`,
+      });
+      continue;
+    }
+
+    if (seenGlobalIds.has(gid)) {
+      const first = seenGlobalIds.get(gid);
+      errors.push({
+        modelId,
+        localId,
+        globalId: gid,
+        reason: 'duplicate-global-id',
+        duplicateOf: { modelId: first.modelId, localId: first.localId },
+        message: `Duplicate IFC GlobalId "${gid}" in source ${sourceModelId || modelId}: #${first.localId} and #${localId}.`,
+      });
+      continue;
+    }
+
+    seenGlobalIds.set(gid, { modelId, localId });
+    eligibleElements.push(el);
+  }
+
+  return {
+    ok: errors.length === 0,
+    sourceModelId: String(sourceModelId || ''),
+    boundModelId: boundId,
+    eligibleElements,
+    errors,
+    excludedMetadataCount,
+  };
+}
+
+/**
+ * Extracts GlobalId-keyed outbound upsert rows for a logical source model.
+ * - Includes untagged elements with `uniqueTag: null`.
+ * - Rejects mixed-model batches, missing/malformed/duplicate GlobalIds, and normalized duplicate non-blank UNIQUE TAGs.
+ * - Marks unseen rows as `insertOnly: true` and seen rows with `expectedUpdatedAt` for version-checked updates.
+ */
+export function extractGlobalIdUpsertRows(
+  elements = [],
+  {
+    sourceModelId = '',
+    boundModelId = '',
+    deriveEscAccWhenBlank = true,
+    expectedUpdatedAtByGlobalId = null,
+  } = {},
+) {
+  const srcId = String(sourceModelId ?? '').trim();
+  if (!srcId) {
+    return {
+      ok: false,
+      rows: [],
+      errors: [{ reason: 'missing-source-model-id', message: 'A confirmed source_model_id is required.' }],
+    };
+  }
+
+  const validation = validateSyncSourceElements(elements, { sourceModelId: srcId, boundModelId });
+  if (!validation.ok) {
+    return { ok: false, rows: [], errors: validation.errors, excludedMetadataCount: validation.excludedMetadataCount };
+  }
+
+  const rows = [];
+  const errors = [];
+  const seenNormalizedTags = new Map(); // normTag -> { modelId, localId, globalId, uniqueTag }
+
+  for (const el of validation.eligibleElements) {
+    const rawTag = String(el?.elementTag ?? '').trim();
+    const uniqueTag = rawTag.length > 0 ? rawTag : null;
+    if (uniqueTag !== null) {
+      const norm = normalizeUniqueTagKey(uniqueTag);
+      if (seenNormalizedTags.has(norm)) {
+        const first = seenNormalizedTags.get(norm);
+        errors.push({
+          modelId: String(el.modelId ?? ''),
+          localId: Number(el.localId ?? 0),
+          globalId: el.globalId,
+          uniqueTag,
+          reason: 'duplicate-unique-tag',
+          duplicateOf: first,
+          message: `Duplicate UNIQUE TAG "${uniqueTag}" (conflicts with "${first.uniqueTag}" on #${first.localId}).`,
+        });
+        continue;
+      }
+      seenNormalizedTags.set(norm, {
+        modelId: String(el.modelId ?? ''),
+        localId: Number(el.localId ?? 0),
+        globalId: el.globalId,
+        uniqueTag,
+      });
+    }
+
+    const subTipo = String(el?.subTipo ?? '').trim();
+    const tension = String(el?.tension ?? '').trim();
+    let escAcc = String(el?.escAcc ?? '').trim();
+    if (!escAcc && uniqueTag && deriveEscAccWhenBlank) {
+      escAcc = deriveEscAccFromUniqueTag(uniqueTag);
+    }
+
+    const expectedUpdatedAt =
+      expectedUpdatedAtByGlobalId instanceof Map
+        ? (expectedUpdatedAtByGlobalId.get(el.globalId) ?? null)
+        : null;
+
+    rows.push({
+      sourceModelId: srcId,
+      ifcGlobalId: el.globalId,
+      uniqueTag,
+      subTipo,
+      tension,
+      escAcc,
+      ...(expectedUpdatedAt ? { expectedUpdatedAt } : { insertOnly: true }),
+    });
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, rows: [], errors, excludedMetadataCount: validation.excludedMetadataCount };
+  }
+
+  rows.sort((a, b) => a.ifcGlobalId.localeCompare(b.ifcGlobalId));
+  return { ok: true, rows, errors: [], excludedMetadataCount: validation.excludedMetadataCount };
+}
+
+/**
+ * Reconciles loaded elements against GlobalId-keyed Supabase registry rows for a
+ * specific logical source model.
+ * - Matches strictly by (sourceModelId, ifcGlobalId) with exact case sensitivity.
+ * - Pulls engineering fields (subTipo, tension, escAcc) onto both tagged and untagged trays.
+ * - Separates UNIQUE TAG changes (assign, replace, clear) into `tagChanges` for explicit confirmation.
+ */
+export function computeGlobalIdSyncPlan(
+  elements = [],
+  registryRows = [],
+  {
+    sourceModelId = '',
+    conflictMode = 'prefer-remote',
+    deriveEscAccWhenBlank = true,
+  } = {},
+) {
+  const srcId = String(sourceModelId ?? '').trim();
+  const mode = conflictMode === 'fill-empty' ? 'fill-empty' : 'prefer-remote';
+  const validation = validateSyncSourceElements(elements, { sourceModelId: srcId });
+
+  const remoteByGlobalId = new Map();
+  for (const row of Array.isArray(registryRows) ? registryRows : []) {
+    const rowSrc = String(row?.sourceModelId ?? row?.source_model_id ?? '').trim();
+    const rowGid = String(row?.ifcGlobalId ?? row?.ifc_global_id ?? '');
+    if (!rowGid || (srcId && rowSrc && rowSrc !== srcId)) continue;
+    const rawRemoteTag = row?.uniqueTag !== undefined ? row.uniqueTag : row?.unique_tag;
+    const cleanRemoteTag = rawRemoteTag === null || rawRemoteTag === undefined
+      ? null
+      : (String(rawRemoteTag).trim() || null);
+    remoteByGlobalId.set(rowGid, {
+      id: String(row?.id ?? ''),
+      sourceModelId: rowSrc || srcId,
+      ifcGlobalId: rowGid,
+      uniqueTag: cleanRemoteTag,
+      subTipo: String(row?.subTipo ?? row?.sub_tipo ?? '').trim(),
+      tension: String(row?.tension ?? '').trim(),
+      escAcc: String(row?.escAcc ?? row?.esc_acc ?? '').trim(),
+      updatedAt: String(row?.updatedAt ?? row?.updated_at ?? ''),
+    });
+  }
+
+  const updates = [];
+  const tagChanges = [];
+  const unmatchedGlobalIds = [];
+  let matchedElements = 0;
+  let unchangedElements = 0;
+  let skippedConflicts = 0;
+
+  for (const el of validation.eligibleElements) {
+    const gid = el.globalId;
+    const remote = remoteByGlobalId.get(gid);
+    if (!remote) {
+      unmatchedGlobalIds.push(gid);
+      continue;
+    }
+
+    matchedElements += 1;
+    const modelId = String(el.modelId ?? '');
+    const localId = Number(el.localId ?? 0);
+    const key = String(el.key ?? `${modelId}:${localId}`);
+    const localTag = String(el?.elementTag ?? '').trim();
+    const remoteTag = remote.uniqueTag || '';
+
+    if (localTag !== remoteTag) {
+      const kind = !localTag && remoteTag ? 'assign' : (localTag && !remoteTag ? 'clear' : 'replace');
+      tagChanges.push({
+        modelId,
+        localId,
+        key,
+        ifcGlobalId: gid,
+        registryId: remote.id,
+        kind,
+        beforeTag: localTag,
+        afterTag: remoteTag,
+        updatedAt: remote.updatedAt,
+      });
+    }
+
+    const before = {
+      subTipo: String(el?.subTipo ?? '').trim(),
+      tension: String(el?.tension ?? '').trim(),
+      escAcc: String(el?.escAcc ?? '').trim(),
+    };
+    const after = { ...before };
+    let hadConflict = false;
+
+    for (const field of SYNC_FIELDS) {
+      let candidate = remote[field];
+      if (field === 'escAcc' && !candidate && !before.escAcc && localTag && deriveEscAccWhenBlank) {
+        candidate = deriveEscAccFromUniqueTag(localTag);
+      }
+      if (!candidate) {
+        after[field] = before[field];
+        continue;
+      }
+      if (mode === 'fill-empty') {
+        if (!before[field]) {
+          after[field] = candidate;
+        } else {
+          after[field] = before[field];
+          if (remote[field] && before[field] !== remote[field]) hadConflict = true;
+        }
+      } else {
+        after[field] = candidate;
+      }
+    }
+
+    if (hadConflict) skippedConflicts += 1;
+
+    const changedFields = SYNC_FIELDS.filter((f) => after[f] !== before[f]);
+    if (changedFields.length === 0) {
+      unchangedElements += 1;
+      continue;
+    }
+
+    updates.push({
+      modelId,
+      localId,
+      key,
+      ifcGlobalId: gid,
+      registryId: remote.id,
+      uniqueTag: localTag,
+      before,
+      after,
+      changedFields,
+      updatedAt: remote.updatedAt,
+    });
+  }
+
+  return {
+    ok: validation.ok,
+    errors: validation.errors,
+    updates,
+    tagChanges,
+    summary: {
+      elementsScanned: validation.eligibleElements.length,
+      excludedMetadataCount: validation.excludedMetadataCount,
+      matchedElements,
+      updatedElements: updates.length,
+      tagChangeCount: tagChanges.length,
+      unchangedElements,
+      skippedConflicts,
+      unmatchedGlobalIds,
+    },
+  };
+}
+
 /**
  * Normalizes a UNIQUE TAG for case-insensitive, whitespace-tolerant matching.
  * @param {string} uniqueTag
