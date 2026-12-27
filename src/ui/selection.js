@@ -272,7 +272,11 @@ export function initSelection(ctx, dom, api) {
 
     try {
       api.ensureModelObjectsVisible(fragmentMap);
-      await ctx.hider.isolate(fragmentMap);
+      if (ctx.engine?.isolation?.hardIsolate) {
+        await ctx.engine.isolation.hardIsolate(fragmentMap);
+      } else {
+        await ctx.hider.isolate(fragmentMap);
+      }
       ctx.isolationActive = true;
       ctx.lastIsolatedSelectionMap = cloneModelIdMap(fragmentMap);
       api.updateTagAssignmentUi(message || `Isolated ${members.length} tray-system component${members.length === 1 ? '' : 's'}.`, 'success');

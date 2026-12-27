@@ -155,6 +155,7 @@ export function buildTrayScheduleWorkbook(rows = [], detailRows = []) {
     wsDetail["!cols"] = [
       { wch: 18 }, { wch: 8 }, { wch: 22 }, { wch: 12 }, { wch: 13 }, { wch: 18 },
       { wch: 12 }, { wch: 20 }, { wch: 18 }, { wch: 36 }, { wch: 14 }, { wch: 24 },
+      { wch: 32 }, { wch: 26 }, { wch: 12 }, { wch: 28 },
     ];
     XLSX.utils.book_append_sheet(workbook, wsDetail, "Detalle");
   }
