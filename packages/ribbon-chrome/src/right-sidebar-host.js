@@ -680,7 +680,13 @@ export function createRightSidebarHost({
   if (!doc) {
     return {
       el: null,
-      registerPane: () => ({ paneEl: null, setTitle() {}, setActions() {} }),
+      registerPane: () => ({
+        paneEl: null,
+        setTitle() {},
+        setActions() {},
+        setContentMode() {},
+        setPreferredWidth() {},
+      }),
       activate() {},
       close() {},
       getActiveId: () => null,
@@ -690,6 +696,10 @@ export function createRightSidebarHost({
       toggleDocked() {},
       getWidth: () => defaultWidth,
       setWidth() {},
+      getWidthMode: () => "auto",
+      resetToAuto() {},
+      setPaneMode() {},
+      setPreferredWidth() {},
       setTheme() {},
       updateGeometry() {},
       destroy() {},
@@ -703,10 +713,17 @@ export function createRightSidebarHost({
   let docked = true;
   const baseDefaultWidth = Math.max(minWidth, Math.min(maxWidth, Number(defaultWidth) || 330));
   let widthPx = baseDefaultWidth;
-  const paneWidths = new Map(); // widthKey -> remembered px
+  // Separate user width preferences from displayed layout (in-memory only, zero browser storage):
+  // prefKey = `${paneId}:${modeKey}` -> { mode: 'auto' | 'manual', manualPx: number | null }
+  const widthPrefs = new Map();
+  // Intrinsic content widths reported by panes: prefKey -> number (px)
+  const contentPreferredWidths = new Map();
+  // Active sub-mode per pane: paneId -> string
+  const paneModes = new Map();
   let openerEl = null;
   let closingGuard = false;
-  const panes = new Map(); // id -> { paneEl, title, countText, actionsNodes, onShow, onHide, onCloseRequest }
+  let updatingGeometry = false;
+  const panes = new Map(); // id -> { paneEl, title, countText, actionsNodes, onShow, onHide }
 
   const root = doc.createElement("aside");
   root.id = "rc-right-sidebar-host";
@@ -750,23 +767,64 @@ export function createRightSidebarHost({
   grip.setAttribute("role", "separator");
   grip.setAttribute("aria-orientation", "vertical");
   grip.setAttribute("aria-label", "Resize right sidebar");
-  grip.title = "Drag to resize";
+  grip.tabIndex = 0;
+  grip.title = "Drag to pin width · Double-click to resume Auto";
 
   let resizeStartW = widthPx;
+  let resizeDragMoved = false;
+  let resizeStartPref = null;
+  let resizeStartKey = null;
   const destroyGripDrag = attachPointerDrag(grip, {
     doc,
     onStart() {
+      const info = resolveActiveWidthPolicy();
       resizeStartW = widthPx;
+      resizeDragMoved = false;
+      resizeStartKey = info.prefKey;
+      const cur = widthPrefs.get(info.prefKey);
+      resizeStartPref = cur ? { ...cur } : null;
     },
     onMove(_e, { dx }) {
+      if (!resizeDragMoved && Math.abs(dx) < 2) return;
+      resizeDragMoved = true;
       setWidth(resizeStartW - dx);
     },
     onEnd(_e, { cancelled }) {
       if (cancelled) {
-        setWidth(resizeStartW);
+        if (resizeStartKey) {
+          if (resizeStartPref) widthPrefs.set(resizeStartKey, { ...resizeStartPref });
+          else widthPrefs.delete(resizeStartKey);
+        }
+        updateGeometry();
       }
-      onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
+      if (resizeDragMoved || cancelled) {
+        onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
+      }
+      resizeDragMoved = false;
+      resizeStartPref = null;
+      resizeStartKey = null;
     },
+  });
+
+  grip.addEventListener("dblclick", (e) => {
+    e.preventDefault?.();
+    e.stopPropagation?.();
+    resetToAuto();
+  });
+
+  grip.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      const step = e.shiftKey ? 32 : 16;
+      const delta = e.key === "ArrowLeft" ? step : -step;
+      setWidth(widthPx + delta);
+      onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
+    } else if (e.key === "Enter" || e.key === "0") {
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      resetToAuto();
+    }
   });
 
   // Header
@@ -818,13 +876,21 @@ export function createRightSidebarHost({
   root.append(grip, header, body);
   mountRoot.appendChild(root);
 
+  function getPrefKey(paneId = activeId, modeKey = null) {
+    const pid = String(paneId || "default");
+    const mk = String(modeKey ?? paneModes.get(pid) ?? "default");
+    return `${pid}:${mk}`;
+  }
+
   function resolveActiveWidthPolicy() {
     const winW = typeof window !== "undefined" ? window.innerWidth : 1920;
     const winH = typeof window !== "undefined" ? window.innerHeight : 1080;
     const leftEdge = resolveLeftDockRightPx(doc);
+    const modeKey = activeId ? (paneModes.get(activeId) || "default") : "default";
     const policy = typeof getWidthPolicy === "function"
       ? getWidthPolicy({
           activeId,
+          modeKey,
           docked,
           winW,
           winH,
@@ -837,8 +903,8 @@ export function createRightSidebarHost({
     const effMin = Math.max(120, Number(policy?.minWidth ?? minWidth) || minWidth);
     const effMaxRaw = Number(policy?.maxWidth ?? maxWidth) || maxWidth;
     const effMax = Math.max(effMin, Math.min(effMaxRaw, Math.max(effMin, winW - 24)));
-    const widthKey = String(policy?.widthKey || "default");
-    return { winW, winH, leftEdge, minW: effMin, maxW: effMax, widthKey };
+    const prefKey = policy?.widthKey ? String(policy.widthKey) : getPrefKey(activeId, modeKey);
+    return { winW, winH, leftEdge, minW: effMin, maxW: effMax, prefKey, modeKey };
   }
 
   function clampWidth(px, policyInfo = null) {
@@ -847,32 +913,49 @@ export function createRightSidebarHost({
   }
 
   function updateGeometry() {
-    const topPx = resolveRibbonBottomPx(doc);
-    const info = resolveActiveWidthPolicy();
-    const { winW, winH, leftEdge, widthKey } = info;
-    const preferred = paneWidths.has(widthKey) ? paneWidths.get(widthKey) : baseDefaultWidth;
-    const clampedW = clampWidth(preferred, info);
-    widthPx = clampedW;
+    if (updatingGeometry) return;
+    updatingGeometry = true;
+    try {
+      const topPx = resolveRibbonBottomPx(doc);
+      const info = resolveActiveWidthPolicy();
+      const { winW, winH, leftEdge, prefKey } = info;
+      const pref = widthPrefs.get(prefKey);
+      const isManual = pref?.mode === "manual" && Number.isFinite(pref.manualPx);
+      // Display clamps manual preference to current bounds WITHOUT overwriting manualPx!
+      const rawDesired = isManual
+        ? pref.manualPx
+        : (contentPreferredWidths.has(prefKey) ? contentPreferredWidths.get(prefKey) : baseDefaultWidth);
+      const clampedW = clampWidth(rawDesired, info);
+      const changed = clampedW !== widthPx;
+      widthPx = clampedW;
 
-    const narrowOverlay = docked && winW - leftEdge - clampedW < minCanvasWidth;
-    root.setAttribute("data-docked", docked ? "true" : "false");
-    root.setAttribute("data-overlay", narrowOverlay ? "true" : "false");
+      const narrowOverlay = docked && winW - leftEdge - clampedW < minCanvasWidth;
+      root.setAttribute("data-docked", docked ? "true" : "false");
+      root.setAttribute("data-overlay", narrowOverlay ? "true" : "false");
+      root.setAttribute("data-width-mode", isManual ? "manual" : "auto");
 
-    if (docked) {
-      root.style.top = `${topPx}px`;
-      root.style.right = "0px";
-      root.style.bottom = "0px";
-      root.style.height = "";
-      root.style.width = `${clampedW}px`;
-    } else {
-      const floatTop = Math.min(topPx + 8, Math.max(8, winH - 220));
-      const floatH = Math.max(200, Math.min(600, winH - floatTop - 16));
-      const floatW = Math.min(clampedW, Math.max(info.minW, winW - 28));
-      root.style.top = `${floatTop}px`;
-      root.style.right = "12px";
-      root.style.bottom = "";
-      root.style.height = `${floatH}px`;
-      root.style.width = `${floatW}px`;
+      if (docked) {
+        root.style.top = `${topPx}px`;
+        root.style.right = "0px";
+        root.style.bottom = "0px";
+        root.style.height = "";
+        root.style.width = `${clampedW}px`;
+      } else {
+        const floatTop = Math.min(topPx + 8, Math.max(8, winH - 220));
+        const floatH = Math.max(200, Math.min(600, winH - floatTop - 16));
+        const floatW = Math.min(clampedW, Math.max(info.minW, winW - 28));
+        root.style.top = `${floatTop}px`;
+        root.style.right = "12px";
+        root.style.bottom = "";
+        root.style.height = `${floatH}px`;
+        root.style.width = `${floatW}px`;
+      }
+
+      if (changed && activeId !== null) {
+        onResize?.({ open: true, docked, width: widthPx, final: false });
+      }
+    } finally {
+      updatingGeometry = false;
     }
   }
 
@@ -917,6 +1000,12 @@ export function createRightSidebarHost({
       setActions(nodes = []) {
         meta.actionsNodes = Array.isArray(nodes) ? nodes : [];
         if (activeId === id) syncHeaderForActive();
+      },
+      setContentMode(modeKey = "default") {
+        setPaneMode(id, modeKey);
+      },
+      setPreferredWidth(px, { modeKey = null } = {}) {
+        setPreferredWidth(id, px, modeKey);
       },
     };
   }
@@ -988,10 +1077,47 @@ export function createRightSidebarHost({
     setDocked(!docked);
   }
 
+  function setPaneMode(paneId, modeKey = "default") {
+    if (!paneId) return;
+    const nextMode = String(modeKey || "default");
+    if (paneModes.get(paneId) === nextMode) return;
+    paneModes.set(paneId, nextMode);
+    if (activeId === paneId) {
+      updateGeometry();
+    }
+  }
+
+  function setPreferredWidth(paneId, px, modeKey = null) {
+    if (!paneId || !Number.isFinite(Number(px))) return;
+    const key = getPrefKey(paneId, modeKey);
+    const rounded = Math.ceil(Number(px));
+    if (contentPreferredWidths.get(key) === rounded) return;
+    contentPreferredWidths.set(key, rounded);
+    if (activeId === paneId) {
+      const info = resolveActiveWidthPolicy();
+      if (info.prefKey === key) {
+        updateGeometry();
+      }
+    }
+  }
+
+  function getWidthMode(paneId = activeId, modeKey = null) {
+    const key = getPrefKey(paneId, modeKey);
+    return widthPrefs.get(key)?.mode === "manual" ? "manual" : "auto";
+  }
+
+  function resetToAuto(paneId = activeId, modeKey = null) {
+    const info = resolveActiveWidthPolicy();
+    const key = paneId ? getPrefKey(paneId, modeKey) : info.prefKey;
+    widthPrefs.set(key, { mode: "auto", manualPx: null });
+    updateGeometry();
+    onResize?.({ open: Boolean(activeId), docked, width: widthPx, final: true });
+  }
+
   function setWidth(px) {
     const info = resolveActiveWidthPolicy();
     const clamped = clampWidth(px, info);
-    paneWidths.set(info.widthKey, clamped);
+    widthPrefs.set(info.prefKey, { mode: "manual", manualPx: clamped });
     if (clamped === widthPx) return;
     widthPx = clamped;
     updateGeometry();
@@ -1041,6 +1167,10 @@ export function createRightSidebarHost({
     toggleDocked,
     getWidth: () => widthPx,
     setWidth,
+    getWidthMode,
+    resetToAuto,
+    setPaneMode,
+    setPreferredWidth,
     setTheme,
     updateGeometry,
     destroy() {

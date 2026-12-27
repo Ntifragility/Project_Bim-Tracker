@@ -903,6 +903,24 @@ export function createNavisworksWorkspace({
     }
   }
 
+  function measureTreeTextPx(text, bold = false) {
+    const str = String(text ?? "");
+    if (!str.length) return 0;
+    try {
+      if (!measureTreeTextPx._ctx && typeof doc.createElement === "function") {
+        const c = doc.createElement("canvas");
+        measureTreeTextPx._ctx = c?.getContext?.("2d") || null;
+      }
+      if (measureTreeTextPx._ctx) {
+        measureTreeTextPx._ctx.font = `${bold ? "600" : "400"} 12px "Segoe UI", system-ui, -apple-system, sans-serif`;
+        return Math.ceil(measureTreeTextPx._ctx.measureText(str).width);
+      }
+    } catch {
+      /* fallback */
+    }
+    return Math.ceil(str.length * (bold ? 7.2 : 6.7));
+  }
+
   function renderSelectionTree() {
     if (!treeOpen) return;
     applyTreePanelGeometry();
@@ -913,6 +931,7 @@ export function createNavisworksWorkspace({
       : `${status.indexedCount} items`;
     treeCountBadge.textContent = statusText;
     if (hostedTree && treePaneHandle) {
+      treePaneHandle.setContentMode?.(treeMode);
       treePaneHandle.setTitle(treeMode === "sets" ? "Sets" : "Selection Tree", treeMode === "sets" ? "" : `(${status.indexedCount})`);
     }
     btnSaveSelSet.style.display = treeMode === "sets" ? "inline-flex" : "none";
@@ -953,11 +972,16 @@ export function createNavisworksWorkspace({
                 ? "Load an IFC or .frag model to browse its Selection Tree."
                 : "No elements match the quick filter.";
       treeBody.appendChild(empty);
+      if (hostedTree && treePaneHandle) {
+        const emptyPreferred = isCustom ? 320 : 276;
+        treePaneHandle.setPreferredWidth?.(emptyPreferred, { modeKey: treeMode });
+      }
       return;
     }
 
     const expSet = activeExpandedSet();
     const forceExpand = !isCustom && treeFilter.trim().length > 0;
+    let maxRowPreferredPx = isCustom ? 320 : 268;
     const renderNodes = (list, depth) => {
       const cap =
         (depth >= 4 || (isCustom && list[0]?.kind === "instance")) &&
@@ -1122,6 +1146,12 @@ export function createNavisworksWorkspace({
 
         treeBody.appendChild(row);
 
+        const labelW = measureTreeTextPx(node.label, depth === 0);
+        const countW = node.count > 0 ? measureTreeTextPx(String(node.count), false) + 16 : 0;
+        const setActionsW = treeMode === "sets" ? 44 : 0;
+        const rowNeededPx = 4 + depth * 16 + 20 + 20 + labelW + countW + setActionsW + 28;
+        if (rowNeededPx > maxRowPreferredPx) maxRowPreferredPx = rowNeededPx;
+
         if (hasChildren && expanded) {
           renderNodes(node.children, depth + 1);
         }
@@ -1144,6 +1174,9 @@ export function createNavisworksWorkspace({
     };
 
     renderNodes(nodes, 0);
+    if (hostedTree && treePaneHandle) {
+      treePaneHandle.setPreferredWidth?.(Math.ceil(maxRowPreferredPx), { modeKey: treeMode });
+    }
   }
 
   function openTreeNodeContextMenu(x, y, node) {

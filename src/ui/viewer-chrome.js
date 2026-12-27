@@ -384,22 +384,20 @@ export function initViewerChrome(ctx, dom, api) {
           defaultWidth: 330,
           minWidth: 260,
           maxWidth: 560,
-          getWidthPolicy: ({ activeId, docked, winW, leftEdge, minWidth, maxWidth }) => {
-            if (activeId !== 'tags') {
-              return { minWidth, maxWidth, widthKey: 'default' };
-            }
+          getWidthPolicy: ({ activeId, modeKey, docked, winW, leftEdge, minWidth, maxWidth }) => {
+            const widthKey = `${activeId || 'default'}:${modeKey || 'default'}`;
             if (!docked) {
-              return { minWidth, maxWidth, widthKey: 'tags' };
+              return { minWidth, maxWidth, widthKey };
             }
-            // Docked Find Tags may expand to the midpoint of the usable viewer
-            // (between left Properties edge and viewer right edge before right pane is applied).
+            // All docked Cable Tray right panels can fit content up to half the pre-dock
+            // usable viewer (pre-dock viewer right edge minus visible left Properties edge).
             const usableWidth = Math.max(0, winW - leftEdge);
             const halfUsable = Math.floor(usableWidth / 2);
             const effectiveMin = Math.min(minWidth, Math.max(180, winW - 24));
             return {
               minWidth: effectiveMin,
               maxWidth: Math.max(effectiveMin, halfUsable),
-              widthKey: 'tags',
+              widthKey,
             };
           },
           onResize: () => {
@@ -440,6 +438,7 @@ export function initViewerChrome(ctx, dom, api) {
         mountTarget: vpPane?.paneEl || null,
         hosted: Boolean(vpPane),
         onCountChange: (count) => vpPane?.setTitle('Saved Viewpoints', `(${count})`),
+        onPreferredWidthChange: (px) => vpPane?.setPreferredWidth?.(px, { modeKey: 'default' }),
         onOpenChange: (open) => {
           if (rightSidebarHost) {
             if (open) rightSidebarHost.activate('viewpoints');

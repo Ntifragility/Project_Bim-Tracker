@@ -347,4 +347,83 @@ describe("Shared Navisworks Right Sidebar Host", () => {
       globalThis.window = prevWin;
     }
   });
+
+  it("Auto/Manual per-pane-mode policy: fits content up to half usable viewer, preserves manual across shrink/widen, and double-click resumes Auto", () => {
+    const prevWin = globalThis.window;
+    globalThis.window = {
+      innerWidth: 1600,
+      innerHeight: 900,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    try {
+      const { doc } = createDomStub();
+      let leftW = 320;
+      const leftDock = doc.createElement("aside");
+      leftDock.id = "sidebar";
+      leftDock.getBoundingClientRect = () => ({ left: 0, top: 0, right: leftW, bottom: 900, width: leftW, height: 900 });
+      doc.body.appendChild(leftDock);
+
+      const host = createRightSidebarHost({
+        host: doc.body,
+        defaultWidth: 330,
+        minWidth: 260,
+        maxWidth: 560,
+        getWidthPolicy: ({ activeId, modeKey, docked, winW, leftEdge, minWidth, maxWidth }) => {
+          const widthKey = `${activeId || "default"}:${modeKey || "default"}`;
+          if (!docked) return { minWidth, maxWidth, widthKey };
+          const half = Math.floor(Math.max(0, winW - leftEdge) / 2);
+          return { minWidth, maxWidth: Math.max(minWidth, half), widthKey };
+        },
+      });
+
+      const pTree = host.registerPane("tree", { title: "Selection Tree" });
+      const pTags = host.registerPane("tags", { title: "Find Tags" });
+
+      // 1. All docked panels start in Auto and fit content up to floor((1600 - 320) / 2) = 640px
+      host.activate("tree");
+      pTree.setContentMode("standard");
+      assert.equal(host.getWidthMode("tree", "standard"), "auto");
+      pTree.setPreferredWidth(280, { modeKey: "standard" });
+      assert.equal(host.getWidth(), 280);
+      pTree.setPreferredWidth(900, { modeKey: "standard" });
+      assert.equal(host.getWidth(), 640);
+
+      // Hide left Properties -> usable 1600 -> half 800px!
+      leftW = 0;
+      host.updateGeometry();
+      assert.equal(host.getWidth(), 800);
+      leftW = 320;
+      host.updateGeometry();
+      assert.equal(host.getWidth(), 640);
+
+      // 2. Pin Find Tags Search to manual 600px, shrink window to 1000px (usable 680 -> half 340),
+      //    verify displayed width clamps to 340 WITHOUT overwriting manual 600px, then widen back!
+      host.activate("tags");
+      pTags.setContentMode("search");
+      pTags.setPreferredWidth(410, { modeKey: "search" });
+      assert.equal(host.getWidth(), 410);
+      host.setWidth(600);
+      assert.equal(host.getWidthMode("tags", "search"), "manual");
+      assert.equal(host.getWidth(), 600);
+
+      globalThis.window.innerWidth = 1000;
+      host.updateGeometry();
+      assert.equal(host.getWidth(), 340);
+
+      globalThis.window.innerWidth = 1600;
+      host.updateGeometry();
+      assert.equal(host.getWidth(), 600, "Manual preference restored after widening window");
+
+      // 3. Double-click outer grip resumes Auto for tags:search ONLY (leaving tree:standard untouched)
+      const grip = host.el.children[0];
+      grip.dispatchEvent({ type: "dblclick", preventDefault() {}, stopPropagation() {} });
+      assert.equal(host.getWidthMode("tags", "search"), "auto");
+      assert.equal(host.getWidth(), 410);
+
+      host.destroy();
+    } finally {
+      globalThis.window = prevWin;
+    }
+  });
 });

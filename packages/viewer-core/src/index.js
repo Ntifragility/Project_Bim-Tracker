@@ -98,6 +98,15 @@ export {
   cascadingRowsToSearchSetDefinition,
 } from "./cascading-filter.js";
 export {
+  DEFAULT_HEADER_FONT,
+  DEFAULT_CELL_FONT,
+  DEFAULT_IDENTITY_FONT,
+  createTextMeasurer,
+  computeTableColumnLayout,
+  finalizeColumnLayout,
+  createAsyncColumnSizer,
+} from "./column-sizing.js";
+export {
   buildCustomTree,
   suggestCustomFieldValues,
   resolveCustomFieldEntries,
