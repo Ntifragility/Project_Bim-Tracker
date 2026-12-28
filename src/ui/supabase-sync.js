@@ -111,6 +111,27 @@ export function initSupabaseSync(
   let activeConnectionId = '';
   let confirmedBrowserConnectionId = '';
   let sourceModels = [];
+  let sourceRequest = 0;
+  let sourceState = 'idle';
+  let loadedModelSelect = null;
+  let boundEntry = null;
+
+  function clearBinding() {
+    activeSourceModelId = '';
+    activeBoundModelId = '';
+    boundEntry = null;
+  }
+
+  function resetSources() {
+    sourceRequest++;
+    sourceModels = [];
+    sourceState = 'idle';
+    clearBinding();
+  }
+
+  function validateBinding() {
+    if (boundEntry && (!(ctx.loadedModels || []).includes(boundEntry) || getLoadedModelId(boundEntry) !== activeBoundModelId)) clearBinding();
+  }
   let activeSourceModelId = '';
   let activeBoundModelId = '';
   const syncedVersionByKey = new Map(); // `${sourceModelId}::${ifcGlobalId}` -> updatedAt
@@ -462,7 +483,7 @@ export function initSupabaseSync(
     const ownerId = sessionState?.user?.id || '';
     const connectionId = sessionState?.confirmedConnectionId || confirmedBrowserConnectionId || '';
     const scopeKey = norm.valid && accessToken && ownerId && connectionId
-      ? `${norm.config.url}::${ownerId}::${connectionId}`
+      ? `${norm.config.centralUrl}::${ownerId}::${connectionId}`
       : '';
 
     if (scopeKey === boundSetsScopeKey) return;
@@ -474,8 +495,8 @@ export function initSupabaseSync(
     }
 
     const store = createSavedSetsStore({
-      url: norm.config.url,
-      anonKey: norm.config.anonKey,
+      url: norm.config.centralUrl,
+      anonKey: norm.config.publishableKey,
       projectCode: 'CENTRAL',
     });
 
@@ -509,7 +530,7 @@ export function initSupabaseSync(
     const accessToken = sessionState?.accessToken || '';
     const ownerId = sessionState?.user?.id || '';
     if (!norm.valid || !accessToken || !ownerId) return;
-    const store = createSavedSetsStore({ url: norm.config.url, anonKey: norm.config.anonKey, projectCode: 'CENTRAL' });
+    const store = createSavedSetsStore({ url: norm.config.centralUrl, anonKey: norm.config.publishableKey, projectCode: 'CENTRAL' });
     void store.saveUiPreferences({
       accessToken,
       ownerId,
@@ -524,6 +545,7 @@ export function initSupabaseSync(
 
   function persistSession(nextSession, confirmedId = confirmedBrowserConnectionId) {
     // Session lives strictly in memory; nothing is ever written to localStorage.
+    if (!nextSession || nextSession.user?.id !== sessionState?.user?.id) resetSources();
     sessionState = nextSession
       ? {
           accessToken: nextSession.accessToken,
@@ -747,13 +769,16 @@ export function initSupabaseSync(
       accessToken: sess.accessToken,
       signal,
     });
+    if (sess.user?.id !== sessionState?.user?.id) return [];
     authorizedConnections = connections;
     const stillValidActive = connections.some((c) => c.id === activeConnectionId);
     if (!stillValidActive) {
+      resetSources();
       const preferred = connections.find((c) => c.id === lastConnectionId);
       activeConnectionId = preferred ? preferred.id : connections[0]?.id || '';
     }
     syncModalState();
+    if (activeConnectionId) await refreshSourceModels({ signal });
     return connections;
   }
 
@@ -779,35 +804,30 @@ export function initSupabaseSync(
   }
 
   async function refreshSourceModels({ signal } = {}) {
+    const request = ++sourceRequest;
     const normalizedCentral = normalizeCentralAuthConfig(resolvedCentral);
     if (!activeConnectionId || (!normalizedCentral.valid && typeof createClientImpl !== 'function')) {
-      sourceModels = [];
-      activeSourceModelId = '';
+      resetSources();
       syncModalState();
       return [];
     }
-    const client = createGatewayOrMockClient(getConfig(), normalizedCentral);
-    if (typeof client?.listSourceModels !== 'function') {
-      sourceModels = [];
-      activeSourceModelId = '';
-      syncModalState();
-      return [];
-    }
+    sourceState = 'loading';
+    syncModalState();
     try {
+      const client = createGatewayOrMockClient(getConfig(), normalizedCentral);
       const list = await client.listSourceModels({ signal });
-      sourceModels = Array.isArray(list) ? list : [];
-      // Never auto-confirm a sole source model: require explicit user confirmation per binding.
-      if (!sourceModels.some((s) => s.id === activeSourceModelId)) {
-        activeSourceModelId = '';
-      }
-      syncModalState();
-      return sourceModels;
+      if (request !== sourceRequest) return [];
+      if (!Array.isArray(list)) throw new Error('Invalid source response');
+      sourceModels = list;
+      sourceState = 'ready';
+      if (activeSourceModelId && !list.some(s => s.id === activeSourceModelId)) clearBinding();
     } catch {
-      sourceModels = [];
-      activeSourceModelId = '';
-      syncModalState();
-      return [];
+      if (request !== sourceRequest) return [];
+      resetSources();
+      sourceState = 'error';
     }
+    syncModalState();
+    return sourceModels;
   }
 
   async function createSourceModel(label, { signal } = {}) {
@@ -816,11 +836,12 @@ export function initSupabaseSync(
     const normalizedCentral = normalizeCentralAuthConfig(resolvedCentral);
     const client = createGatewayOrMockClient(getConfig(), normalizedCentral);
     if (typeof client?.createSourceModel !== 'function') return { ok: false, reason: 'unsupported' };
+    const request = sourceRequest;
     const created = await client.createSourceModel(clean, { signal });
+    if (request !== sourceRequest) return { ok: false, reason: 'stale' };
     if (created?.id) {
       sourceModels = [...sourceModels, created].sort((a, b) => a.label.localeCompare(b.label));
-      activeSourceModelId = created.id;
-      syncModalState();
+      selectSourceModel(created.id, { modelId: loadedModelSelect?.value });
       return { ok: true, source: created };
     }
     return { ok: false, reason: 'failed' };
@@ -828,15 +849,19 @@ export function initSupabaseSync(
 
   function selectSourceModel(sourceModelId, { modelId = '' } = {}) {
     const id = String(sourceModelId ?? '').trim();
-    if (id && sourceModels.length > 0 && !sourceModels.some((s) => s.id === id)) {
-      return { ok: false, reason: 'invalid-source' };
+    const models = ctx?.loadedModels || [];
+    const explicit = String(modelId || '').trim();
+    const candidates = explicit ? models.filter(m => getLoadedModelId(m) === explicit) : models;
+    const entry = candidates.length === 1 ? candidates[0] : null;
+    const knownSource = sourceModels.some(s => s.id === id);
+    const injectedWithoutCatalog = createClientImpl && sourceState === 'idle';
+    if (id && (!entry || !getLoadedModelId(entry) || (!knownSource && !injectedWithoutCatalog))) {
+      clearBinding();
+      syncModalState();
+      return { ok: false, reason: 'invalid-binding' };
     }
-    const explicitModelId = String(modelId ?? '').trim();
-    if (explicitModelId) {
-      activeBoundModelId = explicitModelId;
-    } else if (!activeBoundModelId && Array.isArray(ctx?.loadedModels) && ctx.loadedModels.length === 1) {
-      activeBoundModelId = getLoadedModelId(ctx.loadedModels[0]);
-    }
+    boundEntry = entry || null;
+    activeBoundModelId = getLoadedModelId(entry);
     activeSourceModelId = id;
     syncModalState();
     return { ok: true, sourceModelId: activeSourceModelId, boundModelId: activeBoundModelId };
@@ -848,11 +873,10 @@ export function initSupabaseSync(
     const changed = activeConnectionId !== target.id;
     activeConnectionId = target.id;
     if (changed) {
-      sourceModels = [];
-      activeSourceModelId = '';
-      activeBoundModelId = '';
+      resetSources();
       syncedVersionByKey.clear();
     }
+    if (!confirm && changed) await refreshSourceModels();
     if (confirm) {
       confirmedBrowserConnectionId = target.id;
       persistSession(sessionState, confirmedBrowserConnectionId);
@@ -867,11 +891,16 @@ export function initSupabaseSync(
           .catch(() => {});
       }
       await refreshSourceModels();
+      if (activeConnectionId !== target.id || sourceState !== 'ready') return { ok: false, reason: 'sources-unavailable' };
     }
     syncModalState();
     const pending = pendingActionAfterAuth;
     if (confirm && pending) {
       pendingActionAfterAuth = null;
+      if (pending.kind !== 'test' && (!activeSourceModelId || !activeBoundModelId)) {
+        reportStatus('Select a loaded IFC and a logical source, then retry sync.', 'info', { showToastNotice: false });
+        return { ok: true, connection: target };
+      }
       closeDialog();
       if (pending.allowReplay) {
         if (pending.kind === 'pull') return synchronize({ openSettingsIfMissing: false });
@@ -889,9 +918,6 @@ export function initSupabaseSync(
     authorizedConnections = [];
     activeConnectionId = '';
     confirmedBrowserConnectionId = '';
-    sourceModels = [];
-    activeSourceModelId = '';
-    activeBoundModelId = '';
     syncedVersionByKey.clear();
     persistSession(null, '');
     if (authClient && token) {
@@ -983,6 +1009,13 @@ export function initSupabaseSync(
       }
     }
 
+    validateBinding();
+    if (!createClientImpl && kind !== 'test' && (!activeSourceModelId || !activeBoundModelId)) {
+      const message = 'Select a loaded IFC and logical source before syncing.';
+      if (openSettingsIfMissing) openDialog(message);
+      else reportStatus(message, 'warning');
+      return { ok: false, reason: 'binding-required' };
+    }
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     activeAbort = controller;
     cancelledByUser = false;
@@ -992,6 +1025,7 @@ export function initSupabaseSync(
       projectCode: cfg.projectCode || '',
       sourceModelId: activeSourceModelId,
       boundModelId: activeBoundModelId,
+      boundEntry,
       modelKey: getModelSnapshotKey(),
     };
     setBusy(true);
@@ -1074,6 +1108,7 @@ export function initSupabaseSync(
             requestEpoch.connectionId !== activeConnectionId ||
             requestEpoch.sourceModelId !== activeSourceModelId ||
             requestEpoch.boundModelId !== activeBoundModelId ||
+            (requestEpoch.boundEntry && !ctx.loadedModels.includes(requestEpoch.boundEntry)) ||
             requestEpoch.modelKey !== getModelSnapshotKey()
           ) {
             return {
@@ -1256,6 +1291,7 @@ export function initSupabaseSync(
               requestEpoch.projectCode !== (getActiveConnection()?.projectCode || cfg.projectCode || '') ||
               requestEpoch.sourceModelId !== activeSourceModelId ||
               requestEpoch.boundModelId !== activeBoundModelId ||
+              (requestEpoch.boundEntry && !ctx.loadedModels.includes(requestEpoch.boundEntry)) ||
               requestEpoch.modelKey !== getModelSnapshotKey()
             ) {
               return false;
@@ -1699,7 +1735,7 @@ export function initSupabaseSync(
     connectionSelect = document.createElement('select');
     connectionSelect.style.cssText = inputCss.replace('monospace', 'system-ui,sans-serif');
     connectionSelect.addEventListener('change', () => {
-      activeConnectionId = connectionSelect.value;
+      void selectConnection(connectionSelect.value, { confirm: false });
     });
 
     const destActions = document.createElement('div');
@@ -1726,10 +1762,18 @@ export function initSupabaseSync(
     destSection = document.createElement('div');
     destSection.style.cssText = 'display:none;flex-direction:column;gap:8px;';
 
+    loadedModelSelect = document.createElement('select');
+    loadedModelSelect.style.cssText = connectionSelect.style.cssText;
+    loadedModelSelect.addEventListener('change', () => {
+      selectSourceModel('', { modelId: loadedModelSelect.value });
+    });
     sourceModelSelect = document.createElement('select');
     sourceModelSelect.style.cssText = inputCss.replace('monospace', 'system-ui,sans-serif');
     sourceModelSelect.addEventListener('change', () => {
-      activeSourceModelId = sourceModelSelect.value;
+      const binding = selectSourceModel(sourceModelSelect.value, { modelId: loadedModelSelect.value });
+      if (binding.ok && binding.sourceModelId) {
+        reportStatus('Model and source selected.', 'info', { showToastNotice: false });
+      }
     });
     btnNewSourceModel = document.createElement('button');
     btnNewSourceModel.type = 'button';
@@ -1751,6 +1795,7 @@ export function initSupabaseSync(
     destSection.append(
       accountSummary,
       mkField('Authorized Destination', connectionSelect),
+      mkField('Loaded IFC', loadedModelSelect),
       mkField('Logical Source Model (GlobalId scope)', sourceRow),
       destActions,
     );
@@ -1906,11 +1951,34 @@ export function initSupabaseSync(
         if (c.id === activeConnectionId) opt.selected = true;
         connectionSelect.appendChild(opt);
       }
+      validateBinding();
+      const models = ctx.loadedModels || [];
+      loadedModelSelect.innerHTML = '';
+      const selectedId = activeBoundModelId || (models.length === 1 ? getLoadedModelId(models[0]) : '');
+      if (models.length !== 1) {
+        const prompt = document.createElement('option');
+        prompt.value = '';
+        prompt.textContent = models.length ? 'Select loaded IFC' : 'Load an IFC first';
+        loadedModelSelect.appendChild(prompt);
+      }
+      for (const entry of models) {
+        const option = document.createElement('option');
+        option.value = getLoadedModelId(entry);
+        option.textContent = entry.name || option.value;
+        option.selected = option.value === selectedId;
+        loadedModelSelect.appendChild(option);
+      }
+      loadedModelSelect.disabled = models.length < 2;
+      sourceModelSelect.disabled = !selectedId || sourceState !== 'ready' || !sourceModels.length;
+      btnNewSourceModel.disabled = !selectedId || sourceState !== 'ready' || !activeConn?.canWrite;
       if (sourceModelSelect) {
         sourceModelSelect.innerHTML = '';
         const placeholder = document.createElement('option');
         placeholder.value = '';
-        placeholder.textContent = sourceModels.length > 0 ? '— Select confirmed source model —' : '— No source models yet (click + New Source) —';
+        placeholder.textContent = sourceState === 'error' ? 'Load failed — retry Confirm / Switch'
+          : sourceState === 'loading' ? 'Loading sources…'
+          : sourceState === 'idle' ? 'Confirm a destination'
+          : sourceModels.length ? 'Select logical source' : 'No sources yet — use + New Source';
         sourceModelSelect.appendChild(placeholder);
         for (const s of sourceModels) {
           const opt = document.createElement('option');
@@ -1951,6 +2019,9 @@ export function initSupabaseSync(
     }
 
     modalBackdrop.style.display = 'flex';
+    if (sessionState?.accessToken && activeConnectionId && ['idle', 'error'].includes(sourceState)) {
+      void refreshSourceModels();
+    }
     (sessionState?.accessToken ? connectionSelect : emailInput).focus();
   }
 
