@@ -1,8 +1,6 @@
 // supabase/functions/tray-registry-gateway/index.ts
 // Authenticated gateway for Cable Tray Engineering Tag Registry.
-// Validates user JWT, membership permissions, and resolves target DB URL + project_code + secret_ref server-side.
-
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+// Same-project access only. Auth and PostgREST share the caller session.
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -33,7 +31,36 @@ function quoteIn(val: string) {
   return `"${String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-Deno.serve(async (req) => {
+// Strictly validates PostgREST exact Content-Range header against the returned slice length:
+// - Empty slice (0 rows): requires exact "*/0"
+// - Non-empty slice (N rows): requires exact "0-(N-1)/N"
+// Rejects missing, wildcard ("*"), malformed, or inconsistent totals.
+function parseAndValidateExactContentRange(headerValue: string | null, returnedCount: number): boolean {
+  if (typeof headerValue !== 'string') return false;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return false;
+  if (returnedCount === 0) {
+    return trimmed === '*/0';
+  }
+  const m = /^(\d+)-(\d+)\/(\d+)$/.exec(trimmed);
+  if (!m) return false;
+  const start = Number.parseInt(m[1], 10);
+  const end = Number.parseInt(m[2], 10);
+  const total = Number.parseInt(m[3], 10);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(total)) return false;
+  return start === 0 && end === returnedCount - 1 && total === returnedCount;
+}
+
+export async function handleGatewayRequest(
+  req: Request,
+  {
+    fetchImpl = fetch,
+    envOverride = null,
+  }: {
+    fetchImpl?: typeof fetch;
+    envOverride?: Record<string, string | undefined> | null;
+  } = {},
+): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
@@ -47,6 +74,10 @@ Deno.serve(async (req) => {
     payload = await req.json();
   } catch {
     return json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return json({ error: 'Expected a JSON object' }, 400);
   }
 
   // Reject any client attempt to override target URL, table, or project code
@@ -63,66 +94,46 @@ Deno.serve(async (req) => {
     return json({ error: 'Valid connectionId and operation are required' }, 400);
   }
 
-  const centralUrl = Deno.env.get('SUPABASE_URL') ?? '';
-  const centralServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
-  const centralAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
-  if (!centralUrl || !centralServiceKey || !centralAnonKey) {
-    return json({ error: 'Gateway configuration missing' }, 500);
-  }
+  const rawProjectUrl = envOverride ? envOverride.SUPABASE_URL : Deno.env.get('SUPABASE_URL');
+  const anonKey = envOverride ? envOverride.SUPABASE_ANON_KEY : Deno.env.get('SUPABASE_ANON_KEY');
+  const projectUrl = (rawProjectUrl ?? '').replace(/\/+$/, '');
+  if (!projectUrl || !anonKey) return json({ error: 'Gateway configuration missing' }, 500);
 
-  // 1. Validate caller JWT
-  const userClient = createClient(centralUrl, centralAnonKey, {
-    global: { headers: { Authorization: authHeader } },
-  });
-  const { data: userData, error: userErr } = await userClient.auth.getUser();
-  if (userErr || !userData?.user) {
-    return json({ error: 'Expired or invalid session' }, 401);
-  }
-  const userId = userData.user.id;
+  const targetHeaders = { apikey: anonKey, Authorization: authHeader, Accept: 'application/json' };
+  const baseRestUrl = projectUrl + '/rest/v1';
+  const options = { headers: targetHeaders, redirect: 'error' as const };
+  let user: { id: string; email?: string };
+  let membership: { id: string; project_code: string; can_read: boolean; can_write: boolean };
+  try {
+    const auth = await fetchImpl(projectUrl + '/auth/v1/user', options);
+    if (auth.status === 401 || auth.status === 403) return json({ error: 'Expired or invalid session' }, 401);
+    if (!auth.ok) return json({ error: 'Authentication unavailable' }, 503);
+    user = await auth.json();
+    if (!user?.id) return json({ error: 'Invalid session' }, 401);
 
-  // 2. Check membership and resolve connection server-side
-  const adminClient = createClient(centralUrl, centralServiceKey);
-  const { data: membership, error: memErr } = await adminClient
-    .from('memberships')
-    .select('can_read, can_write, connections(id, label, project_code, target_url, secret_ref)')
-    .eq('user_id', userId)
-    .eq('connection_id', connectionId)
-    .maybeSingle();
-
-  if (memErr || !membership || !membership.connections) {
-    return json({ error: 'Access denied for this connection' }, 403);
+    // The view restricts rows by auth.uid() and local destination.
+    const access = await fetchImpl(
+      baseRestUrl + '/tray_local_access?select=id,project_code,can_read,can_write' +
+      '&id=eq.' + encodeURIComponent(connectionId) + '&limit=2',
+      options,
+    );
+    if (!access.ok) return json({ error: 'Local registry permissions unavailable' }, 503);
+    const rows = await access.json();
+    if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== connectionId) {
+      return json({ error: 'Access denied for this connection' }, 403);
+    }
+    membership = rows[0];
+  } catch {
+    return json({ error: 'Registry authentication or permissions unavailable' }, 503);
   }
 
   const needWrite = WRITE_OPERATIONS.has(operation);
   if (!membership.can_read || (needWrite && !membership.can_write)) {
     return json({ error: 'Insufficient permissions for this operation' }, 403);
   }
+  const projectCode = membership.project_code?.trim();
+  if (!projectCode) return json({ error: 'Missing local project code' }, 503);
 
-  const conn = Array.isArray(membership.connections) ? membership.connections[0] : membership.connections;
-  const targetUrl = String(conn.target_url || '').replace(/\/+$/, '');
-  const projectCode = String(conn.project_code || '').trim();
-  // Never send a caller token to a URL supplied by a connection.
-  const local = targetUrl === centralUrl.replace(/\/+$/, '');
-  if (local) {
-    const { data: access, error } = await userClient.from('tray_local_access')
-      .select('can_read,can_write').eq('id', connectionId).eq('project_code', projectCode).maybeSingle();
-    if (error) return json({ error: 'Local registry permissions unavailable' }, 503);
-    if (!access?.can_read || (needWrite && !access.can_write)) {
-      return json({ error: 'Insufficient local registry permissions' }, 403);
-    }
-  }
-  const secretRef = local ? '' : String(conn.secret_ref || '').trim();
-  const targetKey = secretRef ? Deno.env.get(secretRef) ?? '' : '';
-  if (!targetUrl || !projectCode || (!local && !targetKey)) {
-    return json({ error: 'Connection target secret unavailable' }, 500);
-  }
-
-  const targetHeaders = {
-    apikey: local ? centralAnonKey : targetKey,
-    Authorization: local ? authHeader : `Bearer ${targetKey}`,
-    Accept: 'application/json',
-  };
-  const baseRestUrl = `${local ? centralUrl.replace(/\/+$/, '') : targetUrl}/rest/v1`;
   const tableUrl = `${baseRestUrl}/tray_tag_registry`;
   const sourcesUrl = `${baseRestUrl}/tray_source_models`;
 
@@ -131,17 +142,16 @@ Deno.serve(async (req) => {
     const checkUrl =
       `${sourcesUrl}?select=id&project_code=eq.${encodeURIComponent(projectCode)}` +
       `&id=eq.${encodeURIComponent(sourceModelId)}&limit=1`;
-    const res = await fetch(checkUrl, { headers: targetHeaders });
+    const res = await fetchImpl(checkUrl, { headers: targetHeaders, redirect: 'error' as const });
     if (!res.ok) return false;
     const arr = await res.json();
     return Array.isArray(arr) && arr.length > 0;
   }
 
-  // 3. Execute fixed-target operation without ever leaking target URL or key
   if (operation === 'list_sources') {
-    const res = await fetch(
+    const res = await fetchImpl(
       `${sourcesUrl}?select=id,project_code,label,created_at&project_code=eq.${encodeURIComponent(projectCode)}&order=label.asc`,
-      { headers: targetHeaders },
+      { headers: targetHeaders, redirect: 'error' as const },
     );
     if (res.status === 404) return json({ error: 'Table missing' }, 404);
     if (!res.ok) return json({ error: 'Failed to list source models' }, 502);
@@ -152,16 +162,18 @@ Deno.serve(async (req) => {
   if (operation === 'create_source') {
     const label = String(payload.label ?? '').trim();
     if (!label || label.length > 160) return json({ error: 'Valid source model label is required' }, 400);
-    const res = await fetch(sourcesUrl, {
+    const res = await fetchImpl(sourcesUrl, {
       method: 'POST',
       headers: {
         ...targetHeaders,
         'Content-Type': 'application/json',
         Prefer: 'return=representation',
       },
+      redirect: 'error' as const,
       body: JSON.stringify([{ project_code: projectCode, label }]),
     });
     if (res.status === 404) return json({ error: 'Table missing' }, 404);
+    if (res.status === 403) return json({ error: 'Access denied for this project' }, 403);
     if (!res.ok) return json({ error: 'Failed to create source model' }, 502);
     const created = await res.json();
     return json({ source: Array.isArray(created) ? created[0] : created });
@@ -178,20 +190,69 @@ Deno.serve(async (req) => {
     const rows: unknown[] = [];
 
     if (rawGlobalIds) {
-      const cleanGids = Array.from(new Set(rawGlobalIds.map((g) => String(g ?? '')).filter((g) => IFC_GLOBAL_ID_RE.test(g))));
+      const requested = rawGlobalIds.map((g) => String(g ?? ''));
+      for (const g of requested) {
+        if (!IFC_GLOBAL_ID_RE.test(g)) {
+          return json({ error: `Malformed IFC GlobalId in pull request: "${g}"` }, 400);
+        }
+      }
+      const cleanGids = Array.from(new Set(requested));
+      const seenReturnedGids = new Set<string>();
       for (let i = 0; i < cleanGids.length; i += 200) {
         const slice = cleanGids.slice(i, i + 200);
+        const sliceSet = new Set(slice);
         const inExpr = `in.(${slice.map(quoteIn).join(',')})`;
         const url =
           `${tableUrl}?select=${selectCols}` +
           `&project_code=eq.${encodeURIComponent(projectCode)}` +
           `&source_model_id=eq.${encodeURIComponent(sourceModelId)}` +
-          `&ifc_global_id=${encodeURIComponent(inExpr)}`;
-        const res = await fetch(url, { headers: targetHeaders });
+          `&ifc_global_id=${encodeURIComponent(inExpr)}` +
+          `&limit=${slice.length + 1}`;
+        const res = await fetchImpl(url, {
+          headers: { ...targetHeaders, Prefer: 'count=exact' },
+          redirect: 'error' as const,
+        });
+        if (res.status === 401) return json({ error: 'Expired or invalid session' }, 401);
+        if (res.status === 403) return json({ error: 'Access denied for this project/source' }, 403);
         if (res.status === 404) return json({ error: 'Table missing' }, 404);
         if (!res.ok) return json({ error: 'Target GlobalId pull failed' }, 502);
-        const part = await res.json();
-        if (Array.isArray(part)) rows.push(...part);
+
+        let part: unknown;
+        try {
+          part = await res.json();
+        } catch {
+          return json({ error: 'Malformed JSON in GlobalId pull response' }, 502);
+        }
+        if (!Array.isArray(part)) return json({ error: 'Invalid GlobalId pull response' }, 502);
+
+        // Require valid exact Content-Range matching full returned count (including */0 for empty)
+        const contentRange = res.headers.get('content-range');
+        if (!parseAndValidateExactContentRange(contentRange, part.length)) {
+          return json({ error: 'Incomplete, missing, or inconsistent Content-Range in GlobalId pull response' }, 502);
+        }
+        if (part.length > slice.length) {
+          return json({ error: 'Ambiguous GlobalId pull response: more rows returned than requested' }, 502);
+        }
+
+        for (const row of part as Array<Record<string, unknown>>) {
+          const rgid = String(row?.ifc_global_id ?? '');
+          const rsrc = String(row?.source_model_id ?? '');
+          const rver = String(row?.updated_at ?? '').trim();
+          if (!IFC_GLOBAL_ID_RE.test(rgid) || !sliceSet.has(rgid)) {
+            return json({ error: `Unexpected or invalid GlobalId "${rgid}" in pull response` }, 502);
+          }
+          if (rsrc !== sourceModelId) {
+            return json({ error: `Mismatched source_model_id "${rsrc}" in pull response` }, 502);
+          }
+          if (!rver || !ISO_TIMESTAMP_RE.test(rver) || Number.isNaN(Date.parse(rver))) {
+            return json({ error: `Missing or malformed updated_at on "${rgid}" in pull response` }, 502);
+          }
+          if (seenReturnedGids.has(rgid)) {
+            return json({ error: `Duplicate GlobalId "${rgid}" in pull response` }, 502);
+          }
+          seenReturnedGids.add(rgid);
+          rows.push(row);
+        }
       }
     } else {
       let offset = 0;
@@ -202,17 +263,23 @@ Deno.serve(async (req) => {
           `&project_code=eq.${encodeURIComponent(projectCode)}` +
           `&source_model_id=eq.${encodeURIComponent(sourceModelId)}` +
           `&order=ifc_global_id.asc&limit=${limit}&offset=${offset}`;
-        const res = await fetch(url, { headers: targetHeaders });
+        const res = await fetchImpl(url, {
+          headers: { ...targetHeaders, Prefer: 'count=exact' },
+          redirect: 'error' as const,
+        });
+        if (res.status === 401) return json({ error: 'Expired or invalid session' }, 401);
+        if (res.status === 403) return json({ error: 'Access denied for this project/source' }, 403);
         if (res.status === 404) return json({ error: 'Table missing' }, 404);
         if (!res.ok) return json({ error: 'Target GlobalId pull failed' }, 502);
         const part = await res.json();
-        if (!Array.isArray(part) || part.length === 0) break;
+        if (!Array.isArray(part)) return json({ error: 'Invalid GlobalId pull response' }, 502);
+        if (part.length === 0) break;
         rows.push(...part);
         if (part.length < limit) break;
         offset += limit;
       }
     }
-    return json({ rows });
+    return json({ rows, complete: true });
   }
 
   if (operation === 'push_by_global_id') {
@@ -274,7 +341,6 @@ Deno.serve(async (req) => {
         if (typeof rawExpected !== 'string' || !ISO_TIMESTAMP_RE.test(rawExpected.trim()) || Number.isNaN(Date.parse(rawExpected.trim()))) {
           return json({ error: `Row ${i} (${gid}): malformed expectedUpdatedAt timestamp` }, 400);
         }
-        // Preserve exact microsecond timestamp precision verbatim
         expectedUpdatedAt = rawExpected.trim();
       }
 
@@ -302,16 +368,17 @@ Deno.serve(async (req) => {
 
     // Single-transaction atomic batch execution via DB RPC (preserves RLS under SECURITY INVOKER)
     const rpcUrl = `${baseRestUrl}/rpc/tray_registry_apply_batch`;
-    const res = await fetch(rpcUrl, {
+    const res = await fetchImpl(rpcUrl, {
       method: 'POST',
       headers: {
         ...targetHeaders,
         'Content-Type': 'application/json',
       },
+      redirect: 'error' as const,
       body: JSON.stringify({
         p_project_code: projectCode,
         p_source_model_id: sourceModelId,
-        p_updated_by: userData.user.email || userId,
+        p_updated_by: user.email || user.id,
         p_rows: rpcRows,
       }),
     });
@@ -350,7 +417,10 @@ Deno.serve(async (req) => {
   }
 
   if (operation === 'test') {
-    const res = await fetch(`${tableUrl}?select=unique_tag&project_code=eq.${encodeURIComponent(projectCode)}&limit=1`, { headers: targetHeaders });
+    const res = await fetchImpl(`${tableUrl}?select=unique_tag&project_code=eq.${encodeURIComponent(projectCode)}&limit=1`, {
+      headers: targetHeaders,
+      redirect: 'error' as const,
+    });
     if (res.status === 404) return json({ error: 'Table missing' }, 404);
     if (!res.ok) return json({ error: 'Target connection check failed' }, 502);
     return json({ ok: true, projectCode });
@@ -368,7 +438,7 @@ Deno.serve(async (req) => {
         const slice = tags.slice(i, i + 200);
         const inExpr = `in.(${slice.map(quoteIn).join(',')})`;
         const url = `${tableUrl}?select=${selectCols}&project_code=eq.${encodeURIComponent(projectCode)}&unique_tag=${encodeURIComponent(inExpr)}`;
-        const res = await fetch(url, { headers: targetHeaders });
+        const res = await fetchImpl(url, { headers: targetHeaders, redirect: 'error' as const });
         if (res.status === 404) return json({ error: 'Table missing' }, 404);
         if (!res.ok) return json({ error: 'Target pull failed' }, 502);
         const part = await res.json();
@@ -379,7 +449,7 @@ Deno.serve(async (req) => {
       const limit = 1000;
       while (true) {
         const url = `${tableUrl}?select=${selectCols}&project_code=eq.${encodeURIComponent(projectCode)}&order=unique_tag.asc&limit=${limit}&offset=${offset}`;
-        const res = await fetch(url, { headers: targetHeaders });
+        const res = await fetchImpl(url, { headers: targetHeaders, redirect: 'error' as const });
         if (res.status === 404) return json({ error: 'Table missing' }, 404);
         if (!res.ok) return json({ error: 'Target pull failed' }, 502);
         const part = await res.json();
@@ -393,4 +463,8 @@ Deno.serve(async (req) => {
   }
 
   return json({ error: 'Unsupported operation' }, 400);
-});
+}
+
+if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
+  Deno.serve((req) => handleGatewayRequest(req));
+}

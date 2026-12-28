@@ -684,3 +684,347 @@ export function computePendingDeletedTags(knownTagsMap, currentElements = []) {
   deleted.sort((a, b) => a.localeCompare(b));
   return deleted;
 }
+
+const ISO_UPDATED_AT_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})$/;
+
+function serializeNullableUniqueTag(value) {
+  if (value === null || value === undefined) return null;
+  const trimmed = String(value).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function serializeRegistryText(value) {
+  if (value === null || value === undefined) return '';
+  return String(value).trim();
+}
+
+function computeFieldDiffs(localRow, remoteRow) {
+  const specs = [
+    { field: 'CCP_Tag_Unico', local: localRow.uniqueTag ?? '', remote: remoteRow.uniqueTag ?? '' },
+    { field: 'SubTipo', local: localRow.subTipo ?? '', remote: remoteRow.subTipo ?? '' },
+    { field: 'Tension', local: localRow.tension ?? '', remote: remoteRow.tension ?? '' },
+    { field: 'EscAcc', local: localRow.escAcc ?? '', remote: remoteRow.escAcc ?? '' },
+  ];
+  const diffs = [];
+  for (const s of specs) {
+    if (s.local !== s.remote) {
+      diffs.push({
+        field: s.field,
+        localValue: s.local,
+        remoteValue: s.remote,
+        isClear: s.remote !== '' && s.local === '',
+      });
+    }
+  }
+  return diffs;
+}
+
+/**
+ * Deterministic fingerprint of a frozen eligible element list for drift detection
+ * between preview read, user confirmation, and each write chunk.
+ */
+export function computeEligibleSnapshotFingerprint(elements = []) {
+  const safe = Array.isArray(elements) ? elements : [];
+  return safe
+    .map((el) => {
+      const tag = el?.delete === true ? '' : serializeRegistryText(el?.elementTag ?? '');
+      return [
+        String(el?.modelId ?? ''),
+        String(Number(el?.localId)),
+        String(el?.globalId ?? ''),
+        tag,
+        serializeRegistryText(el?.subTipo),
+        serializeRegistryText(el?.tension),
+        serializeRegistryText(el?.escAcc),
+      ].join('|');
+    })
+    .sort()
+    .join('\n');
+}
+
+/**
+ * Pure planner for Independent To DB push.
+ * Compares frozen eligible IFC elements against remote registry rows by
+ * (sourceModelId + case-sensitive ifcGlobalId) using exact registry serialization
+ * (preserves "0", intentional blanks, explicit tag clear -> SQL NULL, NO auto-derivation).
+ *
+ * Decision table:
+ *   - Missing remotely, never seen          -> new (insertOnly: true)
+ *   - Missing remotely, previously seen     -> conflict ('remote-deleted', never recreate automatically)
+ *   - Same values                           -> unchanged (skip; eligible to record verified identical version)
+ *   - Different, known version still current-> changed (use known expectedUpdatedAt)
+ *   - Different, no baseline                -> needsApproval (after explicit review, use exact preview timestamp)
+ *   - Different, known version stale        -> conflict ('stale-version', blocked)
+ */
+export function planIndependentToDbPush(
+  eligibleElements = [],
+  remoteRows = [],
+  {
+    sourceModelId = '',
+    boundModelId = '',
+    knownVersionsByGlobalId = null,
+  } = {},
+) {
+  const srcId = String(sourceModelId ?? '').trim();
+  const validation = validateSyncSourceElements(eligibleElements, {
+    sourceModelId: srcId,
+    boundModelId,
+  });
+  const errors = [...validation.errors];
+
+  // Validate unique normalized nonblank tags across the frozen eligible set
+  const seenTags = new Map();
+  const localByGlobalId = new Map();
+
+  for (const el of validation.eligibleElements) {
+    const uniqueTag = el?.delete === true ? null : serializeNullableUniqueTag(el?.elementTag);
+    if (uniqueTag !== null) {
+      const norm = normalizeUniqueTagKey(uniqueTag);
+      if (seenTags.has(norm)) {
+        const first = seenTags.get(norm);
+        errors.push({
+          modelId: el.modelId,
+          localId: el.localId,
+          globalId: el.globalId,
+          reason: 'duplicate-unique-tag',
+          message: `Duplicate UNIQUE TAG "${uniqueTag}" on #${first.localId} and #${el.localId}.`,
+        });
+      } else {
+        seenTags.set(norm, el);
+      }
+    }
+
+    localByGlobalId.set(el.globalId, {
+      modelId: el.modelId,
+      localId: Number(el.localId),
+      ifcGlobalId: el.globalId,
+      uniqueTag,
+      subTipo: serializeRegistryText(el.subTipo),
+      tension: serializeRegistryText(el.tension),
+      escAcc: serializeRegistryText(el.escAcc),
+    });
+  }
+
+  // Validate remote preview rows: exact source match, no duplicate GlobalIds, valid updatedAt on every existing row
+  const remoteByGlobalId = new Map();
+  for (const r of Array.isArray(remoteRows) ? remoteRows : []) {
+    if (!r || typeof r !== 'object') continue;
+    const rSrc = String(r.sourceModelId ?? r.source_model_id ?? '').trim();
+    const rGid = String(r.ifcGlobalId ?? r.ifc_global_id ?? '').trim();
+    if (!rGid) continue;
+    if (srcId && rSrc && rSrc !== srcId) {
+      errors.push({
+        globalId: rGid,
+        reason: 'ambiguous-remote-source',
+        message: `Remote row for ${rGid} belongs to source "${rSrc}", expected "${srcId}".`,
+      });
+      continue;
+    }
+    if (remoteByGlobalId.has(rGid)) {
+      errors.push({
+        globalId: rGid,
+        reason: 'ambiguous-remote-duplicate',
+        message: `Duplicate remote row returned for GlobalId "${rGid}".`,
+      });
+      continue;
+    }
+    const rawUpdatedAt = String(r.updatedAt ?? r.updated_at ?? '').trim();
+    if (!rawUpdatedAt || !ISO_UPDATED_AT_RE.test(rawUpdatedAt) || Number.isNaN(Date.parse(rawUpdatedAt))) {
+      errors.push({
+        globalId: rGid,
+        reason: 'missing-remote-version',
+        message: `Existing remote row for GlobalId "${rGid}" is missing a valid updated_at timestamp.`,
+      });
+      continue;
+    }
+    remoteByGlobalId.set(rGid, {
+      id: String(r.id ?? ''),
+      sourceModelId: rSrc || srcId,
+      ifcGlobalId: rGid,
+      uniqueTag: serializeNullableUniqueTag(r.uniqueTag !== undefined ? r.uniqueTag : r.unique_tag),
+      subTipo: serializeRegistryText(r.subTipo !== undefined ? r.subTipo : r.sub_tipo),
+      tension: serializeRegistryText(r.tension !== undefined ? r.tension : r.tension),
+      escAcc: serializeRegistryText(r.escAcc !== undefined ? r.escAcc : r.esc_acc),
+      updatedAt: rawUpdatedAt,
+    });
+  }
+
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      errors,
+      counts: {
+        total: validation.eligibleElements.length,
+        newCount: 0,
+        changedCount: 0,
+        needsApprovalCount: 0,
+        unchangedCount: 0,
+        conflictCount: 0,
+      },
+      newRows: [],
+      changedRows: [],
+      needsApprovalRows: [],
+      unchangedRows: [],
+      conflictRows: [],
+      verifiedIdenticalRows: [],
+      canCommit: false,
+      buildWriteRows: () => [],
+    };
+  }
+
+  const newRows = [];
+  const changedRows = [];
+  const needsApprovalRows = [];
+  const unchangedRows = [];
+  const conflictRows = [];
+  const verifiedIdenticalRows = [];
+
+  const sortedGids = Array.from(localByGlobalId.keys()).sort();
+  for (const gid of sortedGids) {
+    const local = localByGlobalId.get(gid);
+    const remote = remoteByGlobalId.get(gid) || null;
+    const knownVersion =
+      knownVersionsByGlobalId instanceof Map ? String(knownVersionsByGlobalId.get(gid) ?? '').trim() : '';
+
+    if (!remote) {
+      if (knownVersion) {
+        // Missing remotely, previously seen -> Conflict (never recreate automatically)
+        conflictRows.push({
+          modelId: local.modelId,
+          localId: local.localId,
+          ifcGlobalId: gid,
+          uniqueTag: local.uniqueTag,
+          conflictKind: 'remote-deleted',
+          knownVersion,
+          remoteVersion: '',
+          message: `Row ${gid} (${local.uniqueTag || 'untagged'}) was previously synced at ${knownVersion} but is now missing in Supabase.`,
+          diffs: computeFieldDiffs(local, { uniqueTag: null, subTipo: '', tension: '', escAcc: '' }),
+        });
+      } else {
+        // Missing remotely, never seen -> insertOnly: true
+        newRows.push({
+          modelId: local.modelId,
+          localId: local.localId,
+          ifcGlobalId: gid,
+          uniqueTag: local.uniqueTag,
+          action: 'insert',
+          writeRow: {
+            ifcGlobalId: gid,
+            uniqueTag: local.uniqueTag,
+            subTipo: local.subTipo,
+            tension: local.tension,
+            escAcc: local.escAcc,
+            insertOnly: true,
+          },
+        });
+      }
+      continue;
+    }
+
+    const diffs = computeFieldDiffs(local, remote);
+    if (diffs.length === 0) {
+      unchangedRows.push({
+        modelId: local.modelId,
+        localId: local.localId,
+        ifcGlobalId: gid,
+        uniqueTag: local.uniqueTag,
+        remoteVersion: remote.updatedAt,
+        action: 'skip',
+      });
+      verifiedIdenticalRows.push(remote);
+      continue;
+    }
+
+    // Remote row exists and differs from local
+    if (knownVersion) {
+      if (knownVersion === remote.updatedAt) {
+        changedRows.push({
+          modelId: local.modelId,
+          localId: local.localId,
+          ifcGlobalId: gid,
+          uniqueTag: local.uniqueTag,
+          remoteTag: remote.uniqueTag,
+          action: 'update',
+          diffs,
+          writeRow: {
+            ifcGlobalId: gid,
+            uniqueTag: local.uniqueTag,
+            subTipo: local.subTipo,
+            tension: local.tension,
+            escAcc: local.escAcc,
+            expectedUpdatedAt: knownVersion,
+          },
+        });
+      } else {
+        conflictRows.push({
+          modelId: local.modelId,
+          localId: local.localId,
+          ifcGlobalId: gid,
+          uniqueTag: local.uniqueTag,
+          remoteTag: remote.uniqueTag,
+          conflictKind: 'stale-version',
+          knownVersion,
+          remoteVersion: remote.updatedAt,
+          message: `Row ${gid} (${local.uniqueTag || remote.uniqueTag || 'untagged'}) changed remotely (${knownVersion} -> ${remote.updatedAt}).`,
+          diffs,
+        });
+      }
+    } else {
+      needsApprovalRows.push({
+        modelId: local.modelId,
+        localId: local.localId,
+        ifcGlobalId: gid,
+        uniqueTag: local.uniqueTag,
+        remoteTag: remote.uniqueTag,
+        remoteVersion: remote.updatedAt,
+        action: 'update-unbaselined',
+        diffs,
+        writeRow: {
+          ifcGlobalId: gid,
+          uniqueTag: local.uniqueTag,
+          subTipo: local.subTipo,
+          tension: local.tension,
+          escAcc: local.escAcc,
+          expectedUpdatedAt: remote.updatedAt,
+        },
+      });
+    }
+  }
+
+  const counts = {
+    total: sortedGids.length,
+    newCount: newRows.length,
+    changedCount: changedRows.length,
+    needsApprovalCount: needsApprovalRows.length,
+    unchangedCount: unchangedRows.length,
+    conflictCount: conflictRows.length,
+  };
+
+  const canCommit =
+    conflictRows.length === 0 &&
+    newRows.length + changedRows.length + needsApprovalRows.length > 0;
+
+  function buildWriteRows({ approveUnbaselined = false } = {}) {
+    if (conflictRows.length > 0) return [];
+    if (needsApprovalRows.length > 0 && !approveUnbaselined) return [];
+    return [
+      ...newRows.map((r) => ({ ...r.writeRow })),
+      ...changedRows.map((r) => ({ ...r.writeRow })),
+      ...(approveUnbaselined ? needsApprovalRows.map((r) => ({ ...r.writeRow })) : []),
+    ];
+  }
+
+  return {
+    ok: true,
+    errors: [],
+    counts,
+    newRows,
+    changedRows,
+    needsApprovalRows,
+    unchangedRows,
+    conflictRows,
+    verifiedIdenticalRows,
+    canCommit,
+    buildWriteRows,
+  };
+}
