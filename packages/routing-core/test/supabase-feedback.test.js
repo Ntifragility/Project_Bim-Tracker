@@ -270,7 +270,15 @@ describe('supabase-sync Stage 1 feedback & toast wrapper', () => {
     sync.dismissToast();
   });
 
-  it('enforces central sign-in, first-use destination confirmation, read-only denial, legacy cleanup, and no write replay after 401', async () => {
+  it('enforces central sign-in, first-use destination confirmation, read-only denial, legacy cleanup, and no write replay after 401', async t => {
+    // Signing in and confirming a connection now also read the source list.
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const operations = [];
+    globalThis.fetch = async (_url, init) => {
+      operations.push(JSON.parse(init.body).operation);
+      return Response.json({ sources: [] });
+    };
     const { doc, elements } = createDomStub();
     globalThis.document = doc;
 
@@ -352,6 +360,8 @@ describe('supabase-sync Stage 1 feedback & toast wrapper', () => {
     const roPush = await sync.pushToRegistry({ openSettingsIfMissing: false });
     assert.equal(roPush.reason, 'access-denied');
     assert.equal(elements.get('tray-supabase-toast').children[1].textContent, 'To DB · Access denied');
+
+    assert.deepEqual(operations, ['list_sources', 'list_sources']);
 
     // Sign out clears account state cleanly
     await sync.signOut();
