@@ -338,6 +338,17 @@ export function collectOriginAwareNativeProperties(rawItem = {}, { projectLength
   const entries = [];
   const dedup = new Set();
 
+  // A property set can itself have IsDefinedBy relations. Those belong to
+  // the set, not the element. Accept flattened and relationship-wrapped
+  // occurrence sets, independent of traversal order or tag presence.
+  const directSets = new Set();
+  for (const group of [rawItem?.IsDefinedBy, rawItem?.HasPropertySets]) {
+    for (const link of [group].flat()) {
+      if (!link) continue;
+      for (const set of [link.RelatingPropertyDefinition ?? link].flat()) directSets.add(set);
+    }
+  }
+
   function walk(node, origin, visited) {
     if (!node || typeof node !== "object" || visited.has(node)) return;
     visited.add(node);
@@ -361,7 +372,8 @@ export function collectOriginAwareNativeProperties(rawItem = {}, { projectLength
       ).trim();
       const psetSourceId = Number(unwrapTypedIfcValue(node._localId).value) || null;
 
-      if (psetName) {
+      const engineering = psetName.toUpperCase() === CCP_TRAY_SYSTEM_PSET;
+      if (psetName && (!engineering || (effectiveOrigin === "instance" && directSets.has(node)))) {
         for (const member of propsList) {
           if (!member || typeof member !== "object") continue;
           const propertyName = String(unwrapTypedIfcValue(member.Name).value ?? "").trim();

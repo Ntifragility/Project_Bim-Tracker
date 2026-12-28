@@ -9,7 +9,7 @@ import {
   createSupabaseRegistryClient,
   createSavedSetsStore,
 } from 'supabase-io';
-import { normalizeCcpTraySystemBag } from 'viewer-core';
+import { resolveEngineeringFields } from '../tagging/engineering-fields.js';
 import {
   computeSyncPlan,
   extractRegistryUpsertRows,
@@ -152,10 +152,6 @@ export function initSupabaseSync(
         for (const rec of records) {
           if (targetModelId && String(rec.modelId || '') !== targetModelId) continue;
           const eff = api.getEffectiveElementRecord?.(rec.modelId, Number(rec.localId)) || null;
-          const rawPset = rec.properties?.CCP_TRAY_SYSTEM || null;
-          const bag = rawPset ? normalizeCcpTraySystemBag(rawPset).values : {};
-          const pickVal = (effVal, bagVal) =>
-            eff && effVal !== undefined ? String(effVal ?? '').trim() : String(bagVal ?? '').trim();
           const candidate = {
             modelId: rec.modelId,
             localId: Number(rec.localId),
@@ -165,17 +161,7 @@ export function initSupabaseSync(
             name: rec.name || eff?.name || '',
             family: rec.family || '',
             typeName: rec.type || '',
-            hasTraySystemPset: Boolean(rawPset || eff),
-            delete: Boolean(eff?.delete === true),
-            elementTag:
-              eff !== null
-                ? eff.delete === true
-                  ? ''
-                  : String(eff.elementTag ?? '').trim()
-                : String(bag.CCP_Tag_Unico ?? '').trim(),
-            subTipo: pickVal(eff?.subTipo, bag.SubTipo),
-            tension: pickVal(eff?.tension, bag.Tension),
-            escAcc: pickVal(eff?.escAcc, bag.EscAcc),
+            ...resolveEngineeringFields(rec, eff),
           };
           if (!isEligibleTrayElement(candidate)) continue;
           out.push(candidate);

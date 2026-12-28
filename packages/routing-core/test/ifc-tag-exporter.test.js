@@ -223,3 +223,17 @@ test('creates typed manual metadata in a COSAPI custom property set', () => {
 test('creates a non-destructive edited IFC filename', () => {
   assert.equal(editedIfcFileName('CableTray.ifc'), 'CableTray_edited.ifc');
 });
+
+test('CCP assignment map keeps untagged engineering data only on the direct element', () => {
+  const text = fixture.replace('#10=', [
+    "#20=IFCPROPERTYSINGLEVALUE('SubTipo',$,IFCLABEL('900'),$);",
+    "#21=IFCPROPERTYSET('2aaaaaaaaaaaaaaaaaaaaa',$,'Revizto',$,(#20));",
+    "#22=IFCPROPERTYSET('3aaaaaaaaaaaaaaaaaaaaa',$,'CCP_TRAY_SYSTEM',$,(#20));",
+    "#23=IFCRELDEFINESBYPROPERTIES('0bbbbbbbbbbbbbbbbbbbbb',$,$,$,(#10,#21,#20),#22);",
+    "#10=",
+  ].join('\n'));
+  const assignments = extractTraySystemAssignmentsFromIfc(new TextEncoder().encode(text));
+  assert.deepEqual([...assignments.keys()], [10]);
+  assert.equal(assignments.get(10).subTipo, '900');
+  assert.equal(assignments.get(10).elementTag, '');
+});

@@ -3,7 +3,7 @@
 // Uses the exact same pure resolver (`resolveExcelExportSelection`) for live preview counts
 // and final workbook export. Zero database or login dependency.
 
-import { normalizeCcpTraySystemBag } from 'viewer-core';
+import { resolveEngineeringFields } from '../tagging/engineering-fields.js';
 import {
   EXPORT_SCOPES,
   EXPORT_TAG_FILTERS,
@@ -95,23 +95,6 @@ export function buildExcelExportCandidates(ctx, api) {
     if (!Number.isInteger(localId)) continue;
 
     const eff = api.getEffectiveElementRecord?.(modelId, localId) || null;
-    const rawPset = rec.properties?.CCP_TRAY_SYSTEM || null;
-    const bag = rawPset ? normalizeCcpTraySystemBag(rawPset).values : {};
-
-    // Pending edits & explicit clears take precedence over indexed native CCP_TRAY_SYSTEM values.
-    // Never substitute ComponentId, SystemTag, or GlobalId for a blank tag.
-    const elementTag =
-      eff !== null
-        ? eff.delete === true
-          ? ''
-          : String(eff.elementTag ?? '').trim()
-        : String(bag.CCP_Tag_Unico ?? '').trim();
-
-    const pickField = (effVal, bagVal) => {
-      if (eff && effVal !== undefined) return String(effVal ?? '').trim();
-      return String(bagVal ?? '').trim();
-    };
-
     out.push({
       modelId,
       localId,
@@ -122,16 +105,7 @@ export function buildExcelExportCandidates(ctx, api) {
       name: String(rec.name || eff?.name || ''),
       family: String(rec.family || ''),
       typeName: String(rec.type || ''),
-      hasTraySystemPset: Boolean(rawPset || eff),
-      delete: Boolean(eff?.delete === true),
-      elementTag,
-      systemTag: pickField(eff?.systemTag, bag.SystemTag),
-      plano: pickField(eff?.plano, bag.Plano),
-      rev: pickField(eff?.rev, bag.Rev),
-      subTipo: pickField(eff?.subTipo, bag.SubTipo),
-      escAcc: pickField(eff?.escAcc, bag.EscAcc),
-      tension: pickField(eff?.tension, bag.Tension),
-      tipoMaterial: pickField(eff?.tipoMaterial, bag.TipoMaterial),
+      ...resolveEngineeringFields(rec, eff),
       width: rec.width ?? '',
       length: rec.length ?? '',
     });

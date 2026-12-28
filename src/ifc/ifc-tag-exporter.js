@@ -148,6 +148,7 @@ function extractNamedPropertySets(sourceBytes, filterSetNames = null) {
   const propertySets = new Map(); // psetId -> { name, propIds }
   const wantedPropIds = new Set();
   const rawRelations = [];
+  const nonElementTargets = new Set();
 
   const propertySetRegex = new RegExp(
     `^\\s*#(\\d+)\\s*=\\s*IFCPROPERTYSET\\([^;]*?,\\s*'${stringPattern}'\\s*,[^;]*?\\(([^)]*)\\)\\s*\\)\\s*;`,
@@ -156,6 +157,10 @@ function extractNamedPropertySets(sourceBytes, filterSetNames = null) {
   const relationRegex = /^\s*#\d+\s*=\s*IFCRELDEFINESBYPROPERTIES\([^;]*?\(([^)]*)\)\s*,\s*#(\d+)\s*\)\s*;/gmi;
 
   scanIfcChunks(sourceBytes, (chunkText) => {
+    // Some IFCs also attach CCP sets to properties, relations or geometry.
+    // Keep those IDs out of the element assignment map.
+    const metadata = /^\s*#(\d+)\s*=\s*IFC(?:PROPERTY\w*|REL\w+|PRESENTATIONLAYER\w*|TRIANGULATEDFACESET|POLYGONALFACESET|ELEMENTQUANTITY|QUANTITY\w+)\s*\(/gmi;
+    for (const match of chunkText.matchAll(metadata)) nonElementTargets.add(Number(match[1]));
     for (const match of chunkText.matchAll(propertySetRegex)) {
       const name = unescapeStepString(match[2]);
       if (filterSetNames && !filterSetNames.has(name.toUpperCase())) continue;
@@ -204,6 +209,7 @@ function extractNamedPropertySets(sourceBytes, filterSetNames = null) {
     const resolvedSet = { name: pset.name, psetId: rel.psetId, values };
     for (const reference of rel.targetsText.matchAll(/#(\d+)/g)) {
       const localId = Number(reference[1]);
+      if (nonElementTargets.has(localId)) continue;
       if (!elementSets.has(localId)) elementSets.set(localId, new Map());
       elementSets.get(localId).set(pset.name.toUpperCase(), resolvedSet);
     }
