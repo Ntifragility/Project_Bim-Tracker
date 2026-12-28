@@ -20,3 +20,22 @@ test('email typing does not activate KeyTips', () => {
     assert.ok(!m.isVisible);
   }
 });
+
+import { effectiveUniqueTag } from '../../../src/tagging/tag-integrity.js';
+import { getNextAvailableSequence } from '../../../src/tagging/sequential-tagger.js';
+
+test('only actual unique tags reserve numbers, including hidden owners and pending clears', () => {
+  const owner = { modelId: 'M', localId: 1, elementTag: 'AT1.01.01', visible: false };
+  const edit = { ...owner, localId: 2 };
+  const cleared = { elementTag: '', componentId: owner.elementTag };
+  const next = pending => getNextAvailableSequence({
+    prefix: 'AT1.01.', existingTags: [effectiveUniqueTag(owner, pending)],
+  });
+  assert.equal(next(undefined), 2);
+  assert.equal(next({ componentId: 'other' }), 2);
+  assert.equal(next(cleared), 1);
+  assert.equal(next({delete: true}), 1);
+  assert.equal(effectiveUniqueTag({componentId: owner.elementTag}), '');
+  assert.equal(tagConflicts([owner], [edit]).length, 1);
+  assert.equal(tagConflicts([{...owner,...cleared}], [edit]).length, 0);
+});

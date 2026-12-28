@@ -404,7 +404,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   function getAllExistingTagStrings() {
     const effective = api.getEffectiveTaggedElements?.() || [];
-    return effective.map((e) => e.elementTag || e.componentId || '').filter(Boolean);
+    return effective.map((e) => e.elementTag || '').filter(Boolean);
   }
 
   function getSelectedCount() {
@@ -592,7 +592,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const key = getAssignmentKey(assignment.modelId, assignment.localId);
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
       const base = api.getEffectiveElementRecord?.(assignment.modelId, assignment.localId) || prev;
-      const autoEscAcc = deriveEscAccFromUniqueTag(assignment.elementTag || assignment.componentId || '');
+      const autoEscAcc = deriveEscAccFromUniqueTag(assignment.elementTag || '');
       const applied = {
         ...assignment,
         plano: base?.plano || '',
@@ -610,7 +610,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
-      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
+      if (applied.elementTag) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
     }
     undoStack.push({ prevSeq: currentSeq, nextSeq: result.nextSequence, entries: snapshotEntries });
@@ -632,24 +632,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       if (dom.systemTagInput) dom.systemTagInput.value = result.assignments[0].systemTag;
     }
 
-    api.renderExcelTable?.();
-    api.updateTagAssignmentUi?.(statusText, 'success');
-    api.refreshTaggedTrayHighlights?.();
-    api.refreshSelectedPropertiesTag?.();
-    api.refreshRibbon?.();
-    api.tagFinder?.refresh?.();
-    api.sessionAutosave?.scheduleSave?.();
-    api.supabaseSync?.captureKnownTags?.();
-    if (hideTaggedActive) {
-      const revision = ctx.selectionRevision;
-      void syncHideTaggedFilterLayer().then(() => {
-        if (ctx.selectionRevision !== revision) return;
-        void api.applySelectionMap({}, { source: 'hide-tagged' });
-      });
-    } else {
-      api.reviztoToolbar?.update?.();
-    }
-    syncUi();
+    commitProjection({ clearSelectionWhenHidden: true });
     return true;
   }
 
@@ -676,6 +659,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   function commitProjection({ tone = 'success', clearSelectionWhenHidden = false, selectAfter = null } = {}) {
     api.renderExcelTable?.();
     api.updateTagAssignmentUi?.(statusText, tone);
+    api.refreshValidationReportIfOpen?.();
     api.refreshTaggedTrayHighlights?.();
     api.refreshSelectedPropertiesTag?.();
     api.refreshRibbon?.();
@@ -845,7 +829,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
-      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
+      if (applied.elementTag) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
     }
 
@@ -906,7 +890,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
       const base = api.getEffectiveElementRecord?.(u.modelId, u.localId) || prev;
       const isGlobalIdSync = Boolean(u.ifcGlobalId || u.hasTagChange);
-      const cleanTag = String(base?.elementTag || base?.componentId || u.uniqueTag || '').trim();
+      const cleanTag = String(base?.elementTag || u.uniqueTag || '').trim();
       if (!isGlobalIdSync && (base?.delete || (base && !base.elementTag && !base.componentId))) continue;
 
       const patch = {
@@ -973,6 +957,12 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const previous = ctx.tagAssignments.get(key) || null;
       const base = { ...previous, ...api.getEffectiveElementRecord(el.modelId, el.localId) };
       const applied = patchRecord(el, base, patch);
+      // Clear can leave a deletion record with an empty component ID. Restore
+      // the IFC identity on retag without treating it as a UNIQUE TAG.
+      if (patch.elementTag !== undefined && applied.elementTag && !applied.componentId) {
+        const saved = api.findLoadedModelEntry?.(el.modelId)?.existingProjectTags?.get(Number(el.localId));
+        if (saved?.componentId) applied.componentId = saved.componentId;
+      }
       if (Object.keys(patch).every(k => (applied[k] ?? '') === (base[k] ?? ''))) continue;
       const clearedTag = patch.elementTag !== undefined && !applied.elementTag;
       entries.push({ key, modelId: el.modelId, localId: Number(el.localId), previous, applied, clearedTag });
@@ -980,7 +970,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     if (!entries.length) return false;
     if (patch.elementTag !== undefined && api.rejectTagConflict?.(entries.map(e => e.applied))) return false;
     for (const {key, applied, clearedTag} of entries) {
-      if (applied.elementTag || applied.componentId) justClearedKeys.delete(key);
+      if (applied.elementTag) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
       if (clearedTag) justClearedKeys.add(key);
     }
@@ -1176,7 +1166,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       justClearedKeys.clear();
       const already = api.getEffectiveElementRecord?.(identity.modelId, identity.localId) || ctx.tagAssignments.get(key);
       const existingUniqueTag = already && already.delete !== true
-        ? String(already.elementTag || already.componentId || '').trim()
+        ? String(already.elementTag || '').trim()
         : '';
       if (existingUniqueTag) {
         alreadyTagged(existingUniqueTag);

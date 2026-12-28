@@ -1,4 +1,4 @@
-import { tagConflicts } from '../tagging/tag-integrity.js';
+import { effectiveUniqueTag, tagConflicts } from '../tagging/tag-integrity.js';
 import { retainedProperties } from '../tagging/property-patch.js';
 // Tagging workbench for the tray viewer.
 //
@@ -381,12 +381,9 @@ export function initTaggingPanel(ctx, dom, api) {
     const pick = (pendingVal, existingVal) =>
       pendingVal !== undefined && pendingVal !== '' ? pendingVal : (existingVal || '');
 
-    const elementTag =
-      pending?.elementTag !== undefined
-        ? pending.elementTag
-        : (pending?.componentId !== undefined
-            ? pending.componentId
-            : (existing?.elementTag || existing?.componentId || ''));
+    // The IFC reader resolves CCP_Tag_Unico and legacy ElementTag into elementTag.
+    // An explicit clear is authoritative even when ComponentId survives.
+    const elementTag = effectiveUniqueTag(existing, pending);
     const componentId =
       pending?.componentId !== undefined
         ? pending.componentId
@@ -468,7 +465,7 @@ export function initTaggingPanel(ctx, dom, api) {
 
   function getEffectiveTaggedElements() {
     return getAllAnnotatedElements().filter((item) =>
-      Boolean(String(item.elementTag || item.componentId || '').trim()),
+      Boolean(String(item.elementTag || '').trim()),
     );
   }
 
@@ -524,7 +521,7 @@ export function initTaggingPanel(ctx, dom, api) {
     dom.tagValidationCounts.textContent = registry ? 'Registry requires distinct tags across models.' : 'No tags changed.';
     dom.tagValidationIssues.replaceChildren();
     for (const items of conflicts) addIssue({level:'error', items,
-      message:'Duplicate UNIQUE TAG · ' + (items[0].elementTag || items[0].componentId)});
+      message:'Duplicate UNIQUE TAG · ' + items[0].elementTag});
     return true;
   };
 
@@ -537,7 +534,7 @@ export function initTaggingPanel(ctx, dom, api) {
     // Backends may group equal IDs across independent IFCs. Scope collisions here.
     result.errors = result.errors.filter(e => e.code !== 'duplicate-component-id');
     for (const items of tagConflicts(getEffectiveTaggedElements())) {
-      const tag = items[0].elementTag || items[0].componentId;
+      const tag = items[0].elementTag;
       result.errors.push({code:'duplicate-component-id', tag, items, message:'Duplicate UNIQUE TAG · ' + tag});
     }
     result.counts.errors = result.errors.length;
@@ -609,7 +606,7 @@ export function initTaggingPanel(ctx, dom, api) {
 
     if (ctx.selectedIfcElement) {
       const effective = getEffectiveElementRecord(ctx.selectedIfcElement);
-      const displayedTag = effective?.elementTag || effective?.componentId ||
+      const displayedTag = effective?.elementTag ||
         (assignment?.delete || assignment?.elementTag === '' ? '' : ctx.selectedIfcElement.ifcTag) ||
         effective?.systemTag || '-';
       dom.propTag.textContent = displayedTag;

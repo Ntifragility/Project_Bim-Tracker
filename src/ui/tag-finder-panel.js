@@ -136,6 +136,15 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     'background:#1e293b;color:#94a3b8;border:1px solid #334155;border-radius:5px;' +
     'padding:4px 8px;font-size:11px;cursor:pointer;';
   searchWrap.append(searchInput, btnReset);
+  const scopeLabel = document.createElement('label');
+  scopeLabel.style.cssText = 'display:flex;align-items:center;gap:5px;font-size:11px;cursor:pointer;';
+  const includeHidden = document.createElement('input');
+  includeHidden.type = 'checkbox';
+  includeHidden.checked = false;
+  const scopeText = document.createElement('span');
+  scopeText.textContent = 'Include hidden';
+  scopeLabel.append(includeHidden, scopeText);
+  includeHidden.addEventListener('change', () => render());
 
   // Tree Group-By Strip ([ PLANO ] [ SYSTEM TAG ] [ SUB_TIPO ])
   const groupByRow = document.createElement('div');
@@ -217,7 +226,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
   footerHint.style.cssText = 'font-size:10px;color:#64748b;text-align:center;padding-top:2px;';
 
   const family = createFamilyPanel(ctx, api, mkActionBtn, countBadge);
-  panel.append(header, family.root, searchWrap, groupByRow, filterRow, actionRow, listEl, footerHint);
+  panel.append(header, family.root, searchWrap, scopeLabel, groupByRow, filterRow, actionRow, listEl, footerHint);
   (document.getElementById('app') || document.body).appendChild(panel);
 
   window.addEventListener('resize', () => {
@@ -237,7 +246,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
 
   function getAllSearchableItems() {
     if (typeof api.getAllAnnotatedElements === 'function') {
-      return indexedTagItems(ctx.engine?.modelIndex, api.getAllAnnotatedElements());
+      return indexedTagItems(ctx.engine?.modelIndex, api.getAllAnnotatedElements(), { visibleOnly: !includeHidden.checked });
     }
     const byKey = new Map();
     const effective = api.getEffectiveTaggedElements?.() || [];
@@ -397,7 +406,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
   function renderCascadingControls(cascadingResult) {
     cleanupRowDrags();
     const isHostedMode = Boolean(hostPane);
-    const catalog = ctx.engine?.modelIndex?.getCustomFieldCatalog?.({ visibleOnly: true }) || [];
+    const catalog = ctx.engine?.modelIndex?.getCustomFieldCatalog?.({ visibleOnly: !includeHidden.checked }) || [];
     cascadingRowsBox.innerHTML = '';
 
     const atMaxRows = cascadingRows.length >= MAX_FIND_TAGS_ROWS;
@@ -723,7 +732,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
           });
 
           const tagSpan = document.createElement('span');
-          tagSpan.textContent = item.elementTag || item.componentId || `#${item.localId}`;
+          tagSpan.textContent = item.elementTag || `#${item.localId}`;
           tagSpan.style.cssText = isHosted
             ? 'font:500 12px/1.2 "Segoe UI",system-ui,sans-serif;color:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'
             : 'font:700 11px/1.2 monospace;color:#7dd3fc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
@@ -901,7 +910,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
 
     btnFamily.style.background = isFamily ? activeBg : idleBg;
     btnFamily.style.color = isFamily ? activeFg : idleFg;
-    for (const el of [searchWrap,actionRow,listEl]) el.style.display = isFamily ? 'none' : 'flex';
+    for (const el of [searchWrap,scopeLabel,actionRow,listEl]) el.style.display = isFamily ? 'none' : 'flex';
     footerHint.style.display = isFamily ? 'none' : '';
     if (isFamily) {
       for (const el of [groupByRow,filterRow,listHeader]) el.style.display = 'none';
@@ -957,10 +966,12 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
         freeText: query,
         rows: activeRows,
         maxOptions: 250,
-        visibleOnly: true,
+        visibleOnly: !includeHidden.checked,
+        isItemVisible: ctx.engine.visibility?.isItemVisible?.bind(ctx.engine.visibility),
       });
     } else {
-      const fallbackItems = getAllSearchableItems();
+      const fallbackItems = getAllSearchableItems().filter(item =>
+        includeHidden.checked || ctx.engine?.visibility?.isItemVisible?.(item.modelId, item.localId) !== false);
       const qLower = String(query || '').trim().toLowerCase();
       const matched = qLower
         ? fallbackItems.filter((it) => `${it.elementTag} ${it.plano} ${it.subTipo} ${it.systemTag}`.toLowerCase().includes(qLower))
@@ -1029,7 +1040,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       }
       const empty = document.createElement('div');
       empty.textContent = totalVisibleBase === 0
-        ? 'No visible selectable elements match the current search.'
+        ? (includeHidden.checked ? 'No matching elements.' : 'No visible matches. Try Include hidden.')
         : 'No elements match the current cascading filters.';
       empty.style.cssText = 'padding:18px 8px;text-align:center;color:var(--rs-muted,#64748b);font-size:11px;';
       listEl.appendChild(empty);
@@ -1066,7 +1077,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
 
   btnAddFilterRow.addEventListener('click', () => {
     if (cascadingRows.length >= MAX_FIND_TAGS_ROWS) return;
-    const catalog = ctx.engine?.modelIndex?.getCustomFieldCatalog?.({ visibleOnly: true }) || [];
+    const catalog = ctx.engine?.modelIndex?.getCustomFieldCatalog?.({ visibleOnly: !includeHidden.checked }) || [];
     const usedIds = new Set(cascadingRows.map((r) => r.fieldId || encodeFieldRef(r.field)));
     const nextField = catalog.find((c) => !usedIds.has(c.fieldId || encodeFieldRef(c))) || catalog[0] || {
       namespace: 'identity',
@@ -1116,6 +1127,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
     query = '';
     lastResetNotice = '';
     cascadingRows = DEFAULT_FIND_TAGS_ROWS.map((r) => ({ ...r, field: { ...r.field } }));
+    includeHidden.checked = false;
     searchInput.value = '';
     render();
     searchInput.focus();
@@ -1124,6 +1136,9 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
   // Auto-recompute on live edits, clears, indexing, and visibility changes without altering selection
   ctx.engine?.modelIndex?.onChange?.(() => {
     if (isOpen && viewMode !== 'family') render();
+  });
+  ctx.engine?.visibility?.onStateChange?.(() => {
+    if (isOpen && viewMode !== 'family' && !includeHidden.checked) render();
   });
   btnClose.addEventListener('click', () => {
     finderApi.close();

@@ -1,0 +1,66 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { initTaggingPanel } from '../../../src/ui/tagging-panel.js';
+import { initTaggingAuxBar } from '../../../src/ui/tagging-aux-bar.js';
+
+function node() {
+  const classes = new Set();
+  return {
+    style: {}, dataset: {}, children: [], value: '',
+    classList: { add: name => classes.add(name), contains: name => classes.has(name) },
+    append(...items) { this.children.push(...items); },
+    appendChild(item) { this.append(item); },
+    prepend(...items) { this.children.unshift(...items); },
+    replaceChildren(...items) { this.children = items; },
+    set innerHTML(value) { if (!value) this.children = []; },
+    focus() {}, select() {}, setAttribute() {}, addEventListener() {},
+  };
+}
+
+test('open validation follows clear, undo, redo and correction after rejected duplicate', t => {
+  const oldDocument = globalThis.document;
+  const oldWindow = globalThis.window;
+  t.after(() => { globalThis.document = oldDocument; globalThis.window = oldWindow; });
+  globalThis.document = { createElement: node, getElementById: () => null, body: node(), addEventListener() {} };
+  globalThis.window = node();
+  const a = { modelId: 'M', localId: 1, elementTag: 'AT1.01.01' };
+  const b = { ...a, localId: 2, componentId: 'original-B' };
+  const model = {model: {modelId: 'M'}, existingProjectTags: new Map([[1,a],[2,b]])};
+  const ctx = { loadedModels: [model], tagAssignments: new Map() };
+  const dom = new Proxy({}, { get: (obj,key) => obj[key] ??= node() });
+  const api = { findLoadedModelEntry: () => model, selectionConfirmed: () => true };
+  const panel = initTaggingPanel(ctx, dom, api);
+  api.updateTagAssignmentUi = () => {};
+  const bar = initTaggingAuxBar(ctx, dom, api);
+  const badge = () => dom.tagValidationBadge.textContent;
+  panel.runTagValidation();
+  assert.equal(badge(), 'Blocked');
+  bar.unassignElements([b]);
+  assert.equal(badge(), 'Ready');
+  bar.undoLast();
+  assert.equal(badge(), 'Blocked');
+  bar.redoLast();
+  assert.equal(badge(), 'Ready');
+  assert.equal(bar.setElementsProperties([b], {elementTag:a.elementTag}), false);
+  assert.equal(badge(), 'Edit rejected');
+  bar.setElementsProperties([b], {elementTag:'AT1.01.02'});
+  assert.equal(badge(), 'Ready');
+  assert.equal(api.getEffectiveElementRecord('M', 2).componentId, 'original-B');
+  assert.equal(dom.tagValidationIssues.children.length, 1);
+  assert.equal(dom.tagValidationIssues.children[0].className, 'validation-success');
+  bar.undoLast();
+  bar.undoLast();
+  assert.equal(badge(), 'Blocked');
+  bar.unassignElements([b]);
+  bar.open({clickMode:true});
+  bar.applyPattern({prefix:'AT1.01.', start:1, digits:2});
+  assert.equal(bar.setElementsUniqueTag([b], {elementTag:a.elementTag}), false);
+  assert.equal(badge(), 'Edit rejected');
+  bar.onElementSelected(null);
+  bar.onElementSelected(b);
+  assert.equal(api.getEffectiveElementRecord('M', 2).elementTag, 'AT1.01.02');
+  assert.equal(badge(), 'Ready');
+  dom.tagValidationReport.hidden = true;
+  bar.undoLast();
+  assert.equal(dom.tagValidationReport.hidden, true);
+});

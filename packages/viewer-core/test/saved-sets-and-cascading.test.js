@@ -204,3 +204,16 @@ test("Find Tags dynamic columns: derives ordered columns, deduplicates UNIQUE TA
   const res6 = evaluateCascadingFilter({ records: [rec], rows: sixRows });
   assert.equal(res6.normalizedRows.length, 6);
 });
+
+test("Find Tags includes hidden items and models only on request and refreshes visibility", () => {
+  const idx = createModelPropertyIndex();
+  for (const m of ["A","B"]) idx.ingestSyntheticRecords(m, m, [makeRec(m, 1, "G"+m, {uniqueTag:"AT1.01.01"})], {visible:m==="A"});
+  let shown = false;
+  const search = visibleOnly => idx.getCascadingFilterResult({
+    freeText:"AT1.01", visibleOnly, isItemVisible: () => shown,
+  }).matchedKeys.sort();
+  assert.deepEqual(search(true), []);
+  assert.deepEqual(search(false), ["A:1","B:1"]);
+  shown = true;
+  assert.deepEqual(search(true), ["A:1"]);
+});
