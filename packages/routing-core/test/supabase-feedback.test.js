@@ -91,6 +91,61 @@ describe('supabase-sync Stage 1 feedback & toast wrapper', () => {
     }
   });
 
+  it('binds a selected source to one loaded IFC and invalidates it on replacement or destination switch', async t => {
+    const { doc, elements } = createDomStub();
+    globalThis.document = doc;
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    globalThis.fetch = async () => Response.json([]);
+    const ctx = {
+      loadedModels: [{ name: 'A.ifc', model: { modelId: 'A' } }],
+      engine: { modelIndex: { setSetsRepository() {} } },
+    };
+    const connections = ['one', 'two'].map(id => ({id, label:id, projectCode:id, canRead:true, canWrite:true}));
+    const sync = initSupabaseSync(ctx, {}, {
+      centralConfig: { centralUrl: 'https://mock.invalid', publishableKey: 'test' },
+      createAuthClientImpl: () => ({
+        signInWithPassword: async () => ({ user:{id:'user'}, accessToken:'mock', expiresAt:Date.now()+3600000 }),
+        listAuthorizedConnections: async () => ({ connections }),
+        saveLastConnection: async () => {},
+      }),
+      createClientImpl: ({connectionId}) => ({
+        listSourceModels: async () => [{id:connectionId,label:connectionId}],
+        upsertByGlobalId: async () => assert.fail('no writes'),
+      }),
+    });
+    sync.openDialog();
+    await sync.signIn('user@example.invalid','test');
+    assert.equal(sync.getSourceModels()[0].id, 'one');
+    assert.equal(sync.getActiveSourceModelId(), '');
+    await sync.selectConnection('one');
+    const selects = [];
+    function walk(el) {
+      if (el.tagName === 'SELECT') selects.push(el);
+      for (const child of el.children || []) walk(child);
+    }
+    walk(elements.get('tray-supabase-sync-modal'));
+    const [,model,source] = selects;
+    source.value = 'one';
+    source.dispatchEvent({type:'change'});
+    assert.equal(sync.getActiveBoundModelId(), 'A');
+    assert.equal(sync.getActiveSourceModelId(), 'one');
+    ctx.loadedModels[0] = {model:{modelId:'A'}};
+    assert.equal((await sync.pushToRegistry()).reason, 'binding-required');
+    ctx.loadedModels.push({model:{modelId:'B'}});
+    assert.equal(sync.selectSourceModel('one').ok, false);
+    model.value = 'B';
+    model.dispatchEvent({type:'change'});
+    source.value = 'one';
+    source.dispatchEvent({type:'change'});
+    assert.equal(sync.getActiveBoundModelId(), 'B');
+    await sync.selectConnection('two');
+    assert.equal(sync.getActiveSourceModelId(), '');
+    assert.equal(sync.getActiveBoundModelId(), '');
+    assert.equal(sync.getSourceModels()[0].id,'two');
+    sync.dismissToast();
+  });
+
   it('shows bottom-right accessible toast, keeps active progress on duplicate clicks, and formats outcomes safely', async () => {
     const { doc, elements } = createDomStub();
     globalThis.document = doc;
@@ -215,7 +270,15 @@ describe('supabase-sync Stage 1 feedback & toast wrapper', () => {
     sync.dismissToast();
   });
 
-  it('enforces central sign-in, first-use destination confirmation, read-only denial, legacy cleanup, and no write replay after 401', async () => {
+  it('enforces central sign-in, first-use destination confirmation, read-only denial, legacy cleanup, and no write replay after 401', async t => {
+    // Signing in and confirming a connection now also read the source list.
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const operations = [];
+    globalThis.fetch = async (_url, init) => {
+      operations.push(JSON.parse(init.body).operation);
+      return Response.json({ sources: [] });
+    };
     const { doc, elements } = createDomStub();
     globalThis.document = doc;
 
@@ -297,6 +360,8 @@ describe('supabase-sync Stage 1 feedback & toast wrapper', () => {
     const roPush = await sync.pushToRegistry({ openSettingsIfMissing: false });
     assert.equal(roPush.reason, 'access-denied');
     assert.equal(elements.get('tray-supabase-toast').children[1].textContent, 'To DB · Access denied');
+
+    assert.deepEqual(operations, ['list_sources', 'list_sources']);
 
     // Sign out clears account state cleanly
     await sync.signOut();
