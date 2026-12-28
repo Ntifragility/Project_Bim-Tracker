@@ -669,3 +669,24 @@ describe("Native IFC property coverage & field resolution (N1-N5)", () => {
     assert.deepEqual(idx.getCustomTree({ rules: twoRules, groupBy: [], filterText: "" }).matchKeys, ["EDITED:37102"]);
   });
 });
+
+it("isolates CCP properties to direct occurrences without losing untagged data", () => {
+  const ccp = value => ({
+    Name: "CCP_TRAY_SYSTEM",
+    HasProperties: [{ Name: "SubTipo", NominalValue: { value } }],
+  });
+  const nested = {
+    Name: "Revizto", HasProperties: [{ Name: "Ref", NominalValue: {value:"A"} }],
+    IsDefinedBy: [ccp("1200")],
+  };
+  const read = links => extractElementIdentityAndDimensions({
+    IsDefinedBy: [nested, ...links], IsTypedBy: [{ HasPropertySets: [ccp("600")] }],
+  }, { modelId: "M", localId: 11191 });
+  const rec = read([]);
+  assert.equal(rec.properties.CCP_TRAY_SYSTEM, undefined);
+  assert.equal(rec.properties.Revizto.Ref, "A");
+  assert.equal(rec.nativeProperties.some(e => e.psetName === "CCP_TRAY_SYSTEM"), false);
+  for (const link of [ccp("900-G"), { RelatingPropertyDefinition: ccp("900-G") }]) {
+    assert.deepEqual(read([link]).properties.CCP_TRAY_SYSTEM, { SubTipo: "900-G" });
+  }
+});

@@ -368,3 +368,18 @@ describe('visibility-aware Excel export scope resolver & workbook snapshot', () 
     assert.equal(aborted.reason, 'model-unloaded');
   });
 });
+
+it('exports and syncs untagged manual engineering values and explicit clears identically', async () => {
+  const { initSupabaseSync } = await import('../../../src/ui/supabase-sync.js');
+  const rec = { ...FIXTURE_RECORDS[0], ifcClass:'IfcBuildingElementPart', name:'Standard',
+    properties:{CCP_TRAY_SYSTEM:{SubTipo:'old',EscAcc:'old',CCP_Tag_Unico:'old'}} };
+  const ctx = {loadedModels:[], engine:{modelIndex:{getRecords:()=>[rec]}}};
+  const api = {getEffectiveElementRecord:()=>({elementTag:'',componentId:'keep',subTipo:'900',escAcc:'',tension:'0'})};
+  const sync = initSupabaseSync(ctx,api);
+  for (const [row] of [buildExcelExportCandidates(ctx,api),sync.getEligibleSyncElements()]) {
+    assert.equal(row.elementTag,'');
+    assert.equal(row.subTipo,'900');
+    assert.equal(row.escAcc,'');
+    assert.equal(row.tension,'0');
+  }
+});
