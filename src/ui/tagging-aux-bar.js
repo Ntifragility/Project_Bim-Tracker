@@ -632,24 +632,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       if (dom.systemTagInput) dom.systemTagInput.value = result.assignments[0].systemTag;
     }
 
-    api.renderExcelTable?.();
-    api.updateTagAssignmentUi?.(statusText, 'success');
-    api.refreshTaggedTrayHighlights?.();
-    api.refreshSelectedPropertiesTag?.();
-    api.refreshRibbon?.();
-    api.tagFinder?.refresh?.();
-    api.sessionAutosave?.scheduleSave?.();
-    api.supabaseSync?.captureKnownTags?.();
-    if (hideTaggedActive) {
-      const revision = ctx.selectionRevision;
-      void syncHideTaggedFilterLayer().then(() => {
-        if (ctx.selectionRevision !== revision) return;
-        void api.applySelectionMap({}, { source: 'hide-tagged' });
-      });
-    } else {
-      api.reviztoToolbar?.update?.();
-    }
-    syncUi();
+    commitProjection({ clearSelectionWhenHidden: true });
     return true;
   }
 
@@ -676,6 +659,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   function commitProjection({ tone = 'success', clearSelectionWhenHidden = false, selectAfter = null } = {}) {
     api.renderExcelTable?.();
     api.updateTagAssignmentUi?.(statusText, tone);
+    api.refreshValidationReportIfOpen?.();
     api.refreshTaggedTrayHighlights?.();
     api.refreshSelectedPropertiesTag?.();
     api.refreshRibbon?.();
@@ -973,6 +957,12 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const previous = ctx.tagAssignments.get(key) || null;
       const base = { ...previous, ...api.getEffectiveElementRecord(el.modelId, el.localId) };
       const applied = patchRecord(el, base, patch);
+      // Clear can leave a deletion record with an empty component ID. Restore
+      // the IFC identity on retag without treating it as a UNIQUE TAG.
+      if (patch.elementTag !== undefined && applied.elementTag && !applied.componentId) {
+        const saved = api.findLoadedModelEntry?.(el.modelId)?.existingProjectTags?.get(Number(el.localId));
+        if (saved?.componentId) applied.componentId = saved.componentId;
+      }
       if (Object.keys(patch).every(k => (applied[k] ?? '') === (base[k] ?? ''))) continue;
       const clearedTag = patch.elementTag !== undefined && !applied.elementTag;
       entries.push({ key, modelId: el.modelId, localId: Number(el.localId), previous, applied, clearedTag });
