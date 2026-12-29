@@ -63,7 +63,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
   let statusText = 'Click elements in 3D to tag sequentially.';
   const undoStack = []; // Array<{ prevSeq, nextSeq, entries: Array<{ key, modelId, localId, previous, applied }> }>
   const redoStack = [];
-  const justClearedKeys = new Set(); // Prevents Click-to-Tag from immediately re-tagging an element whose tag was just deleted
 
   const mountTarget = document.getElementById('app') || document.body || container;
   const host = document.createElement('div');
@@ -569,8 +568,17 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }, 3000);
   }
 
-  function commitElements(elements, { clearRedo = true, skipped = 0 } = {}) {
-    if (!elements || elements.length === 0) return false;
+  function commitElements(selection) {
+    if (!selection?.length) return false;
+    // Only the current unique tag protects an element. A gap in the
+    // sequence, a previous clear or a populated system cannot change that.
+    const { free: elements, tags } = splitTagged(selection, el =>
+      api.getEffectiveElementRecord?.(el.modelId, el.localId)
+        ?? ctx.tagAssignments.get(getAssignmentKey(el.modelId, el.localId)));
+    if (!elements.length) {
+      alreadyTagged(tags.length === 1 ? tags[0] : tags.length + ' skipped');
+      return false;
+    }
     const result = allocateSequentialTags({
       elements,
       prefix,
@@ -585,7 +593,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }
 
     if (api.rejectTagConflict?.(result.assignments)) return false;
-    if (clearRedo) redoStack.length = 0;
+    redoStack.length = 0;
 
     const snapshotEntries = [];
     for (const assignment of result.assignments) {
@@ -610,7 +618,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
-      if (applied.elementTag) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
     }
     undoStack.push({ prevSeq: currentSeq, nextSeq: result.nextSequence, entries: snapshotEntries });
@@ -626,7 +633,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       ? `Tagged #${result.assignments[0].localId} → ${firstTag}`
       : `Tagged ${result.assignments.length} elements (${firstTag} → ${lastTag})`;
 
-    if (skipped) statusText = result.assignments.length + ' tagged · ' + skipped + ' skipped';
+    if (tags.length) statusText = 'Already tagged · ' + tags.length + ' skipped · ' + elements.length + ' newly tagged';
     if (result.assignments[0]?.systemTag) {
       ctx.selectedTraySystemTag = result.assignments[0].systemTag;
       if (dom.systemTagInput) dom.systemTagInput.value = result.assignments[0].systemTag;
@@ -639,7 +646,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
   function undoLast() {
     const batch = undoStack.pop();
     if (!batch) return false;
-    justClearedKeys.clear();
     redoStack.push(batch);
     if (redoStack.length > 50) redoStack.shift();
 
@@ -695,7 +701,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
     for (const item of elements) {
       if (!item?.modelId || item.localId === undefined) continue;
       const key = getAssignmentKey(item.modelId, item.localId);
-      justClearedKeys.add(key);
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
       const existingSaved = api.findLoadedModelEntry?.(item.modelId)?.existingProjectTags?.get(Number(item.localId));
       const hasCustomProps = Boolean(
@@ -826,7 +831,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
-      if (applied.elementTag) justClearedKeys.delete(key);
       ctx.tagAssignments.set(key, applied);
     }
 
@@ -911,7 +915,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
         localId: u.localId,
         previous: prev,
         applied,
-        clearedTag: Boolean(u.hasTagChange && !applied.elementTag),
       });
     }
 
@@ -923,8 +926,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }
 
     for (const entry of snapshotEntries) {
-      if (entry.applied.elementTag) justClearedKeys.delete(entry.key);
-      if (entry.clearedTag) justClearedKeys.add(entry.key);
       ctx.tagAssignments.set(entry.key, entry.applied);
     }
 
@@ -954,15 +955,12 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const base = { ...previous, ...api.getEffectiveElementRecord(el.modelId, el.localId) };
       const applied = patchRecord(el, base, patch);
       if (Object.keys(patch).every(k => (applied[k] ?? '') === (base[k] ?? ''))) continue;
-      const clearedTag = patch.elementTag !== undefined && !applied.elementTag;
-      entries.push({ key, modelId: el.modelId, localId: Number(el.localId), previous, applied, clearedTag });
+      entries.push({ key, modelId: el.modelId, localId: Number(el.localId), previous, applied });
     }
     if (!entries.length) return false;
     if (patch.elementTag !== undefined && api.rejectTagConflict?.(entries.map(e => e.applied))) return false;
-    for (const {key, applied, clearedTag} of entries) {
-      if (applied.elementTag) justClearedKeys.delete(key);
+    for (const {key, applied} of entries) {
       ctx.tagAssignments.set(key, applied);
-      if (clearedTag) justClearedKeys.add(key);
     }
     redoStack.length = 0;
     undoStack.push({ type: 'props', prevSeq: currentSeq, nextSeq: currentSeq, entries });
@@ -975,14 +973,12 @@ export function initTaggingAuxBar(ctx, dom, api) {
   function redoLast() {
     const batch = redoStack.pop();
     if (!batch) return false;
-    justClearedKeys.clear();
     undoStack.push(batch);
     if (undoStack.length > 50) undoStack.shift();
 
     for (const item of batch.entries) {
       // Replaying a clear restores the same one-click protection as the original
       // edit, even when unassignment removes the pending record entirely.
-      if (batch.type === 'unassign' || item.clearedTag) justClearedKeys.add(item.key);
       if (item.applied) ctx.tagAssignments.set(item.key, { ...item.applied });
       else ctx.tagAssignments.delete(item.key);
     }
@@ -1065,14 +1061,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       syncUi();
       return;
     }
-    const { free, tags } = splitTagged(ordered, el => api.getEffectiveElementRecord(el));
-    if (!free.length) {
-      if (tags.length === 1) return alreadyTagged(tags[0]);
-      statusText = tags.length + ' already tagged';
-      syncUi();
-      return;
-    }
-    commitElements(free, { skipped: tags.length });
+    commitElements(ordered);
   });
   btnClearSelected.addEventListener('click', () => clearSelectedTags());
   btnPropsToggle.addEventListener('click', () => {
@@ -1151,25 +1140,8 @@ export function initTaggingAuxBar(ctx, dom, api) {
   function onElementSelected(identity, multiList = [], { source = 'viewport' } = {}) {
     if (!isOpen) return;
     if (source === 'viewport' && clickToTagActive && identity && (!multiList || multiList.length <= 1)) {
-      const key = getAssignmentKey(identity.modelId, identity.localId);
-      const recentlyCleared = justClearedKeys.has(key);
-      justClearedKeys.clear();
-      const already = api.getEffectiveElementRecord?.(identity.modelId, identity.localId) || ctx.tagAssignments.get(key);
-      const existingUniqueTag = already && already.delete !== true
-        ? String(already.elementTag || '').trim()
-        : '';
-      if (existingUniqueTag) {
-        alreadyTagged(existingUniqueTag);
-        return;
-      }
-      if (recentlyCleared) {
-        statusText = 'Tag cleared';
-        syncUi();
-        return;
-      }
       commitElements([identity]);
     } else {
-      justClearedKeys.clear();
       syncUi();
     }
   }
