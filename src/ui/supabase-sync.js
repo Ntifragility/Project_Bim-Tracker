@@ -1,3 +1,4 @@
+import { describeSync, showSyncReport } from './sync-report.js';
 // src/ui/supabase-sync.js
 // Thin UI coordinator & CAD-native dialog for AVEVA-style Supabase Tag Registry synchronization.
 // Delegates all network I/O to standalone `supabase-io` and all reconciliation rules to pure `src/tagging/tag-sync.js`.
@@ -697,7 +698,7 @@ export function initSupabaseSync(
       return { reason: 'table-missing', tone: 'error', message: `${label} · Table missing` };
     }
     if (err?.status === 409) {
-      return { reason: 'conflict', tone: 'error', message: `${label} · Conflict (${err?.message || 'duplicate tag or stale edit'})` };
+      return { reason: 'conflict', tone: 'error', message: `${label} · Conflict (duplicate tag or stale edit)` };
     }
     return { reason: 'network', tone: 'error', message: `${label} · Request failed` };
   }
@@ -786,6 +787,7 @@ export function initSupabaseSync(
     } catch (err) {
       const mapped = mapSafeFailure('Sign in', err);
       reportStatus(mapped.message, mapped.tone);
+      present({ result: { ok: false, reason: mapped.reason }, toastMessage: mapped.message, error: err });
       return { ok: false, reason: mapped.reason, error: mapped.message };
     }
   }
@@ -927,6 +929,7 @@ export function initSupabaseSync(
     });
   }
 
+  let dismissReport;
   async function runSyncOperation(kind, label, { openSettingsIfMissing = true } = {}, worker) {
     if (busy) return { ok: false, reason: 'busy' };
     flushPendingPaletteEdits();
@@ -1015,6 +1018,33 @@ export function initSupabaseSync(
       boundEntry,
       modelKey: getModelSnapshotKey(),
     };
+    dismissReport?.();
+    dismissReport = null;
+    function present(outcome) {
+      if (kind === 'test' || typeof document === 'undefined' || !requestEpoch.boundModelId) return;
+      const report = describeSync(kind, outcome, requestEpoch.elements);
+      if (!report) return;
+      function current() {
+        validateBinding();
+        if (requestEpoch.accountId === (sessionState?.user?.id || '') &&
+            requestEpoch.connectionId === activeConnectionId &&
+            requestEpoch.sourceModelId === activeSourceModelId &&
+            requestEpoch.boundModelId === activeBoundModelId &&
+            requestEpoch.boundEntry === boundEntry &&
+            requestEpoch.projectCode === (getActiveConnection()?.projectCode || cfg.projectCode || '')) return true;
+        dismissReport?.();
+        reportStatus('Sync context changed. Check the selected IFC and source.', 'warning');
+        return false;
+      }
+      hideToast();
+      dismissReport = showSyncReport(report, {
+        locate: api.applySelectionMap && (id => current() && api.applySelectionMap(
+          { [requestEpoch.boundModelId]: new Set([Number(id)]) }, { source: 'sync-report', zoom: true })),
+        // Re-enter the normal comparison flow. Never replay a failed payload.
+        retryLabel: kind === 'push' ? 'Compare again' : 'Retry From DB',
+        retry: () => current() && (kind === 'push' ? pushToRegistry() : synchronize()),
+      });
+    }
     setBusy(true);
     reportStatus(`${label} · Working...`, 'info', { persistToast: true, canCancel: Boolean(controller) });
 
@@ -1024,6 +1054,7 @@ export function initSupabaseSync(
       reportStatus(outcome.detailMessage ?? outcome.toastMessage, outcome.tone ?? 'success', {
         toastMessage: outcome.toastMessage,
       });
+      present(outcome);
       return outcome.result;
     } catch (err) {
       const mapped = mapSafeFailure(label, err);
@@ -1036,6 +1067,7 @@ export function initSupabaseSync(
         syncModalState();
       }
       reportStatus(mapped.message, mapped.tone);
+      present({ result: { ok: false, reason: mapped.reason }, toastMessage: mapped.message, error: err });
       return { ok: false, reason: mapped.reason, error: mapped.message };
     } finally {
       activeAbort = null;
@@ -1076,6 +1108,7 @@ export function initSupabaseSync(
           }
           const readScope = () => getEligibleSyncElements({ modelId: requestEpoch.boundModelId, probeParts: true });
           const eligible = readScope();
+          requestEpoch.elements = eligible;
           const snapshot = computeEligibleSnapshotFingerprint(eligible);
           if (eligible.length === 0) {
             return {
@@ -1284,6 +1317,7 @@ export function initSupabaseSync(
           }
 
           const frozenEligible = getEligibleSyncElements({ modelId: activeBoundModelId }).map((e) => ({ ...e }));
+          requestEpoch.elements = frozenEligible;
           if (frozenEligible.length === 0) {
             return {
               tone: 'warning',
@@ -1508,6 +1542,7 @@ export function initSupabaseSync(
                   tone: 'warning',
                   toastMessage: detail,
                   detailMessage: detail,
+                  error: err,
                   result: {
                     ok: false,
                     reason: 'stale',
@@ -1527,7 +1562,8 @@ export function initSupabaseSync(
               return {
                 tone: 'error',
                 toastMessage: detail,
-                detailMessage: [detail, err?.code, err?.message].filter(Boolean).join(' · '),
+                detailMessage: detail,
+                error: err,
                 result: {
                   ok: false,
                   reason: unknownOutcome ? 'unknown-outcome' : 'partial-write',

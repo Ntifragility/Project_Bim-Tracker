@@ -325,7 +325,7 @@ export function computeGlobalIdSyncPlan(
   const unmatchedGlobalIds = [];
   let matchedElements = 0;
   let unchangedElements = 0;
-  let skippedConflicts = 0;
+  const skippedIds = [];
 
   for (const el of validation.eligibleElements) {
     const gid = el.globalId;
@@ -386,7 +386,7 @@ export function computeGlobalIdSyncPlan(
       }
     }
 
-    if (hadConflict) skippedConflicts += 1;
+    if (hadConflict) skippedIds.push(gid);
 
     const changedFields = SYNC_FIELDS.filter((f) => after[f] !== before[f]);
     if (changedFields.length === 0) {
@@ -420,7 +420,8 @@ export function computeGlobalIdSyncPlan(
       updatedElements: updates.length,
       tagChangeCount: tagChanges.length,
       unchangedElements,
-      skippedConflicts,
+      skippedConflicts: skippedIds.length,
+      skippedIds,
       unmatchedGlobalIds,
     },
   };
