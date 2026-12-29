@@ -12,7 +12,6 @@
         "pending": [
           {
             "assignment": {
-              "componentId": "PT1.01.09",
               "delete": false,
               "elementKind": "tray",
               "elementTag": "PT1.01.09",
@@ -24,7 +23,6 @@
         ],
         "saved": [
           {
-            "componentId": "PT1.01.01",
             "elementTag": "PT1.01.01",
             "localId": 1,
             "modelId": "m1",
@@ -112,7 +110,6 @@
       "input": {
         "effective": [
           {
-            "componentId": "PT9.01.01",
             "elementTag": "PT9.01.01",
             "localId": 7,
             "modelId": "m1"

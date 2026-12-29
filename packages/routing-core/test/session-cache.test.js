@@ -88,3 +88,11 @@ describe('Cable Tray Tier 1 Tag Session Cache (IndexedDB AutoRecover)', () => {
     assert.equal(afterClear, null);
   });
 });
+
+it('ignores cached legacy component IDs during restore and resave', () => {
+  const tags = reconcileRestoredTags([{localId:963, elementTag:'', componentId:'old'}], {modelId:'m'});
+  assert.equal(tags[0].elementTag, '');
+  assert.equal('componentId' in tags[0], false);
+  const saved = serializeTagSession({tagAssignments:new Map([[963, {...tags[0], componentId:'legacy'}]])});
+  assert.equal('componentId' in saved.tags[0], false);
+});

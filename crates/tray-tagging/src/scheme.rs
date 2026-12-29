@@ -9,7 +9,7 @@ pub const DEFAULT_TRAY_CODE: &str = "01";
 pub const DEFAULT_FITTING_CODE: &str = "02";
 /// Maximum supported sequence width (legacy clamp 1-6).
 pub const MAX_SEQUENCE_DIGITS: u32 = 6;
-/// Scheme version stamped on every allocation (pattern v2: ElementTag = ComponentId).
+/// Scheme version stamped on every allocation (pattern v2: CCP_Tag_Unico).
 pub const SCHEME_VERSION: &str = "2";
 
 /// Raw (possibly untrimmed / string-typed) scheme input from the UI.
@@ -208,12 +208,11 @@ pub struct ElementRef {
     pub system_tag_hint: String,
 }
 
-/// Existing assignment (only `element_tag`/`component_id` read, like legacy).
+/// Existing assignment (only `element_tag` read, like legacy).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExistingTag {
     pub element_tag: String,
-    pub component_id: String,
 }
 
 /// Allocated tag assignment (legacy spread shape + v2 stamp + delete flag).
@@ -224,7 +223,6 @@ pub struct TagAssignment {
     pub local_id: i64,
     pub system_tag: String,
     pub element_tag: String,
-    pub component_id: String,
     pub element_kind: String,
     pub type_code: String,
     pub sequence_number: String,
@@ -279,11 +277,7 @@ pub fn allocate_element_tags(
 
     let mut reserved: Vec<u32> = Vec::new();
     for assignment in existing {
-        let raw = if assignment.element_tag.is_empty() {
-            &assignment.component_id
-        } else {
-            &assignment.element_tag
-        };
+        let raw = &assignment.element_tag;
         let Some(parsed) = parse_generated_element_tag(raw, &scheme) else {
             continue;
         };
@@ -331,8 +325,7 @@ pub fn allocate_element_tags(
             model_id: element.model_id.clone(),
             local_id: element.local_id,
             system_tag: system_tag.clone(),
-            element_tag: element_tag.clone(),
-            component_id: element_tag,
+            element_tag,
             element_kind: element_kind.to_string(),
             type_code: type_code.clone(),
             sequence_number,

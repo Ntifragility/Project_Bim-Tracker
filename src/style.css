@@ -2683,7 +2683,7 @@ section.control-group[data-sidebar-panel].active {
   outline: none;
 }
 
-.tray-system-component-id {
+.tray-system-unique-tag {
   color: var(--text-primary);
   font: 600 0.72rem var(--font-mono);
   overflow: hidden;

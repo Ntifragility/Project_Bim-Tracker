@@ -2,11 +2,11 @@
 
 use super::*;
 
-fn el(local_id: u64, system_tag: &str, component_id: &str) -> ValidatedElement {
+fn el(local_id: u64, system_tag: &str, element_tag: &str) -> ValidatedElement {
     ValidatedElement {
         local_id,
         system_tag: system_tag.to_string(),
-        component_id: component_id.to_string(),
+        element_tag: element_tag.to_string(),
     }
 }
 
@@ -44,8 +44,8 @@ fn validator_duplicates_and_blanks() {
         codes,
         vec![
             "blank-excel-tag",
-            "duplicate-component-id",
-            "duplicate-excel-tag"
+            "duplicate-excel-tag",
+            "duplicate-unique-tag"
         ]
     );
 }
@@ -59,15 +59,15 @@ fn validator_duplicate_component_message() {
         ],
         &[xl(2, "CT-001")],
     );
-    assert_eq!(r.errors[0].code, "duplicate-component-id");
+    assert_eq!(r.errors[0].code, "duplicate-unique-tag");
     assert!(r.errors[0].message.contains("used by 2 IFC elements"));
 }
 
 #[test]
-fn validator_missing_component_id() {
+fn validator_missing_element_tag() {
     let r = validate_tag_integrity(&[el(1, "SYS", "")], &[]);
-    assert!(!r.valid);
-    assert!(r.errors.iter().any(|e| e.code == "missing-component-id"));
+    assert!(r.valid);
+    assert!(r.errors.is_empty());
 }
 
 #[test]

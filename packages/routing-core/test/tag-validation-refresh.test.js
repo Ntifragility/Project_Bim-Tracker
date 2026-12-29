@@ -32,6 +32,9 @@ test('open validation follows clear, undo, redo and correction after rejected du
   const panel = initTaggingPanel(ctx, dom, api);
   api.updateTagAssignmentUi = () => {};
   const bar = initTaggingAuxBar(ctx, dom, api);
+  assert.equal(api.isUniqueTagColumn('ComponentId'), false);
+  assert.equal(api.isUniqueTagColumn('CCP_Tag_Unico'), true);
+  assert.equal(api.findByUniqueTag('original-B'), null);
   const badge = () => dom.tagValidationBadge.textContent;
   panel.runTagValidation();
   assert.equal(badge(), 'Blocked');
@@ -45,7 +48,9 @@ test('open validation follows clear, undo, redo and correction after rejected du
   assert.equal(badge(), 'Edit rejected');
   bar.setElementsProperties([b], {elementTag:'AT1.01.02'});
   assert.equal(badge(), 'Ready');
-  assert.equal(api.getEffectiveElementRecord('M', 2).componentId, 'original-B');
+  assert.equal(model.existingProjectTags.get(2).componentId, 'original-B');
+  assert.equal('componentId' in api.getEffectiveElementRecord('M', 2), false);
+  assert.equal(api.findByUniqueTag('AT1.01.02').localId, 2);
   assert.equal(dom.tagValidationIssues.children.length, 1);
   assert.equal(dom.tagValidationIssues.children[0].className, 'validation-success');
   bar.undoLast();

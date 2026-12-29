@@ -2,11 +2,12 @@
 
 use super::*;
 
-fn element(system_tag: &str, component_id: &str) -> ValidElement {
+fn element(system_tag: &str, element_tag: &str) -> ValidElement {
     ValidElement {
+        model_id: String::new(),
         system_tag: system_tag.to_string(),
         tag: String::new(),
-        component_id: component_id.to_string(),
+        element_tag: element_tag.to_string(),
     }
 }
 
@@ -56,7 +57,7 @@ fn vec_duplicates_and_blanks() {
     assert_eq!(
         codes(&r),
         vec![
-            "duplicate-component-id",
+            "duplicate-unique-tag",
             "duplicate-excel-tag",
             "blank-excel-tag"
         ]
@@ -83,15 +84,15 @@ fn vec_duplicate_component_message() {
         &[excel(2, "CT-001")],
     );
     assert!(!r.valid);
-    assert_eq!(r.errors[0].code, "duplicate-component-id");
+    assert_eq!(r.errors[0].code, "duplicate-unique-tag");
     assert!(r.errors[0].message.contains("used by 2 IFC elements"));
 }
 
 #[test]
-fn vec_missing_component_id() {
+fn vec_missing_element_tag() {
     let r = validate_tag_integrity(&[element("SYS", "")], &[]);
-    assert!(!r.valid);
-    assert_eq!(codes(&r), vec!["missing-component-id"]);
+    assert!(r.valid);
+    assert!(r.errors.is_empty());
 }
 
 #[test]
@@ -138,4 +139,12 @@ fn vec_empty_input_ok() {
     let r = validate_tag_integrity(&[], &[]);
     assert!(r.valid);
     assert_eq!(r.counts, IntegrityCounts::default());
+}
+
+#[test]
+fn same_tag_in_separate_ifcs_is_valid() {
+    let a = element("AT8", "AT8.01.03");
+    let mut b = a.clone();
+    b.model_id = "B".to_string();
+    assert!(validate_tag_integrity(&[a, b], &[]).valid);
 }

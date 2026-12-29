@@ -436,7 +436,7 @@ export function normalizeUniqueTagKey(uniqueTag = '') {
 }
 
 function readElementUniqueTag(element) {
-  return String(element?.elementTag ?? element?.componentId ?? '').trim();
+  return String(element?.elementTag ?? '').trim();
 }
 
 /**

@@ -2,21 +2,9 @@ const key = x => JSON.stringify([x.modelId, Number(x.localId)]);
 export function effectiveUniqueTag(existing, pending) {
   return pending?.delete ? '' : String(pending?.elementTag ?? existing?.elementTag ?? '').trim();
 }
-// The shared JS and WASM validators call their identity slot componentId.
-// Supply a temporary projection of the tray tag. Never persist this mapping.
 export function validateTrayTags(validate, records, excelTags) {
   const elements = records.filter(row => effectiveUniqueTag(null, row));
-  const result = validate({
-    elements: elements.map(row => ({ ...row, componentId: effectiveUniqueTag(null, row) })),
-    excelTags,
-  });
-  // Cross-file duplicates are allowed. Recompute within each loaded IFC.
-  const errors = result.errors.filter(issue => issue.code !== 'duplicate-component-id');
-  for (const items of tagConflicts(elements)) {
-    const tag = items[0].elementTag;
-    errors.push({code:'duplicate-unique-tag', tag, items, message:'Duplicate UNIQUE TAG · ' + tag});
-  }
-  return { ...result, errors, valid: !errors.length, counts: {...result.counts, errors: errors.length} };
+  return validate({ elements, excelTags });
 }
 
 export function tagConflicts(current, edits = [], registry = false) {

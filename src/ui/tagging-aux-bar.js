@@ -595,7 +595,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const autoEscAcc = deriveEscAccFromUniqueTag(assignment.elementTag || '');
       const applied = {
         ...assignment,
-        componentId: base?.componentId ?? '',
         plano: base?.plano || '',
         rev: base?.rev || '',
         subTipo: base?.subTipo || '',
@@ -717,7 +716,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
             tension: prev?.tension ?? existingSaved.tension ?? '',
             tipoMaterial: prev?.tipoMaterial ?? existingSaved.tipoMaterial ?? '',
             elementTag: '',
-            componentId: '',
             systemTag: '',
             sequenceNumber: '',
             delete: true,
@@ -726,7 +724,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
           ? {
               ...prev,
               elementTag: '',
-              componentId: '',
               systemTag: '',
               sequenceNumber: '',
               delete: false,
@@ -809,7 +806,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
         name: element.name || base?.name || '',
         modelName: element.modelName || base?.modelName || '',
         elementTag: cleanTag,
-        componentId: base?.componentId ?? '',
         systemTag: derivedSystem,
         sequenceNumber: derivedSeq,
         plano: base?.plano || '',
@@ -906,7 +902,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
         { modelId: u.modelId, localId: u.localId, globalId: u.ifcGlobalId || base?.globalId || '' },
         base || {
           elementTag: u.hasTagChange ? u.afterTag : cleanTag,
-          componentId: '',
         },
         patch,
       );
@@ -958,12 +953,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const previous = ctx.tagAssignments.get(key) || null;
       const base = { ...previous, ...api.getEffectiveElementRecord(el.modelId, el.localId) };
       const applied = patchRecord(el, base, patch);
-      // Clear can leave a deletion record with an empty component ID. Restore
-      // the IFC identity on retag without treating it as a UNIQUE TAG.
-      if (patch.elementTag !== undefined && applied.elementTag && !applied.componentId) {
-        const saved = api.findLoadedModelEntry?.(el.modelId)?.existingProjectTags?.get(Number(el.localId));
-        if (saved?.componentId) applied.componentId = saved.componentId;
-      }
       if (Object.keys(patch).every(k => (applied[k] ?? '') === (base[k] ?? ''))) continue;
       const clearedTag = patch.elementTag !== undefined && !applied.elementTag;
       entries.push({ key, modelId: el.modelId, localId: Number(el.localId), previous, applied, clearedTag });

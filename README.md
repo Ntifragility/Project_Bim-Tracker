@@ -102,8 +102,7 @@ original unchanged. Each assigned element receives:
 ```text
 CCP_TRAY_SYSTEM
 ├── SystemTag = PT1
-├── ElementTag = PT1.01.01
-├── ComponentId = PT1.01.01
+├── CCP_Tag_Unico = PT1.01.01
 ├── ElementKind = tray
 ├── TypeCode = 01
 ├── SequenceNumber = 01
@@ -116,17 +115,18 @@ element-part entities. Replacing a pre-existing native tag requires explicit
 confirmation in the batch preview, and the original value is retained as
 `OriginalIfcTag` in the custom property set.
 
-System tags may repeat across every component in the same tray system. Element
-tags and component IDs are unique within the project. Existing legacy
-`SystemTag-C001` assignments remain readable and manageable.
+GlobalId identifies each element within its IFC source. CCP_Tag_Unico is the
+editable engineering tag. It can be empty and must be unique within the IFC
+when populated. SystemTag groups elements. The viewer leaves any existing
+ComponentId property untouched and never generates or validates it.
 
 **Export Mapping** creates `IFC_Tag_Mapping.xlsx` with a complete **Tag Register**
 sheet for saved and pending effective assignments, plus a **Summary** sheet. The
-register includes the system/element identifiers, kind, type code, IFC identity,
+register includes the system/engineering tags, kind, type code, IFC identity,
 classification evidence, original tag, change state, and best-effort `Width`,
 `Height`, and `Length` values read from each element's IFC data.
 
-When that workbook is uploaded again, `ComponentId` is selected automatically:
+When that workbook is uploaded again, `CCP_Tag_Unico` is selected automatically:
 clicking a row highlights its single IFC element. Selecting `SystemTag` as the
 navigation column instead makes each row highlight the complete tray system.
 
@@ -137,7 +137,7 @@ that system is highlighted.
 The **Tray System Manager** lists every system tag found in the loaded IFC data
 and pending assignments. Selecting a system lets you highlight or isolate the
 whole system, add the current viewer selection, remove pending elements, rename
-the system, inspect the component list, and regenerate sequential component IDs.
+the system, inspect the component list, and regenerate sequential engineering tags.
 Use the manager search box and sort selector to quickly narrow large system
 lists by tag, status, or source model. System cards use colored state badges so
 saved, pending, modified, mixed, and pending-deletion changes are easier to scan.
@@ -145,7 +145,7 @@ After building the routing graph, **Check Continuity** reports whether the
 selected tray system belongs to one connected graph component or is split across
 disconnected graph components. The report shows total system components,
 components represented in the graph, missing graph geometry, disconnected group
-count, and the component IDs found in each group. The viewer colors each
+count, and the engineering tags found in each group. The viewer colors each
 connected group with a temporary overlay so split systems can be located visually.
 The manager labels systems as:
 
@@ -154,24 +154,24 @@ The manager labels systems as:
 - **Modified**: originally read from a tagged IFC, then changed in the current session;
 - **Mixed**: a combination of saved IFC tags and pending edits.
 
-The component list under the selected system shows each `ComponentId`, sequence
+The component list under the selected system shows each `CCP_Tag_Unico`, sequence
 number, local IFC element ID, and source. Clicking a component row highlights
 that single IFC element. **Regenerate Sequence** rewrites the selected system's
-component IDs as `SystemTag-C001`, `SystemTag-C002`, and so on, using the current
+engineering tags as `SystemTag-C001`, `SystemTag-C002`, and so on, using the current
 sorted component order.
 
 Removing from the manager deletes pending session assignments immediately. If the
 selected component came from an uploaded tagged IFC, the removal is stored as a
 pending deletion and **Export Tagged IFC** clears the saved `SystemTag`,
-`ComponentId`, and `SequenceNumber` values in the new exported IFC. The original
+`CCP_Tag_Unico`, and `SequenceNumber` values in the new exported IFC. The original
 source IFC is still left unchanged. The manager summary reports pending deletions,
 and the pending-deletions list lets you show one in the viewer or restore it
 before export if it was removed by mistake. Use **Restore all** to cancel every
 pending deletion in one step.
 
 Select **Validate Tags** before export to compare effective IFC tags with the
-selected Excel tag column. Duplicate component IDs, duplicate Excel system tags,
-blank Excel tags, and missing component IDs block export. Unassigned Excel systems
+selected Excel tag column. Duplicate nonblank engineering tags within an IFC, duplicate Excel system tags,
+and blank Excel tags block export. Unassigned Excel systems
 and IFC systems missing from Excel are warnings.
 
 ## Verification

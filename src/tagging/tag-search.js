@@ -40,7 +40,7 @@ export function indexedTagItems(index, annotations, { visibleOnly = true } = {})
       plano: data.Plano ?? data.PLANO ?? '',
       subTipo: data.SubTipo ?? data.SUB_TIPO ?? '',
     };
-    if (!(fields.elementTag || fields.componentId || fields.systemTag || fields.plano || fields.subTipo)) continue;
+    if (!(fields.elementTag || fields.systemTag || fields.plano || fields.subTipo)) continue;
     rows.push({modelId: rec.modelId, localId: rec.localId, name: rec.name,
       type: rec.ifcClass, globalId: rec.globalId, ...fields});
   }

@@ -50,7 +50,7 @@ fn tags_extract_tray_element_tag_defaults() {
     );
     let list = extract_tray_assignments(&src);
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].element_tag, "S-C001");
+    assert!(list[0].element_tag.is_empty());
 }
 
 #[test]
@@ -87,4 +87,17 @@ fn tags_plan_update_create_skip() {
             reason: "element-not-found-in-source-ifc"
         }
     );
+}
+
+#[test]
+fn empty_canonical_tag_overrides_both_legacy_fields() {
+    let src = with_tray_fixture()
+        .replace(
+            "#14=IFCPROPERTYSET",
+            "#16=IFCPROPERTYSINGLEVALUE('CCP_Tag_Unico',$,IFCLABEL(''),$);\n#14=IFCPROPERTYSET",
+        )
+        .replace("(#11,#12,#13)", "(#11,#12,#13,#16)");
+    let list = extract_tray_assignments(&src);
+    assert_eq!(list[0].element_tag, "");
+    assert_eq!(list[0].component_id, "CT-001-C001");
 }

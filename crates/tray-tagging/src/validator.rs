@@ -8,9 +8,11 @@
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidElement {
+    #[serde(default)]
+    pub model_id: String,
     pub system_tag: String,
     pub tag: String,
-    pub component_id: String,
+    pub element_tag: String,
 }
 
 /// Excel row reference.
@@ -63,13 +65,13 @@ fn plural(n: usize, singular: &str, plural_word: &str) -> String {
     }
 }
 
-/// R10-R11: duplicates, blanks, missing component ids (errors);
+/// R10-R11: duplicate tags and invalid Excel rows (errors);
 /// unassigned Excel tags + IFC systems missing from Excel (warnings).
 pub fn validate_tag_integrity(elements: &[ValidElement], excel: &[ExcelTag]) -> IntegrityReport {
     let mut errors: Vec<IntegrityIssue> = Vec::new();
     let mut warnings: Vec<IntegrityIssue> = Vec::new();
 
-    // Element groups key on systemTag ?? tag; component groups on componentId.
+    // Element groups key on systemTag ?? tag; unique tags on elementTag.
     use std::collections::HashMap;
     let mut element_groups: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, item) in elements.iter().enumerate() {
@@ -84,13 +86,16 @@ pub fn validate_tag_integrity(elements: &[ValidElement], excel: &[ExcelTag]) -> 
         }
         element_groups.entry(norm).or_default().push(i);
     }
-    let mut component_groups: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut unique_tags: HashMap<(&str, String), Vec<usize>> = HashMap::new();
     for (i, item) in elements.iter().enumerate() {
-        let norm = normalize_tag(&item.component_id);
+        let norm = normalize_tag(&item.element_tag);
         if norm.is_empty() {
             continue;
         }
-        component_groups.entry(norm).or_default().push(i);
+        unique_tags
+            .entry((&item.model_id, norm))
+            .or_default()
+            .push(i);
     }
     let mut excel_groups: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, item) in excel.iter().enumerate() {
@@ -105,33 +110,17 @@ pub fn validate_tag_integrity(elements: &[ValidElement], excel: &[ExcelTag]) -> 
         .filter(|t| normalize_tag(&t.tag).is_empty())
         .collect();
 
-    for idxs in component_groups.values() {
+    for idxs in unique_tags.values() {
         if idxs.len() < 2 {
             continue;
         }
-        let tag = elements[idxs[0]].component_id.clone();
+        let tag = elements[idxs[0]].element_tag.clone();
         errors.push(IntegrityIssue {
-            code: "duplicate-component-id".to_string(),
+            code: "duplicate-unique-tag".to_string(),
             tag: tag.clone(),
             message: format!(
-                "Component ID \u{201c}{tag}\u{201d} is used by {} IFC elements.",
+                "Unique tag \u{201c}{tag}\u{201d} is used by {} IFC elements.",
                 idxs.len()
-            ),
-        });
-    }
-
-    let missing: Vec<&ValidElement> = elements
-        .iter()
-        .filter(|e| normalize_tag(&e.component_id).is_empty())
-        .collect();
-    if !missing.is_empty() {
-        errors.push(IntegrityIssue {
-            code: "missing-component-id".to_string(),
-            tag: String::new(),
-            message: format!(
-                "{} assigned {} have no component ID.",
-                missing.len(),
-                plural(missing.len(), "element", "elements")
             ),
         });
     }

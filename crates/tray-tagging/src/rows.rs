@@ -9,7 +9,6 @@ use crate::state::EffectiveElement;
 pub struct RegisterRow {
     pub system_tag: String,
     pub element_tag: String,
-    pub component_id: String,
     pub element_kind: String,
     pub type_code: String,
     pub sequence_number: String,
@@ -29,14 +28,13 @@ pub struct SummaryRow {
 
 /// R13: register rows from effective assignments only (pending + saved,
 /// minus deletions — the caller passes the already-merged list), sorted by
-/// `(system_tag.lower, component_id.lower)`; `source` = `pending|ifc`.
+/// `(system_tag.lower, element_tag.lower)`; `source` = `pending|ifc`.
 pub fn build_register_rows(effective: &[EffectiveElement]) -> Vec<RegisterRow> {
     let mut rows: Vec<RegisterRow> = effective
         .iter()
         .map(|e| RegisterRow {
             system_tag: e.system_tag.clone(),
             element_tag: e.element_tag.clone(),
-            component_id: e.component_id.clone(),
             element_kind: e.element_kind.clone(),
             type_code: e.type_code.clone(),
             sequence_number: e.sequence_number.clone(),
@@ -50,9 +48,9 @@ pub fn build_register_rows(effective: &[EffectiveElement]) -> Vec<RegisterRow> {
             .to_lowercase()
             .cmp(&b.system_tag.to_lowercase())
             .then(
-                a.component_id
+                a.element_tag
                     .to_lowercase()
-                    .cmp(&b.component_id.to_lowercase()),
+                    .cmp(&b.element_tag.to_lowercase()),
             )
     });
     rows

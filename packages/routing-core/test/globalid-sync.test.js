@@ -201,6 +201,20 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     assert.equal(planWithTag.tagChanges[0].afterTag, 'PT4.02.04');
   });
 
+  it('preserves the original legacy STEP property across clear, retag and delete', () => {
+    const original = SAMPLE_LEGACY_IFC.match(/#203=IFCPROPERTYSINGLEVALUE[^;]+;/)[0];
+    let source = SAMPLE_LEGACY_IFC;
+    for (const patch of [{elementTag:''}, {elementTag:'AT8.01.03'}, {delete:true}]) {
+      source = addTraySystemAssignmentsToIfc(source, [
+        {localId:100, componentId:'SHOULD-NOT-WRITE', ...patch},
+      ]).text;
+      assert.ok(source.includes(original));
+      assert.doesNotMatch(source, /SHOULD-NOT-WRITE/);
+      const row = extractTraySystemAssignmentsFromIfc(source, {includeEmpty:true}).get(100);
+      assert.equal(row.elementTag, patch.elementTag ?? '');
+    }
+  });
+
   it('limits recovery of unmarked parts to exact source membership, including duplicate GlobalId checks', () => {
     const part = {modelId:'a',localId:963,ifcClass:'IfcBuildingElementPart',globalId:GID_A};
     const remote = {sourceModelId:'s',ifcGlobalId:GID_A,uniqueTag:'AT8.01.03'};

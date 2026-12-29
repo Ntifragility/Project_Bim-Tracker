@@ -324,7 +324,6 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       modelId: rec.modelId,
       localId: Number(rec.localId),
       elementTag: tag,
-      componentId: String(eng.ComponentId || ''),
       systemTag: String(eng.SystemTag ?? eng['SYSTEM TAG'] ?? ''),
       plano: String(eng.Plano ?? eng.PLANO ?? ''),
       subTipo: String(eng.SubTipo ?? eng.SUB_TIPO ?? ''),

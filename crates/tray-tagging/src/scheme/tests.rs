@@ -137,8 +137,7 @@ fn vec_validate_duplicate_type_codes() {
 fn existing(tags: &[&str]) -> Vec<ExistingTag> {
     tags.iter()
         .map(|t| ExistingTag {
-            element_tag: String::new(),
-            component_id: t.to_string(),
+            element_tag: t.to_string(),
         })
         .collect()
 }
@@ -156,10 +155,6 @@ fn vec_allocate_tray_sequence() {
     assert!(r.valid);
     assert_eq!(tags_of(&r), vec!["PT1.01.01", "PT1.01.02", "PT1.01.03"]);
     assert!(r.assignments.iter().all(|a| a.scheme_version == "2"));
-    assert!(r
-        .assignments
-        .iter()
-        .all(|a| a.component_id == a.element_tag));
 }
 
 #[test]

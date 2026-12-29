@@ -6,7 +6,7 @@ Owner folders: `docs/specs/tray/supabase-tag-sync.md`, `docs/specs/tray/supabase
 
 ## Goal
 
-Connect the Cable Tray Viewer (`tray`) to a central **Supabase PostgreSQL engineering tag registry** (`public.tray_tag_registry`, scoped by `(project_code, unique_tag)`) following the AVEVA Engineering <-> AVEVA E3D ("Compare & Update") architecture. When the engineer clicks **From DB**, **every 3D element sharing a `UNIQUE TAG`** (`elementTag` / `componentId`) automatically receives its synchronized `Electrical` IFC properties (and **To DB** upserts the loaded model's `UNIQUE TAG` attributes back to Supabase):
+Connect the Cable Tray Viewer (`tray`) to a central **Supabase PostgreSQL engineering tag registry** (`public.tray_tag_registry`, scoped by `(project_code, unique_tag)`) following the AVEVA Engineering <-> AVEVA E3D ("Compare & Update") architecture. When the engineer clicks **From DB**, **every 3D element sharing a `UNIQUE TAG`** (`elementTag`) automatically receives its synchronized `Electrical` IFC properties (and **To DB** upserts the loaded model's `UNIQUE TAG` attributes back to Supabase):
 - `SUB_TIPO` (`subTipo` -> `CCP_TRAY_SYSTEM.SubTipo`)
 - `TENSION` (`tension` -> `CCP_TRAY_SYSTEM.Tension`)
 - `ESC/ACC` (`escAcc` -> `CCP_TRAY_SYSTEM.EscAcc`)
@@ -38,7 +38,7 @@ All synchronized updates flow through the single source-of-truth state pipeline 
 
 ### Thin UI Coordinator & State Wiring (`src/ui/supabase-sync.js`, `src/ui/tagging-aux-bar.js`, `src/ui/tray-adapter.js`)
 - `api.applySyncedElementProperties(updates, options?) -> { appliedCount: number }`
-  - Applies synchronized `subTipo`, `tension`, and `escAcc` atomically across `ctx.tagAssignments`, preserving `elementTag`, `componentId`, `systemTag`, `sequenceNumber`, `plano`, `rev`, and `tipoMaterial`, and pushes a single `undoStack` entry (`type: 'supabase-sync'`).
+  - Applies synchronized `subTipo`, `tension`, and `escAcc` atomically across `ctx.tagAssignments`, preserving `elementTag`, `systemTag`, `sequenceNumber`, `plano`, `rev`, and `tipoMaterial`, and pushes a single `undoStack` entry (`type: 'supabase-sync'`).
 - `initSupabaseSync(ctx, api) -> { isConfigured(), getConfig(), saveConfig(), clearConfig(), synchronize(options?), pushToRegistry(options?), openDialog() }`
 - Ribbon `Tag -> Registry` commands:
   - `tray.sync-supabase` (`From DB`, keytip `TSY`)
@@ -52,7 +52,7 @@ All synchronized updates flow through the single source-of-truth state pipeline 
 - **R1 (Standalone Plugin Boundary — `D4` / `T1`):** `packages/supabase-io` imports nothing from `packages/*`, `apps/*`, `crates/*`, `bindings/*`, `src/*`, or `conduit-takeoff/*`. It uses native `fetch` (injectable via `fetchImpl`) against Supabase PostgREST (`/rest/v1/tray_tag_registry`).
 - **R2 (Pure Domain Reconciler):** `src/tagging/tag-sync.js` contains zero DOM, browser storage, Three.js, or network calls. Given identical `(elements, registryRows, options)`, `computeSyncPlan` deterministically produces identical `{ updates, summary }`.
 - **R3 (Many-Elements-to-One-Tag Fan-Out):** When `N >= 1` loaded elements across one or more models share the same normalized `UNIQUE TAG` (`normalizeUniqueTagKey` = `trim().toUpperCase()`), a single matching Supabase registry row fans out to **all `N` elements** in one atomic plan.
-- **R4 (Untagged Isolation):** Elements with an empty `UNIQUE TAG` (`elementTag` / `componentId`) are counted in `summary.elementsScanned` (`untaggedElements`) and are never mutated by `computeSyncPlan` or exported by `extractRegistryUpsertRows`.
+- **R4 (Untagged Isolation):** Elements with an empty `UNIQUE TAG` (`elementTag`) are counted in `summary.elementsScanned` (`untaggedElements`) and are never mutated by `computeSyncPlan` or exported by `extractRegistryUpsertRows`.
 - **R5 (Conflict Modes):**
   - `'prefer-remote'` (default, AVEVA master DB authoritative): any non-empty remote `subTipo`, `tension`, or `escAcc` overwrites a differing local value; an empty remote field preserves the existing local value (unless `escAcc` is empty and derived by `R6`).
   - `'fill-empty'`: remote non-empty values populate blank local fields only; when both local and remote are non-empty and differ, the local value is preserved and `summary.skippedConflicts` increments once per element with at least one skipped field conflict.

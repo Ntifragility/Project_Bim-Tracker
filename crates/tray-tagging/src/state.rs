@@ -17,7 +17,6 @@ pub struct SavedAssignment {
     pub local_id: i64,
     pub system_tag: String,
     pub element_tag: String,
-    pub component_id: String,
     pub element_kind: String,
     pub type_code: String,
     pub sequence_number: String,
@@ -45,7 +44,6 @@ pub struct EffectiveElement {
     pub local_id: i64,
     pub system_tag: String,
     pub element_tag: String,
-    pub component_id: String,
     pub element_kind: String,
     pub type_code: String,
     pub sequence_number: String,
@@ -78,7 +76,6 @@ fn saved_to_effective(saved: &SavedAssignment) -> EffectiveElement {
         local_id: saved.local_id,
         system_tag: saved.system_tag.clone(),
         element_tag: saved.element_tag.clone(),
-        component_id: saved.component_id.clone(),
         element_kind: saved.element_kind.clone(),
         type_code: saved.type_code.clone(),
         sequence_number: saved.sequence_number.clone(),
@@ -99,7 +96,6 @@ fn pending_to_effective(pending: &TagAssignment, was_saved: bool) -> EffectiveEl
         local_id: pending.local_id,
         system_tag: pending.system_tag.clone(),
         element_tag: pending.element_tag.clone(),
-        component_id: pending.component_id.clone(),
         element_kind: pending.element_kind.clone(),
         type_code: pending.type_code.clone(),
         sequence_number: pending.sequence_number.clone(),
@@ -197,23 +193,19 @@ pub fn undo_batch(pending: &mut Vec<PendingEdit>, snapshot: &mut Vec<BatchSnapsh
 }
 
 /// R12: preview conflict = existing effective/IFC tag non-empty AND
-/// case-insensitively different from the generated `component_id`.
+/// case-insensitively different from the generated `element_tag`.
 /// Returns the conflicting previous tag, if any.
 pub fn preview_conflict(
     effective: &[EffectiveElement],
     model_id: &str,
     local_id: i64,
-    generated_component_id: &str,
+    generated_element_tag: &str,
 ) -> Option<String> {
     let found = effective
         .iter()
         .find(|e| e.model_id == model_id && e.local_id == local_id)?;
-    let prev = if found.element_tag.is_empty() {
-        &found.component_id
-    } else {
-        &found.element_tag
-    };
-    if prev.is_empty() || prev.eq_ignore_ascii_case(generated_component_id) {
+    let prev = &found.element_tag;
+    if prev.is_empty() || prev.eq_ignore_ascii_case(generated_element_tag) {
         return None;
     }
     Some(prev.clone())

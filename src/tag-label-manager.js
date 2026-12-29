@@ -351,7 +351,6 @@ export class TagLabelManager {
   getMarkerSignature(elem) {
     return [
       elem.elementTag,
-      elem.componentId,
       elem.systemTag,
       elem.elementKind,
     ].map((value) => String(value || '')).join('|');

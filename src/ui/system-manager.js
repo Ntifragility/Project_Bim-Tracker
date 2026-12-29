@@ -45,7 +45,6 @@ export function initSystemManager(ctx, dom, api) {
             globalId: '',
             systemTag: projectTag.systemTag,
             elementTag: projectTag.elementTag ?? '',
-            componentId: projectTag.componentId,
             elementKind: projectTag.elementKind || '',
             typeCode: projectTag.typeCode || '',
             sequenceNumber: projectTag.sequenceNumber,
@@ -380,14 +379,14 @@ export function initSystemManager(ctx, dom, api) {
       item.title = 'Click to highlight this component in the viewer.';
 
       const elementTag = document.createElement('span');
-      componentId.className = 'tray-system-component-id';
-      componentId.textContent = member.elementTag || '(untagged)';
+      elementTag.className = 'tray-system-unique-tag';
+      elementTag.textContent = member.elementTag || '(untagged)';
 
       const meta = document.createElement('span');
       meta.className = 'tray-system-component-meta';
       meta.textContent = `Seq ${member.sequenceNumber || '-'} · #${member.localId} · ${member.source === 'pending' ? 'Pending' : 'Saved'}`;
 
-      item.append(componentId, meta);
+      item.append(elementTag, meta);
       meta.textContent = `Seq ${member.sequenceNumber || '-'} | #${member.localId} | ${api.getAssignmentSourceLabel(member)}`;
       item.addEventListener('click', () => highlightSingleTrayComponent(member));
       dom.traySystemComponentList.appendChild(item);
@@ -441,7 +440,7 @@ export function initSystemManager(ctx, dom, api) {
 
       const details = document.createElement('span');
       details.className = 'tray-system-deletion-details';
-      details.textContent = `${deletion.systemTag || '(no system)'} | #${deletion.localId} | ${deletion.componentId || 'no component'}`;
+      details.textContent = `${deletion.systemTag || '(no system)'} | #${deletion.localId} | ${deletion.elementTag || 'untagged'}`;
 
       const showButton = document.createElement('button');
       showButton.type = 'button';
@@ -649,7 +648,6 @@ export function initSystemManager(ctx, dom, api) {
         ...retainedProperties(api.getEffectiveElementRecord(member)),
         systemTag: ctx.selectedTraySystemTag,
         elementTag,
-        componentId: member.componentId ?? '',
         elementKind: member.elementKind || '',
         typeCode: member.typeCode || '',
         sequenceNumber,
@@ -762,7 +760,7 @@ export function initSystemManager(ctx, dom, api) {
           const props = retainedProperties(api.getEffectiveElementRecord(element));
           const saved = api.getExistingTrayAssignment(element);
           if (saved || Object.values(props).some(Boolean)) {
-            ctx.tagAssignments.set(key, { ...element, ...props, elementTag:'', componentId:'',
+            ctx.tagAssignments.set(key, { ...element, ...props, elementTag:'',
               systemTag:'', sequenceNumber:'', delete: Boolean(saved), wasSaved: Boolean(saved) });
           } else ctx.tagAssignments.delete(key);
           api.syncProjectTagPropertyGroup(api.findLoadedModelEntry(element.modelId)?.model || ctx.activeModel, element.localId);
@@ -773,7 +771,6 @@ export function initSystemManager(ctx, dom, api) {
             ...element,
             ...retainedProperties(api.getEffectiveElementRecord(element)),
             systemTag: existing?.systemTag || ctx.selectedTraySystemTag,
-            componentId: existing?.componentId || '',
             sequenceNumber: existing?.sequenceNumber || '',
             delete: true,
             wasSaved: true,
@@ -816,7 +813,7 @@ export function initSystemManager(ctx, dom, api) {
         if (!modelEntry) continue;
         const identity = await api.readElementIdentity(modelEntry.model, member.localId, modelEntry.name);
         const sequenceNumber = member.sequenceNumber || '001';
-        const componentId = member.typeCode
+        const elementTag = member.typeCode
           ? `${newTag}.${member.typeCode}.${sequenceNumber}`
           : `${newTag}-C${sequenceNumber}`;
         proposed.push({
@@ -824,7 +821,6 @@ export function initSystemManager(ctx, dom, api) {
           ...retainedProperties(api.getEffectiveElementRecord(member)),
           systemTag: newTag,
           elementTag,
-          componentId: member.componentId ?? '',
           elementKind: member.elementKind || '',
           typeCode: member.typeCode || '',
           sequenceNumber,

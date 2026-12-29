@@ -85,7 +85,6 @@ export function allocateSequentialTags({
       ...el,
       systemTag,
       elementTag,
-      componentId: elementTag,
       sequenceNumber,
       schemeVersion: 'seq-1',
     });

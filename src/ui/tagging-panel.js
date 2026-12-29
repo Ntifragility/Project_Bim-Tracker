@@ -288,7 +288,6 @@ export function initTaggingPanel(ctx, dom, api) {
       const conflict = Boolean(previousTag && previousTag.toLowerCase() !== generated.elementTag.toLowerCase());
       return {
         ...generated,
-        componentId: getEffectiveElementRecord(element)?.componentId ?? '',
         classificationMethod: element.classificationMethod,
         classificationConfidence: element.classificationConfidence,
         originalIfcTag: element.ifcTag || '',
@@ -312,20 +311,22 @@ export function initTaggingPanel(ctx, dom, api) {
     return String(name || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
   }
 
-  function isComponentIdColumn(name = ctx.selectedExcelIdColumn) {
-    return ['elementtag', 'componentid', 'componenttag', 'pieceid'].includes(normalizeColumnName(name));
+  function isUniqueTagColumn(name = ctx.selectedExcelIdColumn) {
+    return ['ccptagunico', 'tagunico', 'uniquetag', 'elementtag'].includes(normalizeColumnName(name));
   }
 
   function isSystemTagColumn(name = ctx.selectedExcelIdColumn) {
     return ['systemtag', 'tag', 'traytag'].includes(normalizeColumnName(name));
   }
 
-  function findComponentById(componentId) {
-    const normalizedId = String(componentId || '').trim().toLowerCase();
+  function findByUniqueTag(uniqueTag) {
+    const normalizedId = String(uniqueTag || '').trim().toLowerCase();
     if (!normalizedId) return null;
-    return api.getEffectiveTaggedElements().find(
-      (element) => element.componentId?.trim().toLowerCase() === normalizedId,
-    ) || null;
+    const matches = api.getEffectiveTaggedElements().filter(
+      element => element.elementTag?.trim().toLowerCase() === normalizedId,
+    );
+    // A tag may be reused in another IFC. Never pick an arbitrary model.
+    return matches.length === 1 ? matches[0] : null;
   }
 
   function getEffectiveElementRecord(elementOrModelId, maybeLocalId) {
@@ -363,7 +364,6 @@ export function initTaggingPanel(ctx, dom, api) {
         name: pending.name || existing?.name || '',
         systemTag: '',
         elementTag: '',
-        componentId: '',
         elementKind: '',
         typeCode: '',
         sequenceNumber: '',
@@ -385,7 +385,6 @@ export function initTaggingPanel(ctx, dom, api) {
     // The IFC reader resolves CCP_Tag_Unico and legacy ElementTag into elementTag.
     // An explicit clear is authoritative even when ComponentId survives.
     const elementTag = effectiveUniqueTag(existing, pending);
-    const componentId = pending?.componentId ?? existing?.componentId ?? '';
 
     const rawEscAcc = pending?.escAcc !== undefined ? pending.escAcc : (existing?.escAcc || '');
     const autoEscAcc = elementTag.includes('.02.')
@@ -403,7 +402,6 @@ export function initTaggingPanel(ctx, dom, api) {
       name: pick(pending?.name, existing?.name),
       systemTag: pending?.systemTag !== undefined ? pending.systemTag : (existing?.systemTag || ''),
       elementTag,
-      componentId,
       elementKind: pending?.elementKind ?? existing?.elementKind ?? '',
       typeCode: pending?.typeCode ?? existing?.typeCode ?? '',
       sequenceNumber: pending?.sequenceNumber !== undefined ? pending.sequenceNumber : (existing?.sequenceNumber || ''),
@@ -443,7 +441,6 @@ export function initTaggingPanel(ctx, dom, api) {
       const hasAny = Boolean(
         String(
           rec.elementTag ||
-          rec.componentId ||
           rec.systemTag ||
           rec.plano ||
           rec.rev ||
@@ -639,7 +636,6 @@ export function initTaggingPanel(ctx, dom, api) {
         ...retainedProperties(getEffectiveElementRecord(element)),
         systemTag: normalizedSystemTag,
         elementTag: `${normalizedSystemTag}-C${sequenceNumber}`,
-        componentId: existingAssignment?.componentId ?? sourceAssignment?.componentId ?? '',
         sequenceNumber,
         excelRowIndex: ctx.selectedExcelRowIndex,
       });
@@ -850,8 +846,7 @@ export function initTaggingPanel(ctx, dom, api) {
             IFC_GlobalId: assignment.globalId || identity.globalId || '',
             Local_ID: assignment.localId,
             SystemTag: assignment.systemTag,
-            ElementTag: assignment.elementTag ?? '',
-            ComponentId: assignment.componentId,
+            CCP_Tag_Unico: assignment.elementTag ?? '',
             ElementKind: assignment.elementKind || '',
             TypeCode: assignment.typeCode || '',
             SequenceNumber: assignment.sequenceNumber,
@@ -976,9 +971,9 @@ export function initTaggingPanel(ctx, dom, api) {
   api.refreshValidationReportIfOpen = refreshValidationReportIfOpen;
   api.refreshSystemTagSuggestions = refreshSystemTagSuggestions;
   api.updateTagAssignmentUi = updateTagAssignmentUi;
-  api.isComponentIdColumn = isComponentIdColumn;
+  api.isUniqueTagColumn = isUniqueTagColumn;
   api.isSystemTagColumn = isSystemTagColumn;
-  api.findComponentById = findComponentById;
+  api.findByUniqueTag = findByUniqueTag;
 
   return {
     getAssignmentForElement,

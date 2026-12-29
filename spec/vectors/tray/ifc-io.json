@@ -70,18 +70,17 @@
       "id": "tray-assignment-created-entity-lines",
       "fn": "addTraySystemAssignmentsToIfc.created",
       "input": {
-        "assignments": [{ "localId": 10, "systemTag": "PT1", "elementTag": "PT1.01.01", "componentId": "PT1.01.01", "elementKind": "tray", "typeCode": "01", "sequenceNumber": "01", "schemeVersion": "2" }]
+        "assignments": [{ "localId": 10, "systemTag": "PT1", "elementTag": "PT1.01.01", "elementKind": "tray", "typeCode": "01", "sequenceNumber": "01", "schemeVersion": "2" }]
       },
       "expected": {
         "action": "created",
         "propertyLines": [
           "#11=IFCPROPERTYSINGLEVALUE('SystemTag',$,IFCLABEL('PT1'),$);",
-          "#12=IFCPROPERTYSINGLEVALUE('ElementTag',$,IFCLABEL('PT1.01.01'),$);",
-          "#13=IFCPROPERTYSINGLEVALUE('ComponentId',$,IFCLABEL('PT1.01.01'),$);",
-          "#17=IFCPROPERTYSINGLEVALUE('SchemeVersion',$,IFCLABEL('2'),$);"
+          "#12=IFCPROPERTYSINGLEVALUE('CCP_Tag_Unico',$,IFCLABEL('PT1.01.01'),$);",
+          "#16=IFCPROPERTYSINGLEVALUE('SchemeVersion',$,IFCLABEL('2'),$);"
         ],
         "psetName": "'CCP_TRAY_SYSTEM'",
-        "psetRef": "(#11,#12,#13,#14,#15,#16,#17)",
+        "psetRef": "(#11,#12,#13,#14,#15,#16,#17,#18,#19,#20,#21,#22)",
         "nativeTagLine": "#10=IFCBUILDINGELEMENTPART('1aaaaaaaaaaaaaaaaaaaaa',$,'Tray',$,$,$,$,'PT1.01.01',$);"
       },
       "jsOnly": true
@@ -90,10 +89,10 @@
       "id": "tray-assignment-roundtrip-fields",
       "fn": "addTraySystemAssignmentsToIfc.roundtrip",
       "input": {
-        "assignments": [{ "localId": 10, "systemTag": "PT1", "elementTag": "PT1.01.01", "componentId": "PT1.01.01", "elementKind": "tray", "typeCode": "01", "sequenceNumber": "01", "schemeVersion": "2" }]
+        "assignments": [{ "localId": 10, "systemTag": "PT1", "elementTag": "PT1.01.01", "elementKind": "tray", "typeCode": "01", "sequenceNumber": "01", "schemeVersion": "2" }]
       },
       "expected": {
-        "systemTag": "PT1", "elementTag": "PT1.01.01", "componentId": "PT1.01.01",
+        "systemTag": "PT1", "elementTag": "PT1.01.01",
         "elementKind": "tray", "typeCode": "01", "sequenceNumber": "01", "schemeVersion": "2"
       },
       "jsOnly": true
@@ -102,17 +101,17 @@
       "id": "tray-assignment-update-no-duplicate-pset",
       "fn": "addTraySystemAssignmentsToIfc.update",
       "input": {
-        "first": [{ "localId": 10, "systemTag": "SYS-A", "componentId": "SYS-A-C001", "sequenceNumber": "001" }],
-        "second": [{ "localId": 10, "systemTag": "SYS-B", "componentId": "SYS-B-C004", "sequenceNumber": "004" }]
+        "first": [{ "localId": 10, "systemTag": "SYS-A", "elementTag": "SYS-A-C001", "sequenceNumber": "001" }],
+        "second": [{ "localId": 10, "systemTag": "SYS-B", "elementTag": "SYS-B-C004", "sequenceNumber": "004" }]
       },
-      "expected": { "secondAction": "updated", "systemTag": "SYS-B", "componentId": "SYS-B-C004", "ccpTraySystemCount": 1 },
+      "expected": { "secondAction": "updated", "systemTag": "SYS-B", "elementTag": "SYS-B-C004", "ccpTraySystemCount": 1 },
       "jsOnly": true
     },
     {
       "id": "tray-assignment-delete-clears-values",
       "fn": "addTraySystemAssignmentsToIfc.delete",
       "input": {
-        "first": [{ "localId": 10, "systemTag": "SYS-A", "componentId": "SYS-A-C001", "sequenceNumber": "001" }],
+        "first": [{ "localId": 10, "systemTag": "SYS-A", "elementTag": "SYS-A-C001", "sequenceNumber": "001" }],
         "second": [{ "localId": 10, "delete": true }]
       },
       "expected": {
@@ -135,8 +134,8 @@
       "fn": "addTraySystemAssignmentsToIfc.missing",
       "input": {
         "assignments": [
-          { "localId": 10, "systemTag": "S", "componentId": "S-C001", "sequenceNumber": "001" },
-          { "localId": 999, "systemTag": "X", "componentId": "X-C1", "sequenceNumber": "001" }
+          { "localId": 10, "systemTag": "S", "elementTag": "S-C001", "sequenceNumber": "001" },
+          { "localId": 999, "systemTag": "X", "elementTag": "X-C1", "sequenceNumber": "001" }
         ]
       },
       "expected": { "skippedReasons": ["element-not-found-in-source-ifc"], "appliedAction": "created" },
@@ -146,7 +145,7 @@
       "id": "tray-assignment-original-ifc-tag",
       "fn": "addTraySystemAssignmentsToIfc.originalTag",
       "input": {
-        "assignments": [{ "localId": 10, "systemTag": "S", "elementTag": "S.01.01", "componentId": "S.01.01", "elementKind": "tray", "typeCode": "01", "sequenceNumber": "01", "schemeVersion": "2", "originalIfcTag": "OLD-9" }]
+        "assignments": [{ "localId": 10, "systemTag": "S", "elementTag": "S.01.01", "elementKind": "tray", "typeCode": "01", "sequenceNumber": "01", "schemeVersion": "2", "originalIfcTag": "OLD-9" }]
       },
       "expected": { "stepContains": ["'OriginalIfcTag'", "IFCLABEL('OLD-9')"] },
       "jsOnly": true

@@ -365,7 +365,7 @@ export function initSupabaseSync(
   function captureKnownTags() {
     const tagged = api.getEffectiveTaggedElements?.() || [];
     for (const el of tagged) {
-      const raw = String(el?.elementTag ?? el?.componentId ?? '').trim();
+      const raw = String(el?.elementTag ?? '').trim();
       const key = normalizeUniqueTagKey(raw);
       if (key && !knownSessionTags.has(key)) {
         knownSessionTags.set(key, raw);
