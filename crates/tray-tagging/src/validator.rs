@@ -65,7 +65,7 @@ fn plural(n: usize, singular: &str, plural_word: &str) -> String {
     }
 }
 
-/// R10-R11: duplicate tags and invalid Excel rows (errors);
+/// R10-R11: duplicate unique tags (errors), Excel issues (warnings);
 /// unassigned Excel tags + IFC systems missing from Excel (warnings).
 pub fn validate_tag_integrity(elements: &[ValidElement], excel: &[ExcelTag]) -> IntegrityReport {
     let mut errors: Vec<IntegrityIssue> = Vec::new();
@@ -131,7 +131,7 @@ pub fn validate_tag_integrity(elements: &[ValidElement], excel: &[ExcelTag]) -> 
     dup_excel.sort_by_key(|(_, v)| excel[v[0]].row_number);
     for (_, idxs) in dup_excel {
         let tag = excel[idxs[0]].tag.clone();
-        errors.push(IntegrityIssue {
+        warnings.push(IntegrityIssue {
             code: "duplicate-excel-tag".to_string(),
             tag: tag.clone(),
             message: format!(
@@ -142,7 +142,7 @@ pub fn validate_tag_integrity(elements: &[ValidElement], excel: &[ExcelTag]) -> 
     }
 
     if !blank_excel.is_empty() {
-        errors.push(IntegrityIssue {
+        warnings.push(IntegrityIssue {
             code: "blank-excel-tag".to_string(),
             tag: String::new(),
             message: format!(

@@ -170,9 +170,9 @@ Use Properties to intentionally replace a value. Removing or renaming a system
 preserves unique tags. Clearing a unique tag preserves system membership.
 
 Select **Validate Tags** before export to compare effective IFC tags with the
-selected Excel tag column. Duplicate nonblank engineering tags within an IFC, duplicate Excel system tags,
-and blank Excel tags block export. Unassigned Excel systems
-and IFC systems missing from Excel are warnings.
+selected Excel tag column. Duplicate nonblank unique tags within an IFC block
+export. All Excel issues, including blank, duplicate and unmatched tags, appear
+as warnings. You can export the IFC without changing the workbook.
 
 ## Verification
 

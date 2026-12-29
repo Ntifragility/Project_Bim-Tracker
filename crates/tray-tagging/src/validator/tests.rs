@@ -54,22 +54,16 @@ fn vec_duplicates_and_blanks() {
         &[excel(2, "CT-001"), excel(3, " ct-001 "), excel(4, " ")],
     );
     assert!(!r.valid);
-    assert_eq!(
-        codes(&r),
-        vec![
-            "duplicate-unique-tag",
-            "duplicate-excel-tag",
-            "blank-excel-tag"
-        ]
-    );
+    assert_eq!(codes(&r), vec!["duplicate-unique-tag"]);
+    assert_eq!(wcodes(&r), vec!["duplicate-excel-tag", "blank-excel-tag"]);
     assert_eq!(
         r.counts,
         IntegrityCounts {
             ifc_tags: 1,
             excel_tags: 3,
             matched_tags: 2,
-            errors: 3,
-            warnings: 0,
+            errors: 1,
+            warnings: 2,
         }
     );
 }
@@ -147,4 +141,15 @@ fn same_tag_in_separate_ifcs_is_valid() {
     let mut b = a.clone();
     b.model_id = "B".to_string();
     assert!(validate_tag_integrity(&[a, b], &[]).valid);
+}
+
+#[test]
+fn excel_issues_only_warn() {
+    let r = validate_tag_integrity(
+        &[element("AT8", "AT8.01.03")],
+        &[excel(2, "X"), excel(3, " x "), excel(4, " ")],
+    );
+    assert!(r.valid);
+    assert!(r.errors.is_empty());
+    assert_eq!(r.warnings.len(), 4);
 }

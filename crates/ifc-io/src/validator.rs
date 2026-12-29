@@ -2,7 +2,7 @@
 //!
 //! Direct port of `legacy/src/ifc/tag-validator.js`
 //! (`validateTagIntegrity`): system tags may repeat, nonblank unique tags must
-//! not; blank Excel tags and duplicates are errors; unmatched Excel/IFC
+//! not; blank Excel tags and duplicates are warnings; unmatched Excel/IFC
 //! tags are non-blocking warnings.
 
 use std::collections::BTreeMap;
@@ -113,7 +113,7 @@ pub fn validate_tag_integrity(
         }
         let shown = excel_tags[items[0]].tag.clone();
         let _ = key;
-        errors.push(ValidationError {
+        warnings.push(ValidationWarning {
             code: "duplicate-excel-tag",
             message: format!(
                 "Tag \u{201c}{shown}\u{201d} appears in {} Excel rows.",
@@ -127,7 +127,7 @@ pub fn validate_tag_integrity(
         .filter(|row| normalize(&row.tag).is_empty())
         .count();
     if blank_rows > 0 {
-        errors.push(ValidationError {
+        warnings.push(ValidationWarning {
             code: "blank-excel-tag",
             message: format!(
                 "{blank_rows} Excel row{} have a blank tag.",

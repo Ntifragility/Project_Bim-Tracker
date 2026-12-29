@@ -12,7 +12,7 @@ test('accepts unique matched IFC and Excel tags', () => {
   assert.equal(result.warnings.length, 0);
 });
 
-test('allows repeated system tags but blocks duplicate unique tags, duplicate Excel tags, and blanks', () => {
+test('allows repeated system tags but blocks duplicate unique tags and warns about Excel issues', () => {
   const result = validateTagIntegrity({
     elements: [
       { localId: 1, systemTag: 'CT-001', elementTag: 'CT-001-C001' },
@@ -27,6 +27,8 @@ test('allows repeated system tags but blocks duplicate unique tags, duplicate Ex
   assert.equal(result.valid, false);
   assert.deepEqual(result.errors.map((issue) => issue.code), [
     'duplicate-unique-tag',
+  ]);
+  assert.deepEqual(result.warnings.map(issue => issue.code), [
     'duplicate-excel-tag',
     'blank-excel-tag',
   ]);
@@ -59,4 +61,18 @@ test('blank, identical or absent legacy IDs cannot block export or replace a uni
     {localId:30685, elementTag:'AT8.01.04', componentId:'AT8.01.03'},
   ];
   assert.equal(validateTagIntegrity({elements}).valid, true);
+});
+
+test('all Excel problems together leave a valid IFC exportable', () => {
+  const report = validateTagIntegrity({
+    elements: [{localId:963, systemTag:'AT8', elementTag:'AT8.01.03'}],
+    excelTags: ['OTHER',' other ','   '].map((tag,i)=>({tag,rowNumber:i+2})),
+  });
+  assert.equal(report.valid,true);
+  assert.equal(report.counts.errors,0);
+  assert.equal(report.counts.warnings,4);
+  assert.deepEqual(report.warnings.map(w=>w.code),[
+    'duplicate-excel-tag','blank-excel-tag','unassigned-excel-tags','ifc-tags-missing-from-excel',
+  ]);
+  assert.deepEqual(report.warnings[0].items.map(row=>row.rowNumber),[2,3]);
 });

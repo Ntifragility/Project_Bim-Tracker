@@ -38,15 +38,11 @@ fn validator_duplicates_and_blanks() {
         &[xl(2, "CT-001"), xl(3, " ct-001 "), xl(4, " ")],
     );
     assert!(!r.valid);
-    let mut codes: Vec<&str> = r.errors.iter().map(|e| e.code).collect();
-    codes.sort();
+    assert_eq!(r.errors.len(), 1);
+    assert_eq!(r.errors[0].code, "duplicate-unique-tag");
     assert_eq!(
-        codes,
-        vec![
-            "blank-excel-tag",
-            "duplicate-excel-tag",
-            "duplicate-unique-tag"
-        ]
+        r.warnings.iter().map(|w| w.code).collect::<Vec<_>>(),
+        vec!["duplicate-excel-tag", "blank-excel-tag"]
     );
 }
 
@@ -91,4 +87,15 @@ fn validator_no_excel_ok() {
     assert!(r.valid && r.warnings.is_empty());
     let r = validate_tag_integrity(&[], &[]);
     assert!(r.valid);
+}
+
+#[test]
+fn excel_issues_only_warn() {
+    let r = validate_tag_integrity(
+        &[el(1, "AT8", "AT8.01.03")],
+        &[xl(2, "X"), xl(3, " x "), xl(4, " ")],
+    );
+    assert!(r.valid);
+    assert!(r.errors.is_empty());
+    assert_eq!(r.warnings.len(), 4);
 }

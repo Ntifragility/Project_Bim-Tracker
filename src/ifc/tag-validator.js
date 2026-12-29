@@ -34,7 +34,7 @@ export function validateTagIntegrity({ elements = [], excelTags = [] } = {}) {
 
   for (const items of excelGroups.values()) {
     if (items.length < 2) continue;
-    errors.push({
+    warnings.push({
       code: 'duplicate-excel-tag',
       tag: items[0].tag,
       message: `Tag “${items[0].tag}” appears in ${items.length} Excel rows.`,
@@ -43,7 +43,7 @@ export function validateTagIntegrity({ elements = [], excelTags = [] } = {}) {
   }
 
   if (blankExcelRows.length) {
-    errors.push({
+    warnings.push({
       code: 'blank-excel-tag',
       message: `${blankExcelRows.length} Excel row${blankExcelRows.length === 1 ? '' : 's'} have a blank tag.`,
       items: blankExcelRows,

@@ -124,10 +124,9 @@ GlobalId identifies an IFC element within its source. CCP_Tag_Unico (elementTag)
 is its editable engineering tag. Empty tags are valid and do not reserve a sequence.
 SystemTag groups elements and may repeat. Existing ComponentId properties remain
 unchanged in the IFC and never supply an identity, tag, or validation requirement.
-R11: Blocking errors are `duplicate-unique-tag` within one IFC
-/ `duplicate-excel-tag` (`Tag “{tag}” appears in {n} Excel rows.`) /
-`blank-excel-tag` (`{n} Excel row(s) have a blank tag.`). Warnings
-(non-blocking): `unassigned-excel-tags` (`{n} Excel system tag(s) are
+R11: Duplicate nonblank unique tags within one IFC block export.
+All workbook issues are advisory, including `duplicate-excel-tag`,
+`blank-excel-tag`, `unassigned-excel-tags` (`{n} Excel system tag(s) are
 not assigned to IFC elements.`) / `ifc-tags-missing-from-excel`
 (`{n} IFC tray system(s) are missing from Excel.`, only checked when
 Excel list non-empty). Counts: `ifcTags` = unique systems,

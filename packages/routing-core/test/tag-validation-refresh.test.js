@@ -54,6 +54,13 @@ test('open validation follows clear, undo, redo and correction after rejected du
   assert.equal(api.findByUniqueTag('AT1.01.02').localId, 2);
   assert.equal(dom.tagValidationIssues.children.length, 1);
   assert.equal(dom.tagValidationIssues.children[0].className, 'validation-success');
+  ctx.selectedExcelIdColumn = 'SystemTag';
+  ctx.excelData = ['OTHER',' other ','  '].map(SystemTag => ({SystemTag}));
+  const exportCheck = panel.runTagValidation({open:false});
+  assert.equal(exportCheck.valid, true);
+  assert.equal(badge(), 'Warnings');
+  assert.ok(dom.tagValidationIssues.children.every(item => item.className === 'validation-warning'));
+  ctx.selectedExcelIdColumn = '';
   bar.undoLast();
   bar.undoLast();
   assert.equal(badge(), 'Blocked');

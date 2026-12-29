@@ -232,7 +232,7 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     const b = {...a,localId:2,componentId:'legacy',elementTag:'at8.01.03'};
     assert.equal(validateTrayTags(validateTagIntegrity,[a,{...b,modelId:'b'}],[]).valid,true);
     assert.equal(validateTrayTags(validateTagIntegrity,[a,b],[]).errors[0].code,'duplicate-unique-tag');
-    assert.equal(validateTrayTags(validateTagIntegrity,[a],[{tag:''}]).valid,false);
+    assert.equal(validateTrayTags(validateTagIntegrity,[a],[{tag:''}]).valid,true);
     assert.equal(a.componentId,'');
   });
 

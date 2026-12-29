@@ -3,7 +3,7 @@
   "feature": "validator",
   "source": "legacy/src/ifc/tag-validator.js (tests: legacy/packages/routing-core/test/tag-validator.test.js)",
   "units": "metres (validation is unit-free)",
-  "notes": "Case-insensitive integrity checks: duplicate nonblank engineering tags (errors), duplicate/blank Excel tags (errors), unassigned Excel tags and IFC tags missing from Excel (non-blocking warnings). System tags repeat across elements; blank engineering tags are valid.",
+  "notes": "Case-insensitive integrity checks: duplicate nonblank engineering tags (errors), duplicate/blank Excel tags (warnings), unassigned Excel tags and IFC tags missing from Excel (non-blocking warnings). System tags repeat across elements; blank engineering tags are valid.",
   "cases": [
     {
       "id": "accept-unique-matched",
@@ -30,8 +30,8 @@
       },
       "expected": {
         "valid": false,
-        "errorCodes": ["duplicate-unique-tag", "duplicate-excel-tag", "blank-excel-tag"],
-        "counts": { "ifcTags": 1, "excelTags": 3, "matchedTags": 2, "errors": 3, "warnings": 0 }
+        "errorCodes": ["duplicate-unique-tag"], "warningCodes": ["duplicate-excel-tag", "blank-excel-tag"],
+        "counts": { "ifcTags": 1, "excelTags": 3, "matchedTags": 2, "errors": 1, "warnings": 2 }
       }
     },
     {

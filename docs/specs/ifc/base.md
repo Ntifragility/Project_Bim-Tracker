@@ -90,7 +90,7 @@ matches only `IFCPROPERTYSINGLEVALUE` with a quoted-string value, and follows
 R9: Read CCP_Tag_Unico first, including explicit clears. Only use ElementTag
 when the canonical property is absent. Preserve imported ComponentId as opaque metadata.
 R10: System tags may repeat. Nonblank engineering tags within one IFC must
-not; blank Excel tags and duplicates are errors; unmatched Excel/IFC tags
+not; blank and duplicate Excel tags are warnings; unmatched Excel/IFC tags
 are warnings (legacy `tag-validator.js` parity, tray `validator.json`).
 R11: `parse_conduit_overlay` (new build, no legacy parity): one
 `IFCANNOTATION` + its `Pset_ConduitRun` → one `OverlayRun`; resolves the
