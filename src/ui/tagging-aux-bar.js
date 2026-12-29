@@ -69,7 +69,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   host.id = 'tray-tagging-aux-bar';
   host.style.cssText =
     'position:fixed;top:154px;left:50%;transform:translateX(-50%);z-index:120;' +
-    'display:none;flex-direction:column;gap:4px;max-width:calc(100vw - 16px);' +
+    'display:none;flex-direction:column;gap:4px;box-sizing:border-box;max-width:calc(100vw - 16px);' +
     'background:rgba(15,23,42,0.96);color:#e2e8f0;border:1px solid #38bdf8;' +
     'border-radius:8px;padding:6px 10px;font:12px/1.3 system-ui,-apple-system,sans-serif;' +
     'box-shadow:0 12px 32px rgba(0,0,0,0.55);backdrop-filter:blur(8px);';
@@ -124,6 +124,18 @@ export function initTaggingAuxBar(ctx, dom, api) {
     if (d === digits) opt.selected = true;
     digitsSelect.appendChild(opt);
   }
+
+  const systemInput = document.createElement('input');
+  systemInput.id = 'tray-sequential-system-tag';
+  systemInput.type = 'text';
+  systemInput.placeholder = 'Optional';
+  systemInput.autocomplete = 'off';
+  systemInput.title = 'Fill empty system tags only. Leave blank to keep systems unchanged.';
+  systemInput.style.cssText = prefixInput.style.cssText + 'flex-shrink:0;';
+  const systemLabel = document.createElement('label');
+  systemLabel.htmlFor = systemInput.id;
+  systemLabel.textContent = 'SYSTEM TAG';
+  systemLabel.style.cssText = 'font-size:11px;color:#cbd5e1;white-space:nowrap;';
 
   const nextPreview = document.createElement('span');
   nextPreview.style.cssText =
@@ -215,6 +227,8 @@ export function initTaggingAuxBar(ctx, dom, api) {
     mkLabel('Next #:'),
     startInput,
     digitsSelect,
+    systemLabel,
+    systemInput,
     nextPreview,
     btnClickMode,
     btnLabelsToggle,
@@ -390,6 +404,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   );
 
   const statusLine = document.createElement('div');
+  statusLine.setAttribute('role', 'status');
   statusLine.style.cssText = 'font-size:11px;color:#94a3b8;display:flex;justify-content:space-between;gap:12px;';
 
   host.append(row, propsRow, statusLine);
@@ -438,7 +453,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     });
     nextPreview.textContent = prefix.trim()
       ? `Next: ${formatSequentialTag(prefix, nextSeq, digits)}`
-      : 'Enter prefix';
+      : systemInput.value.trim() ? 'System only' : 'Enter prefix';
 
     btnClickMode.textContent = clickToTagActive ? 'Click: ON' : 'Click: OFF';
     btnClickMode.style.background = clickToTagActive ? '#16a34a' : '#1e293b';
@@ -453,7 +468,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
     const selCount = getSelectedCount();
     btnTagSelected.textContent = `Tag Sel (${selCount})`;
-    btnTagSelected.disabled = selCount === 0 || !prefix.trim();
+    btnTagSelected.disabled = selCount === 0 || (!prefix.trim() && !systemInput.value.trim());
     btnTagSelected.style.opacity = btnTagSelected.disabled ? '0.5' : '1';
 
     const selTaggedCount = getSelectedTaggedEntries().length;
@@ -570,58 +585,67 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   function commitElements(selection) {
     if (!selection?.length) return false;
-    // Only the current unique tag protects an element. A gap in the
-    // sequence, a previous clear or a populated system cannot change that.
-    const { free: elements, tags } = splitTagged(selection, el =>
-      api.getEffectiveElementRecord?.(el.modelId, el.localId)
-        ?? ctx.tagAssignments.get(getAssignmentKey(el.modelId, el.localId)) ?? el);
-    if (!elements.length) {
-      alreadyTagged(tags.length === 1 ? tags[0] : tags.length + ' skipped');
-      return false;
-    }
-    const result = allocateSequentialTags({
-      elements,
-      prefix,
-      startSequence: currentSeq,
-      digits,
-      existingTags: getAllExistingTagStrings(),
-    });
-    if (!result.valid) {
-      statusText = result.error || 'Could not generate sequential tags.';
+    const system = systemInput.value.trim();
+    if (!prefix.trim() && !system) {
+      statusText = 'Enter a fixed prefix or a system tag.';
       syncUi();
       return false;
     }
 
-    if (api.rejectTagConflict?.(result.assignments)) return false;
-    redoStack.length = 0;
-
-    const snapshotEntries = [];
-    for (const assignment of result.assignments) {
-      const key = getAssignmentKey(assignment.modelId, assignment.localId);
-      const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
-      const base = api.getEffectiveElementRecord?.(assignment.modelId, assignment.localId) || prev;
-      const autoEscAcc = deriveEscAccFromUniqueTag(assignment.elementTag || '');
-      const applied = {
-        ...assignment,
-        systemTag: base?.systemTag ?? assignment.systemTag ?? '',
-        delete: false,
-        plano: base?.plano || '',
-        rev: base?.rev || '',
-        subTipo: base?.subTipo || '',
-        escAcc: base?.escAcc ?? autoEscAcc ?? '',
-        tension: base?.tension || '',
-        tipoMaterial: base?.tipoMaterial || '',
-        excelRowIndex: ctx.selectedExcelRowIndex,
-      };
-      snapshotEntries.push({
-        key,
-        modelId: assignment.modelId,
-        localId: assignment.localId,
-        previous: prev,
-        applied,
-      });
-      ctx.tagAssignments.set(key, applied);
+    // Read once per element. Both field checks use the same pre-edit snapshot.
+    const rows = new Map();
+    for (const el of selection) {
+      const key = getAssignmentKey(el.modelId, el.localId);
+      if (rows.has(key)) continue;
+      const previous = ctx.tagAssignments.get(key) ?? null;
+      const base = api.getEffectiveElementRecord?.(el.modelId, el.localId) ?? previous ?? el;
+      rows.set(key, {key, el, previous, base});
     }
+    const ordered = [...rows.values()];
+    const empty = {free: [], tags: []};
+    const unique = prefix.trim() ? splitTagged(ordered, row => row.base) : empty;
+    const systems = system ? splitTagged(ordered, row => row.base, 'systemTag') : empty;
+    const protectedFields = [];
+    if (unique.tags.length) protectedFields.push(unique.tags.length + ' unique');
+    if (systems.tags.length) protectedFields.push(systems.tags.length + ' system');
+    if (!unique.free.length && !systems.free.length) {
+      alreadyTagged(system ? protectedFields.join(', ') :
+        unique.tags.length === 1 ? unique.tags[0] : unique.tags.length + ' skipped');
+      return false;
+    }
+
+    const result = unique.free.length ? allocateSequentialTags({
+      elements: unique.free.map(row => row.el),
+      prefix, startSequence: currentSeq, digits,
+      existingTags: getAllExistingTagStrings(),
+    }) : {valid: true, assignments: [], nextSequence: currentSeq};
+    if (!result.valid) {
+      statusText = result.error;
+      syncUi();
+      return false;
+    }
+    if (result.assignments.length && api.rejectTagConflict?.(result.assignments)) return false;
+    result.assignments.forEach((assignment, i) => { unique.free[i].generated = assignment; });
+    for (const row of systems.free) row.fillSystem = true;
+
+    // A combined assignment is a single undoable edit, even in a mixed selection.
+    const snapshotEntries = [];
+    for (const {key, el, previous, base, generated, fillSystem} of ordered) {
+      if (!generated && !fillSystem) continue;
+      const patch = {};
+      if (generated) patch.elementTag = generated.elementTag;
+      if (fillSystem) patch.systemTag = system;
+      const applied = patchRecord(el, {...previous, ...base}, patch);
+      if (generated) {
+        applied.sequenceNumber = generated.sequenceNumber;
+        applied.schemeVersion = generated.schemeVersion;
+        applied.escAcc ??= deriveEscAccFromUniqueTag(generated.elementTag) ?? '';
+        applied.excelRowIndex = ctx.selectedExcelRowIndex;
+      }
+      snapshotEntries.push({key, modelId: el.modelId, localId: el.localId, previous, applied});
+    }
+    redoStack.length = 0;
+    for (const {key, applied} of snapshotEntries) ctx.tagAssignments.set(key, applied);
     undoStack.push({ prevSeq: currentSeq, nextSeq: result.nextSequence, entries: snapshotEntries });
     if (undoStack.length > 50) undoStack.shift();
 
@@ -629,13 +653,20 @@ export function initTaggingAuxBar(ctx, dom, api) {
     startInput.value = String(currentSeq);
     savePattern({ prefix, start: currentSeq, digits });
 
-    const firstTag = result.assignments[0].elementTag;
-    const lastTag = result.assignments[result.assignments.length - 1].elementTag;
-    statusText = result.assignments.length === 1
-      ? `Tagged #${result.assignments[0].localId} → ${firstTag}`
-      : `Tagged ${result.assignments.length} elements (${firstTag} → ${lastTag})`;
-
-    if (tags.length) statusText = 'Already tagged · ' + tags.length + ' skipped · ' + elements.length + ' newly tagged';
+    if (system) {
+      const summary = [];
+      if (protectedFields.length) summary.push('Already tagged · ' + protectedFields.join(', ') + ' skipped');
+      if (unique.free.length) summary.push(unique.free.length + ' unique assigned');
+      if (systems.free.length) summary.push('System ' + system + ' assigned to ' + systems.free.length);
+      statusText = summary.join(' · ');
+    } else if (unique.tags.length) {
+      statusText = 'Already tagged · ' + unique.tags.length + ' skipped · ' + unique.free.length + ' newly tagged';
+    } else {
+      const first = result.assignments[0];
+      statusText = result.assignments.length === 1
+        ? 'Tagged #' + first.localId + ' → ' + first.elementTag
+        : 'Tagged ' + result.assignments.length + ' elements (' + first.elementTag + ' → ' + result.assignments.at(-1).elementTag + ')';
+    }
     commitProjection({ clearSelectionWhenHidden: true });
     return true;
   }
@@ -925,8 +956,14 @@ export function initTaggingAuxBar(ctx, dom, api) {
   }
 
   // Input handlers
+  systemInput.addEventListener('input', syncUi);
   prefixInput.addEventListener('input', () => {
     prefix = prefixInput.value;
+    if (!prefix.trim()) {
+      // Switching to system-only mode must not reset the unique-tag counter.
+      syncUi();
+      return;
+    }
     // Automatically start a new prefix at its first available sequence (e.g., 01)
     // so changing prefix never skips 01 due to a previous sequence's counter.
     currentSeq = getNextAvailableSequence({

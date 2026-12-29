@@ -202,3 +202,75 @@ test('batch preview skips populated unique tags and apply retains the latest sys
   assert.equal(api.getEffectiveElementRecord('M',1).systemTag,'');
   assert.equal(ctx.tagAssignments.size,1);
 });
+
+test('sequential toolbar fills requested fields independently with one undo and no wasted numbers', async t => {
+  const oldDocument = globalThis.document;
+  const oldWindow = globalThis.window;
+  t.after(() => { globalThis.document = oldDocument; globalThis.window = oldWindow; });
+  globalThis.document = { createElement: node, getElementById: () => null, body: node(), addEventListener() {} };
+  globalThis.window = node();
+  const rows = [
+    {localId:1,elementTag:'AT8.01.03',systemTag:'',sequenceNumber:'03'},
+    {localId:2,elementTag:'',systemTag:'KEEP'},
+    {localId:3,elementTag:'   ',systemTag:'  '},
+    {localId:4,elementTag:'FIXED',systemTag:'KEEP'},
+    {localId:5,elementTag:'',systemTag:''},
+    {localId:6,elementTag:'',systemTag:''},
+  ].map(el => ({...el,modelId:'M',plano:'P1'}));
+  const model = {model:{modelId:'M'},existingProjectTags:new Map(rows.map(el => [el.localId,el]))};
+  const ctx = {loadedModels:[model],tagAssignments:new Map()};
+  const dom = new Proxy({}, {get:(obj,key) => obj[key] ??= node()});
+  const api = {findLoadedModelEntry:()=>model, getSelectedModelIdMap:()=>({M:[1,2,3,4]}),
+    getCurrentSelectionElements:async()=>rows.slice(0,4)};
+  initTaggingPanel(ctx,dom,api);
+  api.updateTagAssignmentUi = () => {};
+  const bar = initTaggingAuxBar(ctx,dom,api);
+  bar.open({clickMode:true});
+  bar.applyPattern({prefix:'AT8.01.',start:1,digits:2});
+  const host = document.body.children.find(el=>el.id==='tray-tagging-aux-bar');
+  const controls = host.children[0].children;
+  const system = controls.find(el=>el.id==='tray-sequential-system-tag');
+  const button = controls.find(el=>el.textContent?.startsWith('Tag Sel'));
+  const prefix = controls.find(el=>el.placeholder==='CT01.01.');
+  const status = host.children.at(-1);
+  const record = id => api.getEffectiveElementRecord('M',id);
+  assert.equal(system.value,'');
+  system.value='  AT8  ';
+  system.input();
+  await button.click();
+  assert.match(status.textContent,/Already tagged/);
+  assert.equal(ctx.tagAssignments.size,3);
+  assert.deepEqual(rows.slice(0,4).map(({localId})=>[record(localId).elementTag,record(localId).systemTag]),
+    [['AT8.01.03','AT8'],['AT8.01.01','KEEP'],['AT8.01.02','AT8'],['FIXED','KEEP']]);
+  assert.equal(record(1).sequenceNumber,'03');
+  assert.equal(record(3).plano,'P1');
+  assert.equal(bar.getPattern().start,3);
+  bar.undoLast();
+  assert.equal(ctx.tagAssignments.size,0);
+  assert.equal(bar.getPattern().start,1);
+  bar.redoLast();
+  assert.equal(record(3).systemTag,'AT8');
+  assert.equal(bar.getPattern().start,3);
+  bar.onElementSelected(rows[3]);
+  assert.match(status.textContent,/Already tagged/);
+  assert.equal(bar.getPattern().start,3);
+  system.value='   ';
+  bar.onElementSelected(rows[4]);
+  assert.equal(record(5).elementTag,'AT8.01.04');
+  assert.equal(record(5).systemTag,'');
+  system.value='NEW';
+  bar.onElementSelected(rows[4]);
+  assert.equal(record(5).systemTag,'NEW');
+  assert.equal(record(5).elementTag,'AT8.01.04');
+  assert.equal(bar.getPattern().start,5);
+  assert.match(status.textContent,/Already tagged/);
+  prefix.value='';
+  prefix.input();
+  system.input();
+  const start = bar.getPattern().start;
+  assert.equal(start,5);
+  bar.onElementSelected(rows[5]);
+  assert.equal(record(6).elementTag,'');
+  assert.equal(record(6).systemTag,'NEW');
+  assert.equal(bar.getPattern().start,start);
+});

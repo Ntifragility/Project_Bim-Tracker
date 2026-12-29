@@ -161,6 +161,11 @@ skips occupied numbers. **Assign System Tag** fills only empty SystemTag fields.
 Automatic assignment reports **Already tagged** for occupied target fields,
 even if the other field is empty. Whitespace alone counts as empty.
 
+In the sequential toolbar, enter an optional **SYSTEM TAG** for Click-to-Tag
+or Tag Selected. A blank system input leaves system membership unchanged.
+A blank Fixed prefix with a system value fills only empty system tags.
+Only newly assigned unique tags consume numbers. Undo restores both fields together.
+
 Use Properties to intentionally replace a value. Removing or renaming a system
 preserves unique tags. Clearing a unique tag preserves system membership.
 
