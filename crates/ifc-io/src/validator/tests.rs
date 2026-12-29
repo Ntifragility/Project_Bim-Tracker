@@ -2,11 +2,11 @@
 
 use super::*;
 
-fn el(local_id: u64, system_tag: &str, component_id: &str) -> ValidatedElement {
+fn el(local_id: u64, system_tag: &str, element_tag: &str) -> ValidatedElement {
     ValidatedElement {
         local_id,
         system_tag: system_tag.to_string(),
-        component_id: component_id.to_string(),
+        element_tag: element_tag.to_string(),
     }
 }
 
@@ -38,15 +38,11 @@ fn validator_duplicates_and_blanks() {
         &[xl(2, "CT-001"), xl(3, " ct-001 "), xl(4, " ")],
     );
     assert!(!r.valid);
-    let mut codes: Vec<&str> = r.errors.iter().map(|e| e.code).collect();
-    codes.sort();
+    assert_eq!(r.errors.len(), 1);
+    assert_eq!(r.errors[0].code, "duplicate-unique-tag");
     assert_eq!(
-        codes,
-        vec![
-            "blank-excel-tag",
-            "duplicate-component-id",
-            "duplicate-excel-tag"
-        ]
+        r.warnings.iter().map(|w| w.code).collect::<Vec<_>>(),
+        vec!["duplicate-excel-tag", "blank-excel-tag"]
     );
 }
 
@@ -59,15 +55,15 @@ fn validator_duplicate_component_message() {
         ],
         &[xl(2, "CT-001")],
     );
-    assert_eq!(r.errors[0].code, "duplicate-component-id");
+    assert_eq!(r.errors[0].code, "duplicate-unique-tag");
     assert!(r.errors[0].message.contains("used by 2 IFC elements"));
 }
 
 #[test]
-fn validator_missing_component_id() {
+fn validator_missing_element_tag() {
     let r = validate_tag_integrity(&[el(1, "SYS", "")], &[]);
-    assert!(!r.valid);
-    assert!(r.errors.iter().any(|e| e.code == "missing-component-id"));
+    assert!(r.valid);
+    assert!(r.errors.is_empty());
 }
 
 #[test]
@@ -91,4 +87,15 @@ fn validator_no_excel_ok() {
     assert!(r.valid && r.warnings.is_empty());
     let r = validate_tag_integrity(&[], &[]);
     assert!(r.valid);
+}
+
+#[test]
+fn excel_issues_only_warn() {
+    let r = validate_tag_integrity(
+        &[el(1, "AT8", "AT8.01.03")],
+        &[xl(2, "X"), xl(3, " x "), xl(4, " ")],
+    );
+    assert!(r.valid);
+    assert!(r.errors.is_empty());
+    assert_eq!(r.warnings.len(), 4);
 }

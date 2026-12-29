@@ -1,4 +1,4 @@
-import { effectiveUniqueTag, tagConflicts } from '../tagging/tag-integrity.js';
+import { effectiveUniqueTag, tagConflicts, validateTrayTags } from '../tagging/tag-integrity.js';
 import { retainedProperties } from '../tagging/property-patch.js';
 // Tagging workbench for the tray viewer.
 //
@@ -11,7 +11,8 @@ import { retainedProperties } from '../tagging/property-patch.js';
 // builds a `summaryRows` value that the monolith never defined
 // (`ReferenceError` at click time, identical in `legacy/src/main.js`).
 
-import { getAssignmentKey, requestTagReplacement } from './helpers.js';
+import { splitTagged } from '../tagging/family-filter.js';
+import { getAssignmentKey } from './helpers.js';
 // Tagging/classifier/validator fns come from `api.trayBackends.tagging`
 // (src/backend.js factory: JS default, ?tagging=wasm opt-in). The static
 // imports below are the JS fallback for unit tests that call
@@ -167,13 +168,9 @@ export function initTaggingPanel(ctx, dom, api) {
     return elements;
   }
 
-  function getEffectiveAssignmentForElement(element) {
-    const key = getAssignmentKey(element.modelId, element.localId);
-    return api.getEffectiveTaggedElements().find((item) => getAssignmentKey(item.modelId, item.localId) === key) || null;
-  }
-
   function clearBatchPreview(message = '') {
     ctx.batchPreviewElements = [];
+    ctx.batchSkippedTags = 0;
     ctx.batchPreviewAssignments = [];
     dom.batchPreviewList.innerHTML = '';
     dom.batchPreviewPanel.hidden = true;
@@ -237,7 +234,15 @@ export function initTaggingPanel(ctx, dom, api) {
 
   async function generateBatchPreview(elements) {
     const requestedKind = dom.batchElementKind.value;
-    const classified = elements.map((element) => {
+    const {free, tags} = splitTagged(elements, el => getEffectiveElementRecord(el) ?? el);
+    if (!free.length) {
+      clearBatchPreview();
+      setBatchStatus('Already tagged · ' + tags.length + ' skipped', 'warning');
+      return false;
+    }
+    ctx.batchPreviewElements = free;
+    ctx.batchSkippedTags = (ctx.batchSkippedTags || 0) + tags.length;
+    const classified = free.map((element) => {
       if (requestedKind !== 'auto') {
         return { ...element, resolvedKind: requestedKind, classificationMethod: 'manual', classificationConfidence: 1 };
       }
@@ -283,11 +288,12 @@ export function initTaggingPanel(ctx, dom, api) {
     ctx.batchPreviewAssignments = classified.map((element) => {
       const key = getAssignmentKey(element.modelId, element.localId);
       const generated = generatedByKey.get(key);
-      const previousAssignment = getEffectiveAssignmentForElement(element);
-      const previousTag = previousAssignment?.componentId || element.ifcTag || '';
-      const conflict = Boolean(previousTag && previousTag.toLowerCase() !== generated.componentId.toLowerCase());
+      const previousAssignment = getEffectiveElementRecord(element);
+      const previousTag = previousAssignment?.elementTag || element.ifcTag || '';
+      const conflict = Boolean(previousTag && previousTag.toLowerCase() !== generated.elementTag.toLowerCase());
       return {
         ...generated,
+        systemTag: previousAssignment?.systemTag ?? element.systemTag ?? '',
         classificationMethod: element.classificationMethod,
         classificationConfidence: element.classificationConfidence,
         originalIfcTag: element.ifcTag || '',
@@ -299,7 +305,9 @@ export function initTaggingPanel(ctx, dom, api) {
     renderBatchPreview();
     const conflictCount = ctx.batchPreviewAssignments.filter((item) => item.conflict).length;
     setBatchStatus(
-      conflictCount
+      ctx.batchSkippedTags
+        ? 'Already tagged · ' + ctx.batchSkippedTags + ' skipped · ' + free.length + ' ready'
+        : conflictCount
         ? `Preview ready with ${conflictCount} existing assignment conflict${conflictCount === 1 ? '' : 's'}.`
         : `${ctx.batchPreviewAssignments.length} tag${ctx.batchPreviewAssignments.length === 1 ? '' : 's'} ready to apply in the displayed order.`,
       conflictCount ? 'warning' : 'success',
@@ -311,20 +319,22 @@ export function initTaggingPanel(ctx, dom, api) {
     return String(name || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
   }
 
-  function isComponentIdColumn(name = ctx.selectedExcelIdColumn) {
-    return ['elementtag', 'componentid', 'componenttag', 'pieceid'].includes(normalizeColumnName(name));
+  function isUniqueTagColumn(name = ctx.selectedExcelIdColumn) {
+    return ['ccptagunico', 'tagunico', 'uniquetag', 'elementtag'].includes(normalizeColumnName(name));
   }
 
   function isSystemTagColumn(name = ctx.selectedExcelIdColumn) {
     return ['systemtag', 'tag', 'traytag'].includes(normalizeColumnName(name));
   }
 
-  function findComponentById(componentId) {
-    const normalizedId = String(componentId || '').trim().toLowerCase();
+  function findByUniqueTag(uniqueTag) {
+    const normalizedId = String(uniqueTag || '').trim().toLowerCase();
     if (!normalizedId) return null;
-    return api.getEffectiveTaggedElements().find(
-      (element) => element.componentId?.trim().toLowerCase() === normalizedId,
-    ) || null;
+    const matches = api.getEffectiveTaggedElements().filter(
+      element => element.elementTag?.trim().toLowerCase() === normalizedId,
+    );
+    // A tag may be reused in another IFC. Never pick an arbitrary model.
+    return matches.length === 1 ? matches[0] : null;
   }
 
   function getEffectiveElementRecord(elementOrModelId, maybeLocalId) {
@@ -362,7 +372,6 @@ export function initTaggingPanel(ctx, dom, api) {
         name: pending.name || existing?.name || '',
         systemTag: '',
         elementTag: '',
-        componentId: '',
         elementKind: '',
         typeCode: '',
         sequenceNumber: '',
@@ -384,12 +393,6 @@ export function initTaggingPanel(ctx, dom, api) {
     // The IFC reader resolves CCP_Tag_Unico and legacy ElementTag into elementTag.
     // An explicit clear is authoritative even when ComponentId survives.
     const elementTag = effectiveUniqueTag(existing, pending);
-    const componentId =
-      pending?.componentId !== undefined
-        ? pending.componentId
-        : (pending?.elementTag !== undefined
-            ? pending.elementTag
-            : (existing?.componentId || existing?.elementTag || ''));
 
     const rawEscAcc = pending?.escAcc !== undefined ? pending.escAcc : (existing?.escAcc || '');
     const autoEscAcc = elementTag.includes('.02.')
@@ -407,7 +410,6 @@ export function initTaggingPanel(ctx, dom, api) {
       name: pick(pending?.name, existing?.name),
       systemTag: pending?.systemTag !== undefined ? pending.systemTag : (existing?.systemTag || ''),
       elementTag,
-      componentId,
       elementKind: pending?.elementKind ?? existing?.elementKind ?? '',
       typeCode: pending?.typeCode ?? existing?.typeCode ?? '',
       sequenceNumber: pending?.sequenceNumber !== undefined ? pending.sequenceNumber : (existing?.sequenceNumber || ''),
@@ -447,7 +449,6 @@ export function initTaggingPanel(ctx, dom, api) {
       const hasAny = Boolean(
         String(
           rec.elementTag ||
-          rec.componentId ||
           rec.systemTag ||
           rec.plano ||
           rec.rev ||
@@ -526,27 +527,7 @@ export function initTaggingPanel(ctx, dom, api) {
   };
 
   function runTagValidation({open = true} = {}) {
-    const result = validateTagIntegrity({
-      elements: getEffectiveTaggedElements(),
-      excelTags: getExcelTagsForValidation(),
-    });
-
-    // Missing internal component IDs are advisory for tray exports.
-    result.errors = result.errors.filter(issue => {
-      if (issue.code !== 'missing-component-id') return true;
-      result.warnings.push(issue);
-      return false;
-    });
-    result.counts.warnings = result.warnings.length;
-
-    // Backends may group equal IDs across independent IFCs. Scope collisions here.
-    result.errors = result.errors.filter(e => e.code !== 'duplicate-component-id');
-    for (const items of tagConflicts(getEffectiveTaggedElements())) {
-      const tag = items[0].elementTag;
-      result.errors.push({code:'duplicate-component-id', tag, items, message:'Duplicate UNIQUE TAG · ' + tag});
-    }
-    result.counts.errors = result.errors.length;
-    result.valid = !result.errors.length;
+    const result = validateTrayTags(validateTagIntegrity, getEffectiveTaggedElements(), getExcelTagsForValidation());
     if (open) showReport();
     const tone = !result.valid ? 'error' : result.warnings.length ? 'warning' : 'success';
     dom.tagValidationReport.dataset.tone = tone;
@@ -569,7 +550,7 @@ export function initTaggingPanel(ctx, dom, api) {
 
   function refreshSystemTagSuggestions() {
     const tags = Array.from(new Set(
-      api.getEffectiveTaggedElements().map((element) => element.systemTag).filter(Boolean),
+      api.getAllAnnotatedElements().map((element) => element.systemTag).filter(Boolean),
     )).sort((a, b) => a.localeCompare(b));
     dom.systemTagSuggestions.innerHTML = '';
     for (const tag of tags) {
@@ -604,7 +585,7 @@ export function initTaggingPanel(ctx, dom, api) {
     dom.btnAddTraySelection.disabled = !ctx.selectedIfcElement;
     dom.btnAssignTag.disabled = !selectedTag || selectedElementCount === 0;
     dom.btnHighlightSystem.disabled = !selectedTag || api.findSystemMembers(selectedTag).length === 0;
-    dom.btnUnassignTag.disabled = !assignment;
+    dom.btnUnassignTag.disabled = !ctx.selectedIfcElement || !getEffectiveElementRecord(ctx.selectedIfcElement)?.systemTag;
     dom.btnValidateTags.disabled = ctx.loadedModels.length === 0 || getEffectiveTaggedElements().length === 0;
     dom.btnExportTags.disabled = getEffectiveTaggedElements().length === 0;
     dom.btnExportTaggedIfc.disabled = ctx.tagAssignments.size === 0;
@@ -622,69 +603,26 @@ export function initTaggingPanel(ctx, dom, api) {
     }
   }
 
-  async function assignElementsToSystem(systemTag, selectedElements, options = {}) {
+  async function assignElementsToSystem(systemTag, selectedElements) {
     if (api.selectionConfirmed?.() === false) return false;
-    const revision = ctx.selectionRevision;
-    const normalizedSystemTag = String(systemTag || '').trim();
-    if (!normalizedSystemTag || !selectedElements.length) return false;
-
-    const conflict = selectedElements.find((element) => {
-      const elementAssignment = getAssignmentForElement(element);
-      const currentSystem = elementAssignment?.systemTag ?? getExistingProjectTag(element);
-      return currentSystem && currentSystem.toLowerCase() !== normalizedSystemTag.toLowerCase();
-    });
-    if (conflict && !options.skipConflictPrompt) {
-      const currentSystem = getAssignmentForElement(conflict)?.systemTag ?? getExistingProjectTag(conflict);
-      const confirmed = await requestTagReplacement(dom, conflict.localId, currentSystem, normalizedSystemTag);
-      if (!confirmed || revision !== ctx.selectionRevision) {
-        updateTagAssignmentUi('Tray-system assignment cancelled.', 'warning');
-        return false;
-      }
+    const value = String(systemTag ?? '').trim();
+    if (!value || !selectedElements?.length) return false;
+    const { free, tags } = splitTagged(selectedElements, el => getEffectiveElementRecord(el) ?? el, 'systemTag');
+    const skipped = tags.length ? 'Already tagged · ' + tags.length + ' skipped' : '';
+    if (!free.length) {
+      const message = tags.length === 1 ? 'Already tagged · ' + tags[0] : skipped;
+      api.updateTagAssignmentUi(message, 'warning');
+      api.taggingAuxBar?.setStatusMessage(message);
+      return false;
     }
+    if (!api.setElementsProperties(free, { systemTag: value })) return false;
     invalidateBatchUndo();
-
-    const usedSequences = getEffectiveTaggedElements()
-      .filter((element) => element.systemTag?.toLowerCase() === normalizedSystemTag.toLowerCase())
-      .map((element) => Number.parseInt(element.sequenceNumber, 10))
-      .filter(Number.isFinite);
-    let nextSequence = usedSequences.length ? Math.max(...usedSequences) + 1 : 1;
-
-    const proposed = [];
-    for (const element of selectedElements) {
-      const key = getAssignmentKey(element.modelId, element.localId);
-      const existingAssignment = getAssignmentForElement(element);
-      const sourceAssignment = api.findLoadedModelEntry(element.modelId)?.existingProjectTags?.get(Number(element.localId));
-      const keepSequence = (existingAssignment?.sequenceNumber || sourceAssignment?.sequenceNumber) && (existingAssignment?.systemTag ?? sourceAssignment?.systemTag)?.toLowerCase() === normalizedSystemTag.toLowerCase();
-      const sequenceNumber = keepSequence
-        ? existingAssignment?.sequenceNumber || sourceAssignment?.sequenceNumber
-        : String(nextSequence++).padStart(3, '0');
-      proposed.push({
-        ...element,
-        ...retainedProperties(getEffectiveElementRecord(element)),
-        systemTag: normalizedSystemTag,
-        elementTag: `${normalizedSystemTag}-C${sequenceNumber}`,
-        componentId: `${normalizedSystemTag}-C${sequenceNumber}`,
-        sequenceNumber,
-        excelRowIndex: ctx.selectedExcelRowIndex,
-      });
-    }
-    if (api.rejectTagConflict?.(proposed)) return false;
-    for (const element of proposed) {
-      ctx.tagAssignments.set(getAssignmentKey(element.modelId, element.localId), element);
-      if (ctx.selectedIfcElement?.modelId === element.modelId && Number(ctx.selectedIfcElement.localId) === Number(element.localId)) {
-        api.syncProjectTagPropertyGroup(api.findLoadedModelEntry(element.modelId)?.model || ctx.activeModel, element.localId);
-      }
-    }
-
-    ctx.selectedTraySystemTag = normalizedSystemTag;
-    dom.systemTagInput.value = normalizedSystemTag;
+    ctx.selectedTraySystemTag = value;
+    dom.systemTagInput.value = value;
     ctx.traySelection.clear();
-    api.renderExcelTable();
-    refreshValidationReportIfOpen();
-    updateTagAssignmentUi(
-      options.message || `Successfully assigned tray system "${normalizedSystemTag}" to ${selectedElements.length} element${selectedElements.length === 1 ? '' : 's'}.`,
-      'success',
-    );
+    const message = [skipped, 'Assigned system ' + value + ' to ' + free.length].filter(Boolean).join(' · ');
+    api.updateTagAssignmentUi(message, tags.length ? 'warning' : 'success');
+    api.taggingAuxBar?.setStatusMessage(message);
     return true;
   }
 
@@ -715,6 +653,7 @@ export function initTaggingPanel(ctx, dom, api) {
         clearBatchPreview('Select one or more IFC elements to begin.');
         return;
       }
+      ctx.batchSkippedTags = 0;
       ctx.batchPreviewElements = elements;
       await generateBatchPreview(ctx.batchPreviewElements);
     });
@@ -727,6 +666,12 @@ export function initTaggingPanel(ctx, dom, api) {
     dom.btnApplyBatchTags?.addEventListener('click', () => {
       if (api.selectionConfirmed?.() === false) return;
       if (!ctx.batchPreviewAssignments.length) return;
+      const occupied = splitTagged(ctx.batchPreviewAssignments, el => getEffectiveElementRecord(el)).tags;
+      if (occupied.length) {
+        clearBatchPreview();
+        setBatchStatus('Already tagged · Selection changed. Preview again.', 'warning');
+        return;
+      }
       const conflicts = ctx.batchPreviewAssignments.filter((item) => item.conflict);
       if (conflicts.length && !dom.batchReplaceConflicts.checked) {
         setBatchStatus('Confirm replacement of the existing assignments before applying this batch.', 'warning');
@@ -745,26 +690,23 @@ export function initTaggingPanel(ctx, dom, api) {
         const { previousAssignment, previousTag, conflict, ...committed } = assignment;
         ctx.tagAssignments.set(getAssignmentKey(committed.modelId, committed.localId), {
           ...committed,
+          systemTag: getEffectiveElementRecord(committed)?.systemTag ?? committed.systemTag ?? '',
+          delete: false,
           ...retainedProperties(getEffectiveElementRecord(committed)),
           excelRowIndex: ctx.selectedExcelRowIndex,
         });
       }
 
-      const systemTag = ctx.batchPreviewAssignments[0].systemTag;
-      ctx.selectedTraySystemTag = systemTag;
-      dom.systemTagInput.value = systemTag;
+      const skipped = ctx.batchSkippedTags ? 'Already tagged · ' + ctx.batchSkippedTags + ' skipped · ' : '';
       dom.btnUndoBatchTags.disabled = false;
       api.renderExcelTable();
       refreshValidationReportIfOpen();
       if (ctx.selectedIfcElement) api.syncProjectTagPropertyGroup(ctx.activeModel, ctx.selectedIfcElement.localId);
       updateTagAssignmentUi(
-        `Applied ${ctx.batchPreviewAssignments.length} element tag${ctx.batchPreviewAssignments.length === 1 ? '' : 's'} to system “${systemTag}”.`,
+        skipped + 'Applied ' + ctx.batchPreviewAssignments.length + ' unique tags.',
         'success',
       );
-      setBatchStatus(
-        `Applied ${ctx.batchPreviewAssignments.length} tag${ctx.batchPreviewAssignments.length === 1 ? '' : 's'}. You can undo this batch until another batch is applied.`,
-        'success',
-      );
+      setBatchStatus(skipped + 'Applied ' + ctx.batchPreviewAssignments.length + ' unique tags.', 'success');
     });
 
     dom.btnUndoBatchTags?.addEventListener('click', () => {
@@ -832,10 +774,10 @@ export function initTaggingPanel(ctx, dom, api) {
 
     dom.btnUnassignTag?.addEventListener('click', () => {
       if (api.selectionConfirmed?.() === false) return;
-      const assignment = getAssignmentForElement();
-      if (!assignment) return;
+      const assignment = getEffectiveElementRecord(ctx.selectedIfcElement);
+      if (!assignment?.systemTag) return;
       invalidateBatchUndo();
-      api.taggingAuxBar.unassignElements([assignment]);
+      api.setElementsProperties([assignment], { systemTag: '' });
       ctx.selectedExcelRowIndex = assignment.excelRowIndex;
       api.renderExcelTable();
       updateTagAssignmentUi(`Removed “${assignment.systemTag}” from element #${assignment.localId}.`);
@@ -874,8 +816,7 @@ export function initTaggingPanel(ctx, dom, api) {
             IFC_GlobalId: assignment.globalId || identity.globalId || '',
             Local_ID: assignment.localId,
             SystemTag: assignment.systemTag,
-            ElementTag: assignment.elementTag || assignment.componentId,
-            ComponentId: assignment.componentId,
+            CCP_Tag_Unico: assignment.elementTag ?? '',
             ElementKind: assignment.elementKind || '',
             TypeCode: assignment.typeCode || '',
             SequenceNumber: assignment.sequenceNumber,
@@ -921,6 +862,7 @@ export function initTaggingPanel(ctx, dom, api) {
       api.refreshRibbon?.();
       return false;
     }
+    ctx.batchSkippedTags = 0;
     ctx.batchPreviewElements = elements;
     const ok = await generateBatchPreview(ctx.batchPreviewElements);
     api.refreshRibbon?.();
@@ -1000,9 +942,9 @@ export function initTaggingPanel(ctx, dom, api) {
   api.refreshValidationReportIfOpen = refreshValidationReportIfOpen;
   api.refreshSystemTagSuggestions = refreshSystemTagSuggestions;
   api.updateTagAssignmentUi = updateTagAssignmentUi;
-  api.isComponentIdColumn = isComponentIdColumn;
+  api.isUniqueTagColumn = isUniqueTagColumn;
   api.isSystemTagColumn = isSystemTagColumn;
-  api.findComponentById = findComponentById;
+  api.findByUniqueTag = findByUniqueTag;
 
   return {
     getAssignmentForElement,

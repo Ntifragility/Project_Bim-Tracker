@@ -21,7 +21,7 @@ test('exact model and element selection required', () => {
   assert.ok(!sameSelection(rows.slice(0,2), { M: new Set([1]), N: new Set([2]) }));
 });
 test('Tag Sel skips assigned trays and allows a cleared assignment', () => {
-  const p = splitTagged(rows, r => [null,{componentId:'A'},{elementTag:'B'},{delete:true,elementTag:'C'}][r.localId-1]);
+  const p = splitTagged(rows, r => [null,{elementTag:'A'},{elementTag:'B'},{delete:true,elementTag:'C'}][r.localId-1]);
   assert.deepEqual(p.free.map(r=>r.localId), [1,4]);
   assert.deepEqual(p.tags, ['A','B']);
 });

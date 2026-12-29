@@ -66,7 +66,7 @@ for (const c of taggingCases) {
             : [{ modelId: 'm', localId: 9 }, { modelId: 'm', localId: 10 }],
           elementKind: 'tray',
           scheme,
-          existingAssignments: [{ componentId: c.input.value }],
+          existingAssignments: [{ elementTag: c.input.value }],
         })), id);
         if (!r) break;
         if (c.expected === null) {
@@ -110,7 +110,7 @@ for (const c of taggingCases) {
             startSequence: String(c.input.scheme.startSequence ?? 1),
             typeCodes: c.input.scheme.typeCodes,
           },
-          existingAssignments: (c.input.existingAssignments ?? []).map((a) => ({ elementTag: a.elementTag ?? '', componentId: a.componentId ?? '' })),
+          existingAssignments: (c.input.existingAssignments ?? []).map((a) => ({ elementTag: a.elementTag ?? ''})),
         };
         const r = jparse(w.tagging_allocate(JSON.stringify(input)), id);
         if (!r) break;
@@ -119,7 +119,7 @@ for (const c of taggingCases) {
         if (good && e.elementTags) good = JSON.stringify(r.assignments.map((a) => a.elementTag)) === JSON.stringify(e.elementTags);
         if (good && e.errorsContains) good = r.errors.some((x) => x.includes(e.errorsContains));
         if (good && e.schemeVersion) good = r.assignments.every((a) => a.schemeVersion === e.schemeVersion);
-        if (good && e.componentIdEqualsElementTag) good = r.assignments.every((a) => a.componentId === a.elementTag);
+        if (good) good = r.assignments.every((a) => !('componentId' in a));
         ok(good, id, `got ${JSON.stringify(r).slice(0, 200)}`);
         break;
       }
@@ -139,7 +139,7 @@ for (const c of validatorCases) {
   const id = `validator.json:${c.id}`;
   try {
     const r = jparse(w.tagging_validate_integrity(JSON.stringify({
-      elements: (c.input.elements ?? []).map((e) => ({ systemTag: e.systemTag ?? '', tag: '', componentId: e.componentId ?? '' })),
+      elements: (c.input.elements ?? []).map((e) => ({ modelId: e.modelId ?? '', systemTag: e.systemTag ?? '', tag: '', elementTag: e.elementTag ?? '' })),
       excelTags: (c.input.excelTags ?? []).map((e) => ({ rowNumber: e.rowNumber ?? 0, tag: e.tag ?? '' })),
     })), id);
     if (!r) continue;
@@ -163,7 +163,7 @@ for (const c of stateCases) {
       case 'effectiveAssignments': {
         const saved = (c.input.saved ?? []).map((s) => ({
           modelId: s.modelId ?? 'm', modelName: '', localId: s.localId ?? s.local_id ?? 0,
-          systemTag: s.systemTag ?? '', elementTag: s.elementTag ?? '', componentId: s.componentId ?? s.elementTag ?? '',
+          systemTag: s.systemTag ?? '', elementTag: s.elementTag ?? '',
           elementKind: 'tray', typeCode: '', sequenceNumber: '', schemeVersion: '2',
           originalIfcTag: '', globalId: '', name: '', ifcType: '',
         }));
@@ -171,7 +171,7 @@ for (const c of stateCases) {
           const a = p.assignment ?? p;
           return { assignment: {
             modelId: a.modelId ?? 'm', localId: a.localId ?? a.local_id ?? 0,
-            systemTag: a.systemTag ?? '', elementTag: a.elementTag ?? '', componentId: a.componentId ?? a.elementTag ?? '',
+            systemTag: a.systemTag ?? '', elementTag: a.elementTag ?? '',
             elementKind: 'tray', typeCode: '', sequenceNumber: '', schemeVersion: '2',
             originalIfcTag: '', delete: a.delete === true,
           } };
@@ -188,7 +188,7 @@ for (const c of stateCases) {
       }
       case 'applyBatch+undoBatch': {
         // Mirror the Rust unit test: two-level batch, snapshot overwrite, undo.
-        const mk = (tag, local) => ({ modelId: 'm', localId: local, systemTag: 'PT1', elementTag: tag, componentId: tag, elementKind: 'tray', typeCode: '01', sequenceNumber: '', schemeVersion: '2', originalIfcTag: '', delete: false });
+        const mk = (tag, local) => ({ modelId: 'm', localId: local, systemTag: 'PT1', elementTag: tag, elementKind: 'tray', typeCode: '01', sequenceNumber: '', schemeVersion: '2', originalIfcTag: '', delete: false });
         let s = jparse(w.state_apply_batch(JSON.stringify({ pending: [], batch: [mk('PT1.01.01', 1), mk('PT1.01.02', 2)] })), id);
         if (!s) break;
         let good = s.pending.length === 2 && s.snapshot.length === 2 && s.snapshot.every((x) => x.previous === null);
@@ -206,7 +206,7 @@ for (const c of stateCases) {
       case 'previewConflict': {
         const effective = (c.input.effective ?? []).map((e) => ({
           modelId: e.modelId ?? 'm', modelName: '', localId: e.localId ?? 0,
-          systemTag: '', elementTag: e.elementTag ?? '', componentId: e.componentId ?? e.elementTag ?? '',
+          systemTag: '', elementTag: e.elementTag ?? '',
           elementKind: 'tray', typeCode: '', sequenceNumber: '', schemeVersion: '2',
           originalIfcTag: '', globalId: '', name: '', ifcType: '', source: 'ifc', wasSaved: false,
         }));
@@ -224,7 +224,7 @@ for (const c of stateCases) {
       case 'buildRegisterRows': {
         const effective = (c.input.effective ?? []).map((e) => ({
           modelId: e.modelId ?? 'm', modelName: `${e.modelId ?? 'm'}.ifc`, localId: e.localId ?? 0,
-          systemTag: e.systemTag ?? '', elementTag: e.elementTag ?? '', componentId: e.elementTag ?? '',
+          systemTag: e.systemTag ?? '', elementTag: e.elementTag ?? '',
           elementKind: 'tray', typeCode: '', sequenceNumber: '', schemeVersion: '2',
           originalIfcTag: '', globalId: '', name: '', ifcType: '', source: e.source ?? 'ifc', wasSaved: false,
         }));
@@ -236,7 +236,7 @@ for (const c of stateCases) {
       case 'buildSummaryRows': {
         const effective = (c.input.effective ?? []).map((e) => ({
           modelId: e.modelId ?? 'm', modelName: `${e.modelId ?? 'm'}.ifc`, localId: e.localId ?? 0,
-          systemTag: e.systemTag ?? '', elementTag: '', componentId: '',
+          systemTag: e.systemTag ?? '', elementTag: '',
           elementKind: e.elementKind ?? 'tray', typeCode: '', sequenceNumber: '', schemeVersion: '2',
           originalIfcTag: '', globalId: '', name: '', ifcType: '', source: e.source ?? 'ifc', wasSaved: false,
         }));

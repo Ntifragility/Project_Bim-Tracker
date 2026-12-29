@@ -188,7 +188,7 @@ export async function exportSelectedElementsAsIndividualIfcs({
       const existing = modelEntry.existingProjectTags?.get(id);
       if (existing) {
         elementMetadataById.set(id, {
-          elementTag: existing.elementTag || existing.componentId || '',
+          elementTag: existing.elementTag || '',
         });
       }
     }
@@ -198,10 +198,10 @@ export async function exportSelectedElementsAsIndividualIfcs({
     );
     for (const a of matchingAssignments) {
       const id = Number(a.localId);
-      if (a.delete) {
+      if (a.delete || a.elementTag === '') {
         elementMetadataById.delete(id);
-      } else if (a.elementTag || a.componentId) {
-        elementMetadataById.set(id, { elementTag: a.elementTag || a.componentId });
+      } else if (a.elementTag) {
+        elementMetadataById.set(id, { elementTag: a.elementTag });
       }
     }
 

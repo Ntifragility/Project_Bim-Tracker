@@ -38,7 +38,7 @@ describe('tray/tag-sync golden vectors (spec/vectors/tray/supabase-sync.json)', 
     const index = buildUniqueTagIndex([
       { modelId: 'm1', localId: 1, elementTag: 'CT01.01.05' },
       { modelId: 'm1', localId: 2, elementTag: ' ct01.01.05 ' },
-      { modelId: 'm2', localId: 9, componentId: 'CT01.01.05' },
+      { modelId: 'm2', localId: 9, elementTag: 'CT01.01.05' },
       { modelId: 'm1', localId: 3, elementTag: '' },
     ]);
     assert.equal(index.size, 1);

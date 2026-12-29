@@ -60,6 +60,24 @@ const POSITIVE_TRAY_CLASSES = new Set([
   'IFCCABLEFITTING',
 ]);
 
+// Only a read may probe a generic part. Membership must be independently
+// proven by a row for this source and exact GlobalId before reconciliation.
+export function canProbeRegistryPart(el) {
+  return String(el.ifcClass).trim().toUpperCase() === 'IFCBUILDINGELEMENTPART'
+    && isValidIfcGlobalId(el.globalId);
+}
+
+function resolvePullScope(candidates, rows, sourceModelId) {
+  const registered = new Set(rows.filter(row => row && sourceModelId &&
+    (row.sourceModelId ?? row.source_model_id) === sourceModelId
+  ).map(row => row.ifcGlobalId ?? row.ifc_global_id));
+  return candidates.filter(Boolean).flatMap(el => {
+    if (isEligibleTrayElement(el)) return [el];
+    if (!canProbeRegistryPart(el) || !registered.has(el.globalId)) return [];
+    return [{ ...el, registryMembershipConfirmed: true }];
+  });
+}
+
 const TRAY_PART_MARKER_RE = /cable\s*tray|bandeja|ladder|escalerilla|\btray\b/i;
 
 /**
@@ -90,7 +108,7 @@ export function isEligibleTrayElement(el = null) {
  * mixed-model batches when `boundModelId` is provided, and rejects missing,
  * malformed, or duplicate GlobalIds within the bound source model.
  */
-export function validateSyncSourceElements(elements = [], { sourceModelId = '', boundModelId = '' } = {}) {
+export function validateSyncSourceElements(elements = [], { sourceModelId = '', boundModelId = '', allowRegisteredParts = false } = {}) {
   const safeElements = Array.isArray(elements) ? elements : [];
   const boundId = String(boundModelId ?? '').trim();
   const eligibleElements = [];
@@ -114,7 +132,7 @@ export function validateSyncSourceElements(elements = [], { sourceModelId = '', 
       continue;
     }
 
-    if (!isEligibleTrayElement(el)) {
+    if (!isEligibleTrayElement(el) && !(allowRegisteredParts && el.registryMembershipConfirmed && canProbeRegistryPart(el))) {
       excludedMetadataCount += 1;
       continue;
     }
@@ -278,7 +296,8 @@ export function computeGlobalIdSyncPlan(
 ) {
   const srcId = String(sourceModelId ?? '').trim();
   const mode = conflictMode === 'fill-empty' ? 'fill-empty' : 'prefer-remote';
-  const validation = validateSyncSourceElements(elements, { sourceModelId: srcId });
+  const scope = resolvePullScope(Array.isArray(elements) ? elements : [], Array.isArray(registryRows) ? registryRows : [], srcId);
+  const validation = validateSyncSourceElements(scope, { sourceModelId: srcId, allowRegisteredParts: true });
 
   const remoteByGlobalId = new Map();
   for (const row of Array.isArray(registryRows) ? registryRows : []) {
@@ -306,7 +325,7 @@ export function computeGlobalIdSyncPlan(
   const unmatchedGlobalIds = [];
   let matchedElements = 0;
   let unchangedElements = 0;
-  let skippedConflicts = 0;
+  const skippedIds = [];
 
   for (const el of validation.eligibleElements) {
     const gid = el.globalId;
@@ -367,7 +386,7 @@ export function computeGlobalIdSyncPlan(
       }
     }
 
-    if (hadConflict) skippedConflicts += 1;
+    if (hadConflict) skippedIds.push(gid);
 
     const changedFields = SYNC_FIELDS.filter((f) => after[f] !== before[f]);
     if (changedFields.length === 0) {
@@ -401,7 +420,8 @@ export function computeGlobalIdSyncPlan(
       updatedElements: updates.length,
       tagChangeCount: tagChanges.length,
       unchangedElements,
-      skippedConflicts,
+      skippedConflicts: skippedIds.length,
+      skippedIds,
       unmatchedGlobalIds,
     },
   };
@@ -417,7 +437,7 @@ export function normalizeUniqueTagKey(uniqueTag = '') {
 }
 
 function readElementUniqueTag(element) {
-  return String(element?.elementTag ?? element?.componentId ?? '').trim();
+  return String(element?.elementTag ?? '').trim();
 }
 
 /**

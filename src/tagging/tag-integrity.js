@@ -2,6 +2,11 @@ const key = x => JSON.stringify([x.modelId, Number(x.localId)]);
 export function effectiveUniqueTag(existing, pending) {
   return pending?.delete ? '' : String(pending?.elementTag ?? existing?.elementTag ?? '').trim();
 }
+export function validateTrayTags(validate, records, excelTags) {
+  const elements = records.filter(row => effectiveUniqueTag(null, row));
+  return validate({ elements, excelTags });
+}
+
 export function tagConflicts(current, edits = [], registry = false) {
   const changed = new Set(edits.map(key));
   const groups = new Map();

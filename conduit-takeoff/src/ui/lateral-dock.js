@@ -599,7 +599,7 @@ export function createLateralDock({ state, els, api }) {
 
     // Universal Electrical group pinned at the top (read-only inspector in Conduit Takeoff)
     groups['Electrical'] = [
-      { name: 'Unique Tag', value: getCcp('ElementTag', 'ComponentId', 'Unique Tag'), readonly: true },
+      { name: 'Unique Tag', value: Object.hasOwn(ccpMap, 'CCP_Tag_Unico') ? getCcp('CCP_Tag_Unico') : getCcp('ElementTag', 'Unique Tag'), readonly: true },
       { name: 'System Tag', value: getCcp('SystemTag', 'System Tag'), readonly: true },
       { name: 'PLANO', value: getCcp('Plano', 'PLANO'), readonly: true },
       { name: 'REV', value: getCcp('Rev', 'REV'), readonly: true },

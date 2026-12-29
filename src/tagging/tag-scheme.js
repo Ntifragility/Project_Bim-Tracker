@@ -78,7 +78,7 @@ export function allocateElementTags({
   const typeCode = scheme.typeCodes[elementKind];
   const reserved = new Set();
   for (const assignment of existingAssignments) {
-    const parsed = parseGeneratedElementTag(assignment.elementTag || assignment.componentId, scheme);
+    const parsed = parseGeneratedElementTag(assignment.elementTag, scheme);
     if (!parsed) continue;
     if (parsed.systemTag.toLowerCase() !== systemTag.toLowerCase()) continue;
     if (parsed.typeCode.toLowerCase() !== typeCode.toLowerCase()) continue;
@@ -111,7 +111,6 @@ export function allocateElementTags({
       ...element,
       systemTag,
       elementTag,
-      componentId: elementTag,
       elementKind,
       typeCode,
       sequenceNumber,

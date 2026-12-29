@@ -120,7 +120,7 @@ export function initExcelPanel(ctx, dom, api) {
 
   function getDefaultExcelColumnWidth(columnName) {
     if (columnName === ctx.excelColumnKey) return 135;
-    if (api.isComponentIdColumn(columnName)) return 240;
+    if (api.isUniqueTagColumn(columnName)) return 240;
     const labelWidth = String(columnName || '').length * 9 + 48;
     return Math.max(ctx.defaultExcelColumnWidth, Math.min(labelWidth, 220));
   }
@@ -244,7 +244,7 @@ export function initExcelPanel(ctx, dom, api) {
       if (ctx.selectedExcelRowIndex === index) tr.classList.add('active');
 
       const rowTag = ctx.selectedExcelIdColumn ? String(row[ctx.selectedExcelIdColumn] ?? '').trim() : '';
-      const componentMatch = api.isComponentIdColumn() ? api.findComponentById(rowTag) : null;
+      const componentMatch = api.isUniqueTagColumn() ? api.findByUniqueTag(rowTag) : null;
       const rowMembers = componentMatch ? [componentMatch] : api.isSystemTagColumn() ? api.findSystemMembers(rowTag) : [];
       const rowAssignment = rowMembers[0] || null;
       if (rowMembers.length) tr.classList.add('assigned');
@@ -262,8 +262,8 @@ export function initExcelPanel(ctx, dom, api) {
         ? `Assigned ${rowMembers.length} element${rowMembers.length === 1 ? '' : 's'}`
         : 'Unassigned';
       statusCell.title = rowMembers.length
-        ? api.isComponentIdColumn()
-          ? `Component ${rowAssignment.componentId} matches IFC element #${rowAssignment.localId}.`
+        ? api.isUniqueTagColumn()
+          ? `Component ${rowAssignment.elementTag} matches IFC element #${rowAssignment.localId}.`
           : `${rowMembers.length} IFC element${rowMembers.length === 1 ? '' : 's'} belong to this tray system.`
         : 'This Excel identifier has not been matched.';
       tr.appendChild(statusCell);
@@ -300,8 +300,8 @@ export function initExcelPanel(ctx, dom, api) {
             }
             if (!await api.applySelectionMap(fragmentMap, {source:'excel', zoom:true})) return;
             api.updateTagAssignmentUi(
-              api.isComponentIdColumn()
-                ? `Highlighted component “${rowAssignment.componentId}” (element #${rowAssignment.localId}).`
+              api.isUniqueTagColumn()
+                ? `Highlighted component “${rowAssignment.elementTag}” (element #${rowAssignment.localId}).`
                 : `Highlighted ${rowMembers.length} elements for tray system “${rowTag}”.`,
             );
           } catch (error) {
@@ -342,17 +342,17 @@ export function initExcelPanel(ctx, dom, api) {
 
             dom.excelIdColumn.innerHTML = '<option value="">(Select tag column)</option>';
             let systemTagColumn = '';
-            let componentIdColumn = '';
+            let uniqueTagColumn = '';
             ctx.excelColumns.forEach((col) => {
               const option = document.createElement('option');
               option.value = col;
               option.innerText = col;
               dom.excelIdColumn.appendChild(option);
 
-              if (api.isComponentIdColumn(col)) componentIdColumn = col;
+              if (api.isUniqueTagColumn(col)) uniqueTagColumn = col;
               else if (api.isSystemTagColumn(col)) systemTagColumn = col;
             });
-            const preselectedCol = componentIdColumn || systemTagColumn;
+            const preselectedCol = uniqueTagColumn || systemTagColumn;
             if (preselectedCol) {
               dom.excelIdColumn.value = preselectedCol;
               ctx.selectedExcelIdColumn = preselectedCol;

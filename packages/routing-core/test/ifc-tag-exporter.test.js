@@ -87,7 +87,8 @@ test('writes and re-reads tray system and sequential component properties', () =
   const assignment = extractTraySystemAssignmentsFromIfc(result.bytes).get(10);
   assert.equal(assignment.systemTag, 'PT1');
   assert.equal(assignment.elementTag, 'PT1.01.01');
-  assert.equal(assignment.componentId, 'PT1.01.01');
+  assert.equal(assignment.componentId, '');
+  assert.doesNotMatch(result.text, /'ComponentId'/);
   assert.equal(assignment.elementKind, 'tray');
   assert.equal(assignment.typeCode, '01');
   assert.equal(assignment.sequenceNumber, '01');
@@ -101,18 +102,18 @@ test('updates tray assignment properties without duplicating property sets', () 
   const first = addTraySystemAssignmentsToIfc(fixture, [{
     localId: 10,
     systemTag: 'SYS-A',
-    componentId: 'SYS-A-C001',
+    elementTag: 'SYS-A-C001',
     sequenceNumber: '001',
   }]);
   const second = addTraySystemAssignmentsToIfc(first.bytes, [{
     localId: 10,
     systemTag: 'SYS-B',
-    componentId: 'SYS-B-C004',
+    elementTag: 'SYS-B-C004',
     sequenceNumber: '004',
   }]);
   const assignment = extractTraySystemAssignmentsFromIfc(second.bytes).get(10);
   assert.equal(assignment.systemTag, 'SYS-B');
-  assert.equal(assignment.componentId, 'SYS-B-C004');
+  assert.equal(assignment.elementTag, 'SYS-B-C004');
   assert.equal((second.text.match(/'CCP_TRAY_SYSTEM'/g) || []).length, 1);
   assert.match(second.text, /#10=IFCBUILDINGELEMENTPART\('1aaaaaaaaaaaaaaaaaaaaa',\$,'Tray',\$,\$,\$,\$,'SYS-B-C004',\$\)/);
 });
@@ -121,7 +122,7 @@ test('deletes a saved tray assignment by clearing its property values', () => {
   const first = addTraySystemAssignmentsToIfc(fixture, [{
     localId: 10,
     systemTag: 'SYS-A',
-    componentId: 'SYS-A-C001',
+    elementTag: 'SYS-A-C001',
     sequenceNumber: '001',
   }]);
   const removed = addTraySystemAssignmentsToIfc(first.bytes, [{ localId: 10, delete: true }]);
@@ -236,4 +237,18 @@ test('CCP assignment map keeps untagged engineering data only on the direct elem
   assert.deepEqual([...assignments.keys()], [10]);
   assert.equal(assignments.get(10).subTipo, '900');
   assert.equal(assignments.get(10).elementTag, '');
+});
+
+test('system-only and unique-only assignments survive separate IFC round trips', () => {
+  for (const first of ['elementTag','systemTag']) {
+    const other = first === 'elementTag' ? 'systemTag' : 'elementTag';
+    const values = {elementTag:'AT8.01.03',systemTag:'DIFFERENT'};
+    let source = fixture;
+    for (const patch of [{[first]:values[first]}, {[other]:values[other]}, {[other]:''}]) {
+      source = addTraySystemAssignmentsToIfc(source,[{localId:10,...patch}]).text;
+      const row = extractTraySystemAssignmentsFromIfc(source).get(10);
+      assert.equal(row[first],values[first]);
+      assert.equal(row[other],patch[other] ?? '');
+    }
+  }
 });

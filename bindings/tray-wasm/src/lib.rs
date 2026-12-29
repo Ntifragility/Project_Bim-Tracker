@@ -146,11 +146,6 @@ pub fn tagging_allocate(input_json: &str) -> String {
                         .and_then(|x| x.as_str())
                         .unwrap_or("")
                         .to_string(),
-                    component_id: a
-                        .get("componentId")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or("")
-                        .to_string(),
                 })
                 .collect()
         })
@@ -204,6 +199,11 @@ pub fn tagging_validate_integrity(input_json: &str) -> String {
         .map(|arr| {
             arr.iter()
                 .map(|e| ValidElement {
+                    model_id: e
+                        .get("modelId")
+                        .and_then(|id| id.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
                     system_tag: e
                         .get("systemTag")
                         .and_then(|x| x.as_str())
@@ -214,8 +214,8 @@ pub fn tagging_validate_integrity(input_json: &str) -> String {
                         .and_then(|x| x.as_str())
                         .unwrap_or("")
                         .to_string(),
-                    component_id: e
-                        .get("componentId")
+                    element_tag: e
+                        .get("elementTag")
                         .and_then(|x| x.as_str())
                         .unwrap_or("")
                         .to_string(),
@@ -256,7 +256,6 @@ fn parse_saved(v: &serde_json::Value) -> SavedAssignment {
         local_id: v.get("localId").and_then(|x| x.as_i64()).unwrap_or(0),
         system_tag: get("systemTag"),
         element_tag: get("elementTag"),
-        component_id: get("componentId"),
         element_kind: get("elementKind"),
         type_code: get("typeCode"),
         sequence_number: get("sequenceNumber"),
@@ -294,7 +293,6 @@ pub fn state_effective(input_json: &str) -> String {
                             local_id: a.get("localId").and_then(|x| x.as_i64()).unwrap_or(0),
                             system_tag: get("systemTag"),
                             element_tag: get("elementTag"),
-                            component_id: get("componentId"),
                             element_kind: get("elementKind"),
                             type_code: get("typeCode"),
                             sequence_number: get("sequenceNumber"),
@@ -349,7 +347,6 @@ fn parse_assignment(a: &serde_json::Value) -> tray_tagging::TagAssignment {
         local_id: a.get("localId").and_then(|x| x.as_i64()).unwrap_or(0),
         system_tag: get("systemTag"),
         element_tag: get("elementTag"),
-        component_id: get("componentId"),
         element_kind: get("elementKind"),
         type_code: get("typeCode"),
         sequence_number: get("sequenceNumber"),
@@ -431,7 +428,6 @@ fn parse_effective(e: &serde_json::Value) -> EffectiveElement {
         local_id: e.get("localId").and_then(|x| x.as_i64()).unwrap_or(0),
         system_tag: get("systemTag"),
         element_tag: get("elementTag"),
-        component_id: get("componentId"),
         element_kind: get("elementKind"),
         type_code: get("typeCode"),
         sequence_number: get("sequenceNumber"),

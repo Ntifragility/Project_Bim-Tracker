@@ -2,13 +2,14 @@ function normalizeTag(value) {
   return String(value ?? '').trim().toLowerCase();
 }
 
-function groupByTag(items) {
+function groupByTag(items, perModel = false) {
   const groups = new Map();
   for (const item of items) {
     const normalized = normalizeTag(item.tag);
     if (!normalized) continue;
-    if (!groups.has(normalized)) groups.set(normalized, []);
-    groups.get(normalized).push(item);
+    const key = perModel ? JSON.stringify([item.modelId ?? '', normalized]) : normalized;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
   }
   return groups;
 }
@@ -17,32 +18,23 @@ export function validateTagIntegrity({ elements = [], excelTags = [] } = {}) {
   const errors = [];
   const warnings = [];
   const elementGroups = groupByTag(elements.map((item) => ({ ...item, tag: item.systemTag ?? item.tag })));
-  const componentGroups = groupByTag(elements.map((item) => ({ ...item, tag: item.componentId })));
+  const uniqueTags = groupByTag(elements.map((item) => ({ ...item, tag: item.elementTag })), true);
   const excelGroups = groupByTag(excelTags);
   const blankExcelRows = excelTags.filter((item) => !normalizeTag(item.tag));
 
-  for (const items of componentGroups.values()) {
+  for (const items of uniqueTags.values()) {
     if (items.length < 2) continue;
     errors.push({
-      code: 'duplicate-component-id',
+      code: 'duplicate-unique-tag',
       tag: items[0].tag,
-      message: `Component ID “${items[0].tag}” is used by ${items.length} IFC elements.`,
+      message: `Unique tag “${items[0].tag}” is used by ${items.length} IFC elements.`,
       items,
-    });
-  }
-
-  const missingComponentIds = elements.filter((item) => !normalizeTag(item.componentId));
-  if (missingComponentIds.length) {
-    errors.push({
-      code: 'missing-component-id',
-      message: `${missingComponentIds.length} assigned element${missingComponentIds.length === 1 ? '' : 's'} have no component ID.`,
-      items: missingComponentIds,
     });
   }
 
   for (const items of excelGroups.values()) {
     if (items.length < 2) continue;
-    errors.push({
+    warnings.push({
       code: 'duplicate-excel-tag',
       tag: items[0].tag,
       message: `Tag “${items[0].tag}” appears in ${items.length} Excel rows.`,
@@ -51,7 +43,7 @@ export function validateTagIntegrity({ elements = [], excelTags = [] } = {}) {
   }
 
   if (blankExcelRows.length) {
-    errors.push({
+    warnings.push({
       code: 'blank-excel-tag',
       message: `${blankExcelRows.length} Excel row${blankExcelRows.length === 1 ? '' : 's'} have a blank tag.`,
       items: blankExcelRows,

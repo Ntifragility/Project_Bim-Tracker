@@ -335,11 +335,12 @@ pub fn extract_tray_assignments(source: &str) -> Vec<TrayAssignment> {
         let get = |k: &str| values.get(k).cloned().unwrap_or_default();
         let system_tag = get("systemtag");
         let component_id = get("componentid");
-        let mut element_tag = get("elementtag");
-        if element_tag.is_empty() {
-            element_tag.clone_from(&component_id);
-        }
-        if system_tag.is_empty() && component_id.is_empty() && element_tag.is_empty() {
+        // An explicit empty canonical tag overrides any older ElementTag.
+        let element_tag = values
+            .get("ccp_tag_unico")
+            .cloned()
+            .unwrap_or_else(|| get("elementtag"));
+        if system_tag.is_empty() && element_tag.is_empty() {
             continue;
         }
         for local_id in elem_refs {

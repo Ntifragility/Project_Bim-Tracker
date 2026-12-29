@@ -259,7 +259,7 @@ export function extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty 
     const escAcc = escAccEntry?.value || '';
     const tension = tensionEntry?.value || '';
     const tipoMaterial = tipoMaterialEntry?.value || '';
-    if (!includeEmpty && !systemTag && !componentId && !elementTag && !plano && !rev && !subTipo && !escAcc && !tension && !tipoMaterial) {
+    if (!includeEmpty && !systemTag && !elementTag && !plano && !rev && !subTipo && !escAcc && !tension && !tipoMaterial) {
       continue;
     }
     assignments.set(localId, {
@@ -284,7 +284,6 @@ export function extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty 
       systemTagPropertyId: system?.values.get('systemtag')?.propertyId,
       ccpTagUnicoPropertyId: ccpTagUnicoEntry?.propertyId,
       elementTagPropertyId: legacyElementTagEntry?.propertyId,
-      componentIdPropertyId: componentIdEntry?.propertyId,
       planoPropertyId: planoEntry?.propertyId,
       revPropertyId: revEntry?.propertyId,
       subTipoPropertyId: subTipoEntry?.propertyId,
@@ -458,10 +457,8 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
     const removeAssignment = assignment.delete === true || assignment.action === 'delete';
     const field = key => String(assignment[key] ?? current?.[key] ?? '').trim();
     const systemTag = removeAssignment ? '' : field('systemTag');
-    // Keep ComponentId distinct from CCP_Tag_Unico: preserve existing ComponentId unless explicitly provided.
-    const componentId = removeAssignment
-      ? ''
-      : String(assignment.componentId !== undefined ? assignment.componentId : (current?.componentId ?? '')).trim();
+    // Imported legacy metadata is read-only. Leave its STEP property untouched.
+    const componentId = current?.componentId ?? '';
     const elementTag = removeAssignment
       ? ''
       : String(assignment.elementTag !== undefined ? assignment.elementTag : (current?.elementTag ?? '')).trim();
@@ -480,7 +477,7 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
       skipped.push({ assignment, reason: 'element-not-found-in-source-ifc' });
       continue;
     }
-    const hasTagFields = Boolean(systemTag || componentId || elementTag);
+    const hasTagFields = Boolean(systemTag || elementTag);
     const hasCustomProps = Boolean(plano || rev || subTipo || escAcc || tension || tipoMaterial);
     if (!current && !hasTagFields && !hasCustomProps) {
       skipped.push({ assignment, reason: removeAssignment ? 'tray-assignment-not-found-in-source-ifc' : 'incomplete-tray-assignment' });
@@ -514,9 +511,6 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
         } else {
           upsertProp(null, 'CCP_Tag_Unico', elementTag, true);
         }
-        if (componentId || current.componentIdPropertyId) {
-          upsertProp(current.componentIdPropertyId, 'ComponentId', componentId);
-        }
         upsertProp(current.elementKindPropertyId, 'ElementKind', elementKind);
         upsertProp(current.typeCodePropertyId, 'TypeCode', typeCode);
         upsertProp(current.sequencePropertyId, 'SequenceNumber', sequenceNumber, true);
@@ -537,11 +531,11 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
       }
 
       let nativeUpdated = false;
-      if (!elementTag && !componentId && [current.elementTag, current.componentId].filter(Boolean).includes(readNativeElementTag(source, localId))) {
+      if (!elementTag && current.elementTag && current.elementTag === readNativeElementTag(source, localId)) {
         source = replaceNativeElementTag(source, localId, '').source;
         nativeUpdated = true;
-      } else if ((elementTag || componentId) && (elementTag !== current.elementTag || componentId !== current.componentId)) {
-        const nativeTag = replaceNativeElementTag(source, localId, elementTag || componentId);
+      } else if (elementTag && elementTag !== current.elementTag) {
+        const nativeTag = replaceNativeElementTag(source, localId, elementTag);
         source = nativeTag.source;
         nativeUpdated = nativeTag.updated;
       }
@@ -573,7 +567,6 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
         ['SequenceNumber', sequenceNumber],
         ['SchemeVersion', schemeVersion],
       );
-      if (componentId) propertyValues.push(['ComponentId', componentId]);
       if (originalIfcTag) propertyValues.push(['OriginalIfcTag', originalIfcTag]);
     }
     propertyValues.push(
@@ -587,8 +580,8 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
 
     appendPropertySet(localId, 'CCP_TRAY_SYSTEM', propertyValues);
     let nativeUpdated = false;
-    if (elementTag || componentId) {
-      const nativeTag = replaceNativeElementTag(source, localId, elementTag || componentId);
+    if (elementTag) {
+      const nativeTag = replaceNativeElementTag(source, localId, elementTag);
       source = nativeTag.source;
       nativeUpdated = nativeTag.updated;
     }

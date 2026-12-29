@@ -47,8 +47,8 @@ test('appends after existing tags without recycling sequence gaps', () => {
     elementKind: 'tray',
     scheme,
     existingAssignments: [
-      { componentId: 'PT1.01.01' },
-      { componentId: 'PT1.01.03' },
+      { elementTag: 'PT1.01.01' },
+      { elementTag: 'PT1.01.03' },
     ],
   });
   assert.equal(result.assignments[0].elementTag, 'PT1.01.04');
@@ -60,7 +60,7 @@ test('blocks invalid schemes and sequence overflow', () => {
     elements: [{ localId: 100 }],
     elementKind: 'tray',
     scheme: { ...scheme, sequenceDigits: 2, startSequence: 99 },
-    existingAssignments: [{ componentId: 'PT1.01.99' }],
+    existingAssignments: [{ elementTag: 'PT1.01.99' }],
   });
   assert.equal(result.valid, false);
   assert.match(result.errors[0], /sequence is full/i);
@@ -70,4 +70,13 @@ test('classifies standard IFC classes and refuses ambiguous generic metadata', (
   assert.equal(classifyTaggableElement({ type: 'IfcCableCarrierSegment' }).kind, 'tray');
   assert.equal(classifyTaggableElement({ type: 'IfcCableCarrierFitting' }).kind, 'fitting');
   assert.equal(classifyTaggableElement({ type: 'IfcBuildingElementPart', name: 'Cable Tray with Fittings' }).kind, null);
+});
+
+test('legacy component values do not reserve or generate engineering tags', () => {
+  const result = allocateElementTags({
+    elements: [{localId: 963}], elementKind: 'tray', scheme,
+    existingAssignments: [{componentId:'PT1.01.99'}, {elementTag:'', componentId:'PT1.01.98'}],
+  });
+  assert.equal(result.assignments[0].elementTag, 'PT1.01.01');
+  assert.equal(Object.hasOwn(result.assignments[0], 'componentId'), false);
 });

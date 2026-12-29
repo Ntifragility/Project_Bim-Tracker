@@ -87,12 +87,10 @@ R8: `extract_project_tags` is case-insensitive on pset + property names,
 matches only `IFCPROPERTYSINGLEVALUE` with a quoted-string value, and follows
 `IFCRELDEFINESBYPROPERTIES((...) → #pset)` (legacy
 `extractProjectTagsFromIfc` parity).
-R9: `extract_tray_assignments` reads the `CCP_TRAY_SYSTEM` set; `elementTag`
-defaults to `componentId` when empty; entries with all three of
-`systemTag/componentId/elementTag` empty are skipped (legacy
-`extractTraySystemAssignmentsFromIfc` parity).
-R10: `validate_tag_integrity`: system tags may repeat, component IDs must
-not; blank Excel tags and duplicates are errors; unmatched Excel/IFC tags
+R9: Read CCP_Tag_Unico first, including explicit clears. Only use ElementTag
+when the canonical property is absent. Preserve imported ComponentId as opaque metadata.
+R10: System tags may repeat. Nonblank engineering tags within one IFC must
+not; blank and duplicate Excel tags are warnings; unmatched Excel/IFC tags
 are warnings (legacy `tag-validator.js` parity, tray `validator.json`).
 R11: `parse_conduit_overlay` (new build, no legacy parity): one
 `IFCANNOTATION` + its `Pset_ConduitRun` → one `OverlayRun`; resolves the

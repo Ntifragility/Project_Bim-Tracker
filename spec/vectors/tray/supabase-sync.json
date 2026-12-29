@@ -36,7 +36,7 @@
           "modelId": "m2",
           "localId": 500,
           "key": "m2:500",
-          "componentId": "CT01.01.05",
+          "elementTag": "CT01.01.05",
           "subTipo": "ESCALERILLA",
           "tension": "MT",
           "escAcc": "Bandeja"

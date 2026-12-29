@@ -1,8 +1,8 @@
 //! Pure tag-integrity validation (spec R10).
 //!
 //! Direct port of `legacy/src/ifc/tag-validator.js`
-//! (`validateTagIntegrity`): system tags may repeat, component IDs must
-//! not; blank Excel tags and duplicates are errors; unmatched Excel/IFC
+//! (`validateTagIntegrity`): system tags may repeat, nonblank unique tags must
+//! not; blank Excel tags and duplicates are warnings; unmatched Excel/IFC
 //! tags are non-blocking warnings.
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 pub struct ValidatedElement {
     pub local_id: u64,
     pub system_tag: String,
-    pub component_id: String,
+    pub element_tag: String,
 }
 
 /// One Excel tag row (only the fields the validator reads).
@@ -61,15 +61,8 @@ pub fn validate_tag_integrity(
     let mut warnings: Vec<ValidationWarning> = Vec::new();
 
     let mut element_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut component_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut unique_tags: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, el) in elements.iter().enumerate() {
-        let sys = if el.system_tag.trim().is_empty() {
-            normalize(&el.component_id)
-        } else {
-            normalize(&el.system_tag)
-        };
-        // legacy: elementGroups keyed by systemTag ?? tag; componentGroups by componentId.
-        let _ = sys;
         let sys_key = {
             let s = el.system_tag.trim();
             if s.is_empty() {
@@ -81,42 +74,27 @@ pub fn validate_tag_integrity(
         if !sys_key.is_empty() {
             element_groups.entry(sys_key).or_default().push(i);
         }
-        let comp = normalize(&el.component_id);
+        let comp = normalize(&el.element_tag);
         if !comp.is_empty() {
-            component_groups.entry(comp).or_default().push(i);
+            unique_tags.entry(comp).or_default().push(i);
         }
     }
 
-    for (key, items) in &component_groups {
+    for (key, items) in &unique_tags {
         if items.len() < 2 {
             continue;
         }
         let first = &elements[items[0]];
-        let shown = if first.component_id.trim().is_empty() {
+        let shown = if first.element_tag.trim().is_empty() {
             key.clone()
         } else {
-            first.component_id.clone()
+            first.element_tag.clone()
         };
         errors.push(ValidationError {
-            code: "duplicate-component-id",
+            code: "duplicate-unique-tag",
             message: format!(
-                "Component ID \u{201c}{shown}\u{201d} is used by {} IFC elements.",
+                "Unique tag \u{201c}{shown}\u{201d} is used by {} IFC elements.",
                 items.len()
-            ),
-        });
-    }
-
-    let missing: Vec<&ValidatedElement> = elements
-        .iter()
-        .filter(|el| normalize(&el.component_id).is_empty())
-        .collect();
-    if !missing.is_empty() {
-        errors.push(ValidationError {
-            code: "missing-component-id",
-            message: format!(
-                "{} assigned element{} have no component ID.",
-                missing.len(),
-                if missing.len() == 1 { "" } else { "s" }
             ),
         });
     }
@@ -135,7 +113,7 @@ pub fn validate_tag_integrity(
         }
         let shown = excel_tags[items[0]].tag.clone();
         let _ = key;
-        errors.push(ValidationError {
+        warnings.push(ValidationWarning {
             code: "duplicate-excel-tag",
             message: format!(
                 "Tag \u{201c}{shown}\u{201d} appears in {} Excel rows.",
@@ -149,7 +127,7 @@ pub fn validate_tag_integrity(
         .filter(|row| normalize(&row.tag).is_empty())
         .count();
     if blank_rows > 0 {
-        errors.push(ValidationError {
+        warnings.push(ValidationWarning {
             code: "blank-excel-tag",
             message: format!(
                 "{blank_rows} Excel row{} have a blank tag.",

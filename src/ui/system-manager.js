@@ -1,3 +1,4 @@
+import { splitTagged } from '../tagging/family-filter.js';
 import { retainedProperties } from '../tagging/property-patch.js';
 // Tray system manager for the tray viewer.
 //
@@ -44,8 +45,7 @@ export function initSystemManager(ctx, dom, api) {
             localId: Number(localId),
             globalId: '',
             systemTag: projectTag.systemTag,
-            elementTag: projectTag.elementTag || projectTag.componentId,
-            componentId: projectTag.componentId,
+            elementTag: projectTag.elementTag ?? '',
             elementKind: projectTag.elementKind || '',
             typeCode: projectTag.typeCode || '',
             sequenceNumber: projectTag.sequenceNumber,
@@ -60,7 +60,7 @@ export function initSystemManager(ctx, dom, api) {
 
   function getTraySystemSummaries() {
     const systems = new Map();
-    for (const element of api.getEffectiveTaggedElements()) {
+    for (const element of api.getAllAnnotatedElements()) {
       const tag = String(element.systemTag || '').trim();
       if (!tag) continue;
       const normalized = tag.toLowerCase();
@@ -178,7 +178,7 @@ export function initSystemManager(ctx, dom, api) {
     const modelId = modelEntry.model.modelId || modelEntry.model.uuid || member.modelId;
     try {
       if (!await api.applySelectionMap({ [modelId]: new Set([Number(member.localId)]) }, {source:'system', zoom:true})) return;
-      api.updateTagAssignmentUi(`Highlighted component "${member.componentId || `#${member.localId}`}".`);
+      api.updateTagAssignmentUi(`Highlighted component "${member.elementTag || `#${member.localId}`}".`);
     } catch (error) {
       console.warn('[Tray Systems] Component highlight failed:', error);
       api.updateTagAssignmentUi(`Warning: component #${member.localId} could not be highlighted.`, 'warning');
@@ -273,7 +273,7 @@ export function initSystemManager(ctx, dom, api) {
   }
 
   function formatContinuityComponent(member) {
-    return member.componentId || `#${member.localId}`;
+    return member.elementTag || `#${member.localId}`;
   }
 
   function renderTraySystemContinuityReport() {
@@ -379,15 +379,15 @@ export function initSystemManager(ctx, dom, api) {
       item.className = 'tray-system-component-item';
       item.title = 'Click to highlight this component in the viewer.';
 
-      const componentId = document.createElement('span');
-      componentId.className = 'tray-system-component-id';
-      componentId.textContent = member.componentId || '(missing component ID)';
+      const elementTag = document.createElement('span');
+      elementTag.className = 'tray-system-unique-tag';
+      elementTag.textContent = member.elementTag || '(untagged)';
 
       const meta = document.createElement('span');
       meta.className = 'tray-system-component-meta';
       meta.textContent = `Seq ${member.sequenceNumber || '-'} · #${member.localId} · ${member.source === 'pending' ? 'Pending' : 'Saved'}`;
 
-      item.append(componentId, meta);
+      item.append(elementTag, meta);
       meta.textContent = `Seq ${member.sequenceNumber || '-'} | #${member.localId} | ${api.getAssignmentSourceLabel(member)}`;
       item.addEventListener('click', () => highlightSingleTrayComponent(member));
       dom.traySystemComponentList.appendChild(item);
@@ -441,7 +441,7 @@ export function initSystemManager(ctx, dom, api) {
 
       const details = document.createElement('span');
       details.className = 'tray-system-deletion-details';
-      details.textContent = `${deletion.systemTag || '(no system)'} | #${deletion.localId} | ${deletion.componentId || 'no component'}`;
+      details.textContent = `${deletion.systemTag || '(no system)'} | #${deletion.localId} | ${deletion.elementTag || 'untagged'}`;
 
       const showButton = document.createElement('button');
       showButton.type = 'button';
@@ -625,31 +625,35 @@ export function initSystemManager(ctx, dom, api) {
       api.updateTagAssignmentUi(`Warning: no loaded components belong to tray system "${ctx.selectedTraySystemTag}".`, 'warning');
       return false;
     }
-    api.invalidateBatchUndo();
-
-    let sequenceIndex = 1;
+    const systemTag = ctx.selectedTraySystemTag;
+    const { free, tags } = splitTagged(members, member => api.getEffectiveElementRecord(member) ?? member);
+    if (!free.length) {
+      api.updateTagAssignmentUi('Already tagged · ' + tags.length + ' skipped', 'warning');
+      return false;
+    }
+    const used = new Set(api.getEffectiveTaggedElements().map(e => e.elementTag.trim().toLowerCase()));
     const sequenceByType = new Map();
     const proposed = [];
-    for (const member of members) {
+    for (const member of free) {
       const modelEntry = api.findLoadedModelEntry(member.modelId);
       if (!modelEntry) continue;
       const identity = await api.readElementIdentity(modelEntry.model, member.localId, modelEntry.name);
       const usesPatternV2 = Boolean(member.typeCode);
-      const typeSequence = usesPatternV2 ? (sequenceByType.get(member.typeCode) || 1) : sequenceIndex++;
-      if (usesPatternV2) sequenceByType.set(member.typeCode, typeSequence + 1);
-      const sequenceDigits = usesPatternV2
-        ? Math.max(2, String(member.sequenceNumber || '').length)
-        : 3;
-      const sequenceNumber = String(typeSequence).padStart(sequenceDigits, '0');
-      const componentId = usesPatternV2
-        ? `${ctx.selectedTraySystemTag}.${member.typeCode}.${sequenceNumber}`
-        : `${ctx.selectedTraySystemTag}-C${sequenceNumber}`;
+      const prefix = usesPatternV2 ? systemTag + '.' + member.typeCode + '.' : systemTag + '-C';
+      const digits = usesPatternV2 ? Math.max(2, String(member.sequenceNumber || '').length) : 3;
+      let index = sequenceByType.get(prefix) || 1;
+      let sequenceNumber, elementTag;
+      do {
+        sequenceNumber = String(index++).padStart(digits, '0');
+        elementTag = prefix + sequenceNumber;
+      } while (used.has(elementTag.toLowerCase()));
+      sequenceByType.set(prefix, index);
+      used.add(elementTag.toLowerCase());
       proposed.push({
         ...identity,
         ...retainedProperties(api.getEffectiveElementRecord(member)),
-        systemTag: ctx.selectedTraySystemTag,
-        elementTag: componentId,
-        componentId,
+        systemTag: member.systemTag,
+        elementTag,
         elementKind: member.elementKind || '',
         typeCode: member.typeCode || '',
         sequenceNumber,
@@ -660,7 +664,16 @@ export function initSystemManager(ctx, dom, api) {
         excelRowIndex: member.excelRowIndex ?? ctx.selectedExcelRowIndex,
       });
     }
-    if (api.rejectTagConflict?.(proposed)) return false;
+    // Reading IFC identities is asynchronous. Recheck ownership before writing.
+    if (ctx.selectedTraySystemTag !== systemTag || proposed.some(row => {
+      const current = api.getEffectiveElementRecord(row);
+      return current?.elementTag?.trim() || current?.systemTag !== row.systemTag;
+    })) {
+      api.updateTagAssignmentUi('System or tags changed. Retry the selection.', 'warning');
+      return false;
+    }
+    if (!proposed.length || api.rejectTagConflict?.(proposed)) return false;
+    api.invalidateBatchUndo();
     for (const member of proposed) {
       ctx.tagAssignments.set(getAssignmentKey(member.modelId, member.localId), member);
       if (ctx.selectedIfcElement?.modelId === member.modelId && Number(ctx.selectedIfcElement.localId) === Number(member.localId)) {
@@ -671,7 +684,7 @@ export function initSystemManager(ctx, dom, api) {
     api.renderExcelTable();
     api.refreshValidationReportIfOpen();
     api.updateTagAssignmentUi(
-      `Regenerated ${members.length} element tag${members.length === 1 ? '' : 's'} for tray system "${ctx.selectedTraySystemTag}".`,
+      (tags.length ? 'Already tagged · ' + tags.length + ' skipped · ' : '') + proposed.length + ' newly tagged',
       'success',
     );
     return true;
@@ -739,9 +752,7 @@ export function initSystemManager(ctx, dom, api) {
         api.updateTagAssignmentUi('Warning: select one or more IFC elements before adding to a tray system.', 'warning');
         return;
       }
-      await api.assignElementsToSystem(ctx.selectedTraySystemTag, selectedElements, {
-        message: `Added ${selectedElements.length} selected element${selectedElements.length === 1 ? '' : 's'} to tray system "${ctx.selectedTraySystemTag}".`,
-      });
+      await api.assignElementsToSystem(ctx.selectedTraySystemTag, selectedElements);
     });
 
     dom.btnManagerRemoveSelection?.addEventListener('click', async () => {
@@ -753,45 +764,15 @@ export function initSystemManager(ctx, dom, api) {
       }
       api.invalidateBatchUndo();
 
-      let removed = 0;
-      let markedDeleted = 0;
-      for (const element of selectedElements) {
-        const key = getAssignmentKey(element.modelId, element.localId);
-        const pending = ctx.tagAssignments.get(key);
-        if (pending?.systemTag?.toLowerCase() === ctx.selectedTraySystemTag.toLowerCase()) {
-          const props = retainedProperties(api.getEffectiveElementRecord(element));
-          const saved = api.getExistingTrayAssignment(element);
-          if (saved || Object.values(props).some(Boolean)) {
-            ctx.tagAssignments.set(key, { ...element, ...props, elementTag:'', componentId:'',
-              systemTag:'', sequenceNumber:'', delete: Boolean(saved), wasSaved: Boolean(saved) });
-          } else ctx.tagAssignments.delete(key);
-          api.syncProjectTagPropertyGroup(api.findLoadedModelEntry(element.modelId)?.model || ctx.activeModel, element.localId);
-          removed += 1;
-        } else if (api.getExistingProjectTag(element).toLowerCase() === ctx.selectedTraySystemTag.toLowerCase()) {
-          const existing = api.getExistingTrayAssignment(element);
-          ctx.tagAssignments.set(key, {
-            ...element,
-            ...retainedProperties(api.getEffectiveElementRecord(element)),
-            systemTag: existing?.systemTag || ctx.selectedTraySystemTag,
-            componentId: existing?.componentId || '',
-            sequenceNumber: existing?.sequenceNumber || '',
-            delete: true,
-            wasSaved: true,
-            excelRowIndex: ctx.selectedExcelRowIndex,
-          });
-          api.syncProjectTagPropertyGroup(api.findLoadedModelEntry(element.modelId)?.model || ctx.activeModel, element.localId);
-          markedDeleted += 1;
-        }
+      const members = selectedElements.filter(element =>
+        api.getEffectiveElementRecord(element)?.systemTag?.trim().toLowerCase() === ctx.selectedTraySystemTag.toLowerCase());
+      if (!members.length) {
+        api.updateTagAssignmentUi('No selected elements belong to this system.', 'warning');
+        return;
       }
-
-      api.renderExcelTable();
-      api.refreshValidationReportIfOpen();
-      api.updateTagAssignmentUi(
-        removed || markedDeleted
-          ? `Removed ${removed + markedDeleted} element${removed + markedDeleted === 1 ? '' : 's'} from "${ctx.selectedTraySystemTag}"${markedDeleted ? `; ${markedDeleted} saved IFC tag${markedDeleted === 1 ? '' : 's'} marked for export deletion` : ''}.`
-          : `No selected pending elements belonged to "${ctx.selectedTraySystemTag}".`,
-        removed || markedDeleted ? 'success' : 'warning',
-      );
+      if (api.setElementsProperties(members, {systemTag: ''})) {
+        api.updateTagAssignmentUi('Removed ' + members.length + ' from the system.', 'success');
+      }
     });
 
     dom.btnManagerRegenerateSequence?.addEventListener('click', async () => {
@@ -810,39 +791,7 @@ export function initSystemManager(ctx, dom, api) {
         return;
       }
 
-      const proposed = [];
-      for (const member of members) {
-        const modelEntry = api.findLoadedModelEntry(member.modelId);
-        if (!modelEntry) continue;
-        const identity = await api.readElementIdentity(modelEntry.model, member.localId, modelEntry.name);
-        const sequenceNumber = member.sequenceNumber || '001';
-        const componentId = member.typeCode
-          ? `${newTag}.${member.typeCode}.${sequenceNumber}`
-          : `${newTag}-C${sequenceNumber}`;
-        proposed.push({
-          ...identity,
-          ...retainedProperties(api.getEffectiveElementRecord(member)),
-          systemTag: newTag,
-          elementTag: componentId,
-          componentId,
-          elementKind: member.elementKind || '',
-          typeCode: member.typeCode || '',
-          sequenceNumber,
-          schemeVersion: member.schemeVersion || (member.typeCode ? '2' : ''),
-          originalIfcTag: member.originalIfcTag || identity.ifcTag || '',
-          classificationMethod: member.classificationMethod || '',
-          classificationConfidence: member.classificationConfidence ?? '',
-          excelRowIndex: member.excelRowIndex ?? ctx.selectedExcelRowIndex,
-        });
-      }
-      if (api.rejectTagConflict?.(proposed)) return false;
-      for (const member of proposed) {
-        ctx.tagAssignments.set(getAssignmentKey(member.modelId, member.localId), member);
-        if (ctx.selectedIfcElement?.modelId === member.modelId && Number(ctx.selectedIfcElement.localId) === Number(member.localId)) {
-          api.syncProjectTagPropertyGroup(api.findLoadedModelEntry(member.modelId).model, member.localId);
-        }
-      }
-
+      if (!api.setElementsProperties(members, {systemTag: newTag})) return;
       ctx.selectedTraySystemTag = newTag;
       if (typeof api.showContextual === 'function') api.showContextual('modify-tray-system');
       if (typeof api.refreshRibbon === 'function') api.refreshRibbon();

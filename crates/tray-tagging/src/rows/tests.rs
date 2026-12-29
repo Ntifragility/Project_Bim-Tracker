@@ -18,7 +18,6 @@ fn eff(
         local_id: local,
         system_tag: system.to_string(),
         element_tag: tag.to_string(),
-        component_id: tag.to_string(),
         element_kind: kind.to_string(),
         type_code: String::new(),
         sequence_number: String::new(),

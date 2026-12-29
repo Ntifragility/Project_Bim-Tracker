@@ -99,7 +99,7 @@ R6: `allocate_element_tags`: invalid scheme returns `{valid:false,
 errors, assignments:[]}`; unknown `elementKind` (not `tray|fitting`)
 returns `valid:false`, error `Choose Cable Tray or Cable Fitting before
 generating tags.`, no assignments.
-R7: Reserved sequences = parsed `elementTag || componentId` of existing
+R7: Reserved sequences = parsed `elementTag` of existing
 assignments whose system tag AND type code both match
 case-insensitively; unparsable entries ignored. Sequences independent
 per kind. Next = reserved non-empty ? `max(start, max+1)` : `start`;
@@ -107,7 +107,7 @@ skip already-reserved values (gap-append, never reuse); overflow past
 `10^digits - 1` returns `valid:false`, error `The {d}-digit sequence is
 full. Increase the digit count before applying tags.`, no assignments.
 R8: Each assignment spreads the input element plus `systemTag`,
-`elementTag`, `componentId = elementTag`, `elementKind`, `typeCode`,
+`elementTag`, `elementKind`, `typeCode`,
 zero-padded `sequenceNumber`, `schemeVersion: "2"`.
 R9: Classifier order (legacy parity): IFC class first —
 `ifccablecarrierfitting|ifccablefitting` → fitting @1.0
@@ -120,15 +120,13 @@ heuristics: fitting-only match → fitting @0.72
 `No reliable tray/fitting indicator found`). User must assign
 `null` cases explicitly.
 R10: Validator normalization is trim + lowercase everywhere.
-Element groups key on `systemTag ?? tag`; component groups on
-`componentId`; Excel groups on `tag`; blank Excel tags excluded from
-grouping but reported. System tags may repeat; component IDs must not.
-R11: Validator errors (blocking, `valid=false`): `duplicate-component-id`
-(`Component ID “{tag}” is used by {n} IFC elements.`) /
-`missing-component-id` (`{n} assigned element(s) have no component ID.`)
-/ `duplicate-excel-tag` (`Tag “{tag}” appears in {n} Excel rows.`) /
-`blank-excel-tag` (`{n} Excel row(s) have a blank tag.`). Warnings
-(non-blocking): `unassigned-excel-tags` (`{n} Excel system tag(s) are
+GlobalId identifies an IFC element within its source. CCP_Tag_Unico (elementTag)
+is its editable engineering tag. Empty tags are valid and do not reserve a sequence.
+SystemTag groups elements and may repeat. Existing ComponentId properties remain
+unchanged in the IFC and never supply an identity, tag, or validation requirement.
+R11: Duplicate nonblank unique tags within one IFC block export.
+All workbook issues are advisory, including `duplicate-excel-tag`,
+`blank-excel-tag`, `unassigned-excel-tags` (`{n} Excel system tag(s) are
 not assigned to IFC elements.`) / `ifc-tags-missing-from-excel`
 (`{n} IFC tray system(s) are missing from Excel.`, only checked when
 Excel list non-empty). Counts: `ifcTags` = unique systems,
@@ -137,12 +135,12 @@ system, `errors`/`warnings` = issue counts.
 R12: Assignment state: key = `(modelId, localId)`. Effective =
 saved map overlaid by pending map; pending `delete:true` removes the
 key. Preview conflict = existing effective/IFC tag non-empty AND
-case-insensitively different from generated `componentId`. Batch apply
+case-insensitively different from generated `elementTag`. Batch apply
 snapshots `{key, previous-or-null}` per touched key (single level,
 overwrites prior snapshot); undo restores/deletes per snapshot and
 clears it. Pending-deletion restore = drop the pending entry.
 R13: Register rows built from effective assignments only (pending +
-saved, minus deletions), sorted by `(systemTag.lower, componentId.lower)`;
+saved, minus deletions), sorted by `(systemTag.lower, elementTag.lower)`;
 `source` = `pending|ifc`. Summary aggregates counts by system, kind,
 model, and source state. `.xlsx` serialization stays in `excel-io`.
 R14: GUID randomness, STEP text rendering, entity-id sequencing,
@@ -196,7 +194,7 @@ pending deletions, `getExcelTagsForValidation` + `runTagValidation`
 
 ## Open questions — resolved by 5.1 (2026-10-25)
 
-1. Register/Summary sort: `(systemTag.lower, componentId.lower)` (verified
+1. Register/Summary sort: `(systemTag.lower, elementTag.lower)` (verified
    against `getTraySystemSummaries` ordering + export row order). Column order
    pinned by `excel-io/base.md` (7.3). CLOSED.
 2. Multi-model key: Rust takes opaque `model_id: String`; TS edge owns the
@@ -204,3 +202,12 @@ pending deletions, `getExcelTagsForValidation` + `runTagValidation`
    CLOSED.
 3. `originalIfcTag`: carried through assignments and effective view; Register
    column owned by `excel-io/base.md`. CLOSED.
+
+## Independent assignment
+
+Automatic assignment tests the trimmed effective value of the target property.
+A populated field yields Already tagged and consumes no sequence number.
+Assigning or clearing CCP_Tag_Unico preserves SystemTag, including a blank value.
+Assigning, removing or renaming a system preserves CCP_Tag_Unico and its sequence.
+The pattern prefix formats the unique tag only. Recheck pending edits when
+applying a batch preview. Intentional edits through Properties remain available.

@@ -800,7 +800,7 @@ export function sliceElementsToIndividualIfcs(sourceBytes, targetExpressIds = []
 
     const fileName = elementIfcFileName({
       expressId,
-      elementTag: meta.elementTag || meta.componentId || '',
+      elementTag: meta.elementTag || '',
       name: meta.name || parsedName,
       ifcType: entity.type,
       usedNames,
@@ -818,7 +818,7 @@ export function sliceElementsToIndividualIfcs(sourceBytes, targetExpressIds = []
       globalId: sliced.globalId,
       ifcType: sliced.ifcType,
       name: sliced.name,
-      elementTag: meta.elementTag || meta.componentId || '',
+      elementTag: meta.elementTag || '',
       entityCount: sliced.entityCount,
       schema: sliced.schema,
     });

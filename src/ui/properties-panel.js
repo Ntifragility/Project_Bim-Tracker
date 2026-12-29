@@ -327,9 +327,8 @@ export function initPropertiesPanel(ctx, dom, api) {
       entry.model.modelId === element.modelId || entry.model.uuid === element.modelId
     )?.existingProjectTags?.get(element.localId);
     const systemTag = assignment?.delete ? '' : (assignment?.systemTag ?? existing?.systemTag ?? '');
-    const componentId = assignment?.delete ? '' : (assignment?.componentId ?? existing?.componentId ?? '');
     const sequenceNumber = assignment?.delete ? '' : (assignment?.sequenceNumber ?? existing?.sequenceNumber ?? '');
-    const elementTag = assignment?.delete ? '' : (assignment?.elementTag ?? existing?.elementTag ?? componentId);
+    const elementTag = assignment?.delete ? '' : (assignment?.elementTag ?? existing?.elementTag ?? '');
     const elementKind = assignment?.delete ? '' : (assignment?.elementKind ?? existing?.elementKind ?? '');
     const typeCode = assignment?.delete ? '' : (assignment?.typeCode ?? existing?.typeCode ?? '');
     const plano = assignment?.plano !== undefined ? assignment.plano : (existing?.plano || '');
@@ -345,8 +344,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     }
     renderPsetGroup('CCP_TRAY_SYSTEM', {
       SystemTag: systemTag,
-      ElementTag: elementTag,
-      ComponentId: componentId,
+      CCP_Tag_Unico: elementTag,
       Plano: plano,
       Rev: rev,
       SubTipo: subTipo,

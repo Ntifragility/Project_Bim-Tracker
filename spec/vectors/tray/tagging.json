@@ -113,7 +113,7 @@
         "elementKind": "tray",
         "scheme": { "prefix": "PT", "system": "1", "separator": ".", "sequenceDigits": 2, "startSequence": 1, "typeCodes": { "tray": "01", "fitting": "02" } }
       },
-      "expected": { "valid": true, "elementTags": ["PT1.01.01", "PT1.01.02", "PT1.01.03"], "schemeVersion": "2", "componentIdEqualsElementTag": true }
+      "expected": { "valid": true, "elementTags": ["PT1.01.01", "PT1.01.02", "PT1.01.03"], "schemeVersion": "2" }
     },
     {
       "id": "allocate-fitting-independent-sequence",
@@ -132,7 +132,7 @@
         "elements": [{ "localId": 3 }],
         "elementKind": "tray",
         "scheme": { "prefix": "PT", "system": "1", "separator": ".", "sequenceDigits": 2, "startSequence": 1, "typeCodes": { "tray": "01", "fitting": "02" } },
-        "existingAssignments": [{ "componentId": "PT1.01.01" }, { "componentId": "PT1.01.03" }]
+        "existingAssignments": [{ "elementTag": "PT1.01.01" }, { "elementTag": "PT1.01.03" }]
       },
       "expected": { "valid": true, "elementTags": ["PT1.01.04"] }
     },
@@ -143,7 +143,7 @@
         "elements": [{ "localId": 1 }],
         "elementKind": "tray",
         "scheme": { "prefix": "PT", "system": "1", "separator": ".", "sequenceDigits": 2, "startSequence": 1, "typeCodes": { "tray": "01", "fitting": "02" } },
-        "existingAssignments": [{ "componentId": "OTHER.01.05" }]
+        "existingAssignments": [{ "elementTag": "OTHER.01.05" }]
       },
       "expected": { "valid": true, "elementTags": ["PT1.01.01"] }
     },
@@ -154,7 +154,7 @@
         "elements": [{ "localId": 1 }],
         "elementKind": "tray",
         "scheme": { "prefix": "PT", "system": "1", "separator": ".", "sequenceDigits": 2, "startSequence": 1, "typeCodes": { "tray": "01", "fitting": "02" } },
-        "existingAssignments": [{ "componentId": "PT1.02.05" }]
+        "existingAssignments": [{ "elementTag": "PT1.02.05" }]
       },
       "expected": { "valid": true, "elementTags": ["PT1.01.01"] }
     },
@@ -165,7 +165,7 @@
         "elements": [{ "localId": 1 }],
         "elementKind": "tray",
         "scheme": { "prefix": "PT", "system": "1", "separator": ".", "sequenceDigits": 2, "startSequence": 1, "typeCodes": { "tray": "01", "fitting": "02" } },
-        "existingAssignments": [{ "componentId": "pt1.01.02" }]
+        "existingAssignments": [{ "elementTag": "pt1.01.02" }]
       },
       "expected": { "valid": true, "elementTags": ["PT1.01.03"] }
     },
@@ -176,7 +176,7 @@
         "elements": [{ "localId": 1 }, { "localId": 2 }],
         "elementKind": "fitting",
         "scheme": { "prefix": "PT", "system": "1", "separator": ".", "sequenceDigits": 2, "startSequence": 1, "typeCodes": { "tray": "01", "fitting": "02" } },
-        "existingAssignments": [{ "componentId": "PT1.02.05" }]
+        "existingAssignments": [{ "elementTag": "PT1.02.05" }]
       },
       "expected": { "valid": true, "elementTags": ["PT1.02.06", "PT1.02.07"] }
     },
@@ -187,7 +187,7 @@
         "elements": [{ "localId": 100 }],
         "elementKind": "tray",
         "scheme": { "prefix": "PT", "system": "1", "separator": ".", "sequenceDigits": 2, "startSequence": 99, "typeCodes": { "tray": "01", "fitting": "02" } },
-        "existingAssignments": [{ "componentId": "PT1.01.99" }]
+        "existingAssignments": [{ "elementTag": "PT1.01.99" }]
       },
       "expected": { "valid": false, "errorsContains": "sequence is full" }
     },
