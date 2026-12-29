@@ -41,11 +41,12 @@ export function sameSelection(rows, map = {}) {
     && rows.every(r => map[r.modelId]?.has(Number(r.localId)));
 }
 
-export function splitTagged(rows, lookup) {
+export function splitTagged(rows, lookup, field = 'elementTag') {
+  if (field !== 'elementTag' && field !== 'systemTag') throw new TypeError('Unknown tag field');
   const free = [], tags = [];
   for (const row of rows) {
     const a = lookup(row);
-    const tag = a?.delete ? '' : String(a?.elementTag ?? '').trim();
+    const tag = a?.delete ? '' : String(a?.[field] ?? '').trim();
     if (tag) tags.push(tag);
     else free.push(row);
   }

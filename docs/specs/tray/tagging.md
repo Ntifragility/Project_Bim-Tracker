@@ -203,3 +203,12 @@ pending deletions, `getExcelTagsForValidation` + `runTagValidation`
    CLOSED.
 3. `originalIfcTag`: carried through assignments and effective view; Register
    column owned by `excel-io/base.md`. CLOSED.
+
+## Independent assignment
+
+Automatic assignment tests the trimmed effective value of the target property.
+A populated field yields Already tagged and consumes no sequence number.
+Assigning or clearing CCP_Tag_Unico preserves SystemTag, including a blank value.
+Assigning, removing or renaming a system preserves CCP_Tag_Unico and its sequence.
+The pattern prefix formats the unique tag only. Recheck pending edits when
+applying a batch preview. Intentional edits through Properties remain available.

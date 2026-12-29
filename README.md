@@ -156,18 +156,13 @@ The manager labels systems as:
 
 The component list under the selected system shows each `CCP_Tag_Unico`, sequence
 number, local IFC element ID, and source. Clicking a component row highlights
-that single IFC element. **Regenerate Sequence** rewrites the selected system's
-engineering tags as `SystemTag-C001`, `SystemTag-C002`, and so on, using the current
-sorted component order.
+that single IFC element. **Regenerate Sequence** fills empty unique tags and
+skips occupied numbers. **Assign System Tag** fills only empty SystemTag fields.
+Automatic assignment reports **Already tagged** for occupied target fields,
+even if the other field is empty. Whitespace alone counts as empty.
 
-Removing from the manager deletes pending session assignments immediately. If the
-selected component came from an uploaded tagged IFC, the removal is stored as a
-pending deletion and **Export Tagged IFC** clears the saved `SystemTag`,
-`CCP_Tag_Unico`, and `SequenceNumber` values in the new exported IFC. The original
-source IFC is still left unchanged. The manager summary reports pending deletions,
-and the pending-deletions list lets you show one in the viewer or restore it
-before export if it was removed by mistake. Use **Restore all** to cancel every
-pending deletion in one step.
+Use Properties to intentionally replace a value. Removing or renaming a system
+preserves unique tags. Clearing a unique tag preserves system membership.
 
 Select **Validate Tags** before export to compare effective IFC tags with the
 selected Excel tag column. Duplicate nonblank engineering tags within an IFC, duplicate Excel system tags,

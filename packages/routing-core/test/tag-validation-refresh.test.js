@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { initSystemManager } from '../../../src/ui/system-manager.js';
 import { initTaggingPanel } from '../../../src/ui/tagging-panel.js';
 import { initTaggingAuxBar } from '../../../src/ui/tagging-aux-bar.js';
 
@@ -7,7 +8,7 @@ function node() {
   const classes = new Set();
   return {
     style: {}, dataset: {}, children: [], value: '',
-    classList: { add: name => classes.add(name), contains: name => classes.has(name) },
+    classList: { toggle() {}, add: name => classes.add(name), contains: name => classes.has(name) },
     append(...items) { this.children.push(...items); },
     appendChild(item) { this.append(item); },
     prepend(...items) { this.children.unshift(...items); },
@@ -76,7 +77,7 @@ test('automatic clicks and Tag Sel protect nonblank tags even with a sequence ga
   globalThis.document = { createElement: node, getElementById: () => null, body: node(), addEventListener() {} };
   globalThis.window = node();
   const a = { modelId:'M', localId:1, elementTag:' AT8.01.03 ' };
-  const b = { modelId:'M', localId:2, elementTag:'  ', systemTag:'AT8', componentId:'OLD' };
+  const b = { modelId:'M', localId:2, elementTag:'  ', systemTag:'KEEP-SYSTEM', componentId:'OLD' };
   const model = {model:{modelId:'M'}, existingProjectTags:new Map([[1,a],[2,b]])};
   const ctx = {loadedModels:[model], tagAssignments:new Map()};
   const dom = new Proxy({}, { get: (obj,key) => obj[key] ??= node() });
@@ -100,13 +101,104 @@ test('automatic clicks and Tag Sel protect nonblank tags even with a sequence ga
   assert.match(status.textContent, /^Already tagged · 1 skipped · 1 newly tagged/);
   assert.equal(api.getEffectiveElementRecord('M',2).elementTag, 'AT8.01.01');
   assert.equal(ctx.tagAssignments.size, 1);
+  assert.equal(api.getEffectiveElementRecord('M',2).systemTag, 'KEEP-SYSTEM');
   await button.click();
   assert.equal(status.textContent, 'Already tagged · 2 skipped');
   assert.equal(bar.getPattern().start, 2);
   bar.unassignElements([b]);
   assert.equal(api.getEffectiveElementRecord('M',2).elementTag, '');
+  assert.equal(api.getEffectiveElementRecord('M',2).systemTag, 'KEEP-SYSTEM');
   assert.equal(bar.getPattern().start, 1, 'clearing releases the first sequence number');
   bar.onElementSelected(b);
   assert.equal(api.getEffectiveElementRecord('M',2).elementTag, 'AT8.01.01');
   assert.doesNotMatch(status.textContent, /Already tagged/);
+});
+
+test('system and unique assignments protect only their target, including mixed selections', async t => {
+  const oldDocument = globalThis.document;
+  const oldWindow = globalThis.window;
+  t.after(() => { globalThis.document = oldDocument; globalThis.window = oldWindow; });
+  globalThis.document = { createElement: node, getElementById: () => null, body: node(), addEventListener() {} };
+  globalThis.window = node();
+  const rows = [
+    {modelId:'M',localId:1,elementTag:'AT8.01.03',systemTag:'  ',sequenceNumber:'03'},
+    {modelId:'M',localId:2,elementTag:'',systemTag:'KEEP'},
+    {modelId:'M',localId:3,elementTag:'',systemTag:''},
+    {modelId:'M',localId:4,elementTag:'FIXED',systemTag:'KEEP'},
+  ];
+  const model = {model:{modelId:'M'},existingProjectTags:new Map(rows.map(row => [row.localId,row]))};
+  const ctx = {loadedModels:[model], tagAssignments:new Map(), traySelection:new Map(), selectionOrderKeys:[]};
+  const dom = new Proxy({}, {get:(obj,key) => obj[key] ??= node()});
+  const api = {findLoadedModelEntry:()=>model, selectionConfirmed:()=>true, renderExcelTable(){},
+    getSelectedModelIdMap:()=>({M:[1,2,3,4]}), readElementIdentity:async (_,id)=>({modelId:'M',localId:id})};
+  const panel = initTaggingPanel(ctx,dom,api);
+  const manager = initSystemManager(ctx,dom,api);
+  let notice = '';
+  api.updateTagAssignmentUi = msg => { notice = msg; };
+  const bar = initTaggingAuxBar(ctx,dom,api);
+  const record = id => api.getEffectiveElementRecord('M',id);
+  assert.equal(await panel.assignElementsToSystem('NEW',rows),true);
+  assert.match(notice,/Already tagged · 2 skipped/);
+  assert.equal(record(1).elementTag,'AT8.01.03');
+  assert.equal(record(1).sequenceNumber,'03');
+  assert.equal(record(1).systemTag,'NEW');
+  assert.equal(record(3).elementTag,'');
+  assert.equal(record(3).systemTag,'NEW');
+  assert.equal(record(2).systemTag,'KEEP');
+  assert.equal(record(4).elementTag,'FIXED');
+  assert.equal(ctx.tagAssignments.size,2);
+  assert.equal(await panel.assignElementsToSystem('OTHER',[rows[0]]),false);
+  assert.match(notice,/Already tagged · NEW/);
+  assert.equal(record(1).systemTag,'NEW');
+  assert.equal(manager.getTraySystemSummaries().find(x=>x.tag==='NEW').count,2);
+  bar.undoLast();
+  assert.equal(record(1).systemTag,'  ');
+  bar.redoLast();
+  assert.equal(record(1).elementTag,'AT8.01.03');
+  assert.equal(await manager.regenerateSelectedSystemSequence(),true);
+  assert.equal(record(1).elementTag,'AT8.01.03');
+  assert.equal(record(3).elementTag,'NEW-C001');
+  assert.equal(record(3).systemTag,'NEW');
+  assert.match(notice,/Already tagged · 1 skipped/);
+  bar.setElementsProperties([rows[2]],{systemTag:''});
+  assert.equal(record(3).elementTag,'NEW-C001');
+  bar.unassignElements([rows[2]]);
+  bar.open({clickMode:true});
+  bar.applyPattern({prefix:'DIFFERENT.',start:1,digits:2});
+  bar.onElementSelected(rows[2]);
+  assert.equal(record(3).systemTag,'');
+  assert.equal(record(3).elementTag,'DIFFERENT.01');
+  bar.onElementSelected(rows[1]);
+  assert.equal(record(2).systemTag,'KEEP');
+  assert.equal(record(2).elementTag,'DIFFERENT.02');
+});
+
+test('batch preview skips populated unique tags and apply retains the latest system', async t => {
+  const oldDocument = globalThis.document;
+  t.after(() => { globalThis.document = oldDocument; });
+  globalThis.document = {createElement:node, body:node()};
+  const model = {model:{modelId:'M'},existingProjectTags:new Map([
+    [1,{elementTag:'OLD',systemTag:''}], [2,{elementTag:'',systemTag:'BEFORE'}],
+  ])};
+  const ctx = {loadedModels:[model], tagAssignments:new Map(), traySelection:new Map(), selectionOrderKeys:[]};
+  const dom = new Proxy({}, {get:(obj,key) => obj[key] ??= node()});
+  const api = {
+    findLoadedModelEntry:()=>model, selectionConfirmed:()=>true, renderExcelTable(){},
+    getSelectedModelIdMap:()=>({M:[1,2]}), readElementIdentity:async (_,id)=>({modelId:'M',localId:id}),
+    updateExcelNavigationUi(){}, countModelIdMapItems:()=>2, findSystemMembers:()=>[], renderTraySystemManager(){},
+  };
+  const panel = initTaggingPanel(ctx,dom,api);
+  for (const [key,value] of Object.entries({batchPrefix:'PT',batchSystem:'1',batchElementKind:'tray',
+    batchTrayCode:'01',batchFittingCode:'02',batchSequenceDigits:'2',batchStartSequence:'1'})) dom[key].value=value;
+  panel.wireBatchControls();
+  await dom.btnPreviewBatchTags.click();
+  assert.equal(ctx.batchPreviewAssignments.length,1);
+  assert.match(dom.batchStatus.textContent,/Already tagged/);
+  model.existingProjectTags.get(2).systemTag='AFTER';
+  dom.btnApplyBatchTags.click();
+  assert.equal(api.getEffectiveElementRecord('M',2).systemTag,'AFTER');
+  assert.equal(api.getEffectiveElementRecord('M',2).elementTag,'PT1.01.01');
+  assert.equal(api.getEffectiveElementRecord('M',1).elementTag,'OLD');
+  assert.equal(api.getEffectiveElementRecord('M',1).systemTag,'');
+  assert.equal(ctx.tagAssignments.size,1);
 });

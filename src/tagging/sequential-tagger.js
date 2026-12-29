@@ -68,8 +68,6 @@ export function allocateSequentialTags({
       .filter(Boolean),
   );
 
-  // Derive a clean SystemTag by stripping trailing separator characters (., -, _, /)
-  const systemTag = cleanPrefix.replace(/[.\-_/:\s]+$/, '') || cleanPrefix;
   const d = Math.max(1, Math.min(6, Number.parseInt(digits, 10) || 2));
   let seq = Math.max(1, Number.parseInt(startSequence, 10) || 1);
   const assignments = [];
@@ -83,7 +81,6 @@ export function allocateSequentialTags({
     used.add(elementTag.toLowerCase());
     assignments.push({
       ...el,
-      systemTag,
       elementTag,
       sequenceNumber,
       schemeVersion: 'seq-1',

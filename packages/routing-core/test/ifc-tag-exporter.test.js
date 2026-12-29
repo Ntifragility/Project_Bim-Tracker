@@ -238,3 +238,17 @@ test('CCP assignment map keeps untagged engineering data only on the direct elem
   assert.equal(assignments.get(10).subTipo, '900');
   assert.equal(assignments.get(10).elementTag, '');
 });
+
+test('system-only and unique-only assignments survive separate IFC round trips', () => {
+  for (const first of ['elementTag','systemTag']) {
+    const other = first === 'elementTag' ? 'systemTag' : 'elementTag';
+    const values = {elementTag:'AT8.01.03',systemTag:'DIFFERENT'};
+    let source = fixture;
+    for (const patch of [{[first]:values[first]}, {[other]:values[other]}, {[other]:''}]) {
+      source = addTraySystemAssignmentsToIfc(source,[{localId:10,...patch}]).text;
+      const row = extractTraySystemAssignmentsFromIfc(source).get(10);
+      assert.equal(row[first],values[first]);
+      assert.equal(row[other],patch[other] ?? '');
+    }
+  }
+});

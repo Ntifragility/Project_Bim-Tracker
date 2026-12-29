@@ -574,7 +574,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     // sequence, a previous clear or a populated system cannot change that.
     const { free: elements, tags } = splitTagged(selection, el =>
       api.getEffectiveElementRecord?.(el.modelId, el.localId)
-        ?? ctx.tagAssignments.get(getAssignmentKey(el.modelId, el.localId)));
+        ?? ctx.tagAssignments.get(getAssignmentKey(el.modelId, el.localId)) ?? el);
     if (!elements.length) {
       alreadyTagged(tags.length === 1 ? tags[0] : tags.length + ' skipped');
       return false;
@@ -603,6 +603,8 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const autoEscAcc = deriveEscAccFromUniqueTag(assignment.elementTag || '');
       const applied = {
         ...assignment,
+        systemTag: base?.systemTag ?? assignment.systemTag ?? '',
+        delete: false,
         plano: base?.plano || '',
         rev: base?.rev || '',
         subTipo: base?.subTipo || '',
@@ -634,11 +636,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
       : `Tagged ${result.assignments.length} elements (${firstTag} → ${lastTag})`;
 
     if (tags.length) statusText = 'Already tagged · ' + tags.length + ' skipped · ' + elements.length + ' newly tagged';
-    if (result.assignments[0]?.systemTag) {
-      ctx.selectedTraySystemTag = result.assignments[0].systemTag;
-      if (dom.systemTagInput) dom.systemTagInput.value = result.assignments[0].systemTag;
-    }
-
     commitProjection({ clearSelectionWhenHidden: true });
     return true;
   }
@@ -702,38 +699,9 @@ export function initTaggingAuxBar(ctx, dom, api) {
       if (!item?.modelId || item.localId === undefined) continue;
       const key = getAssignmentKey(item.modelId, item.localId);
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
-      const existingSaved = api.findLoadedModelEntry?.(item.modelId)?.existingProjectTags?.get(Number(item.localId));
-      const hasCustomProps = Boolean(
-        prev?.plano || prev?.rev || prev?.subTipo || prev?.escAcc || prev?.tension || prev?.tipoMaterial,
-      );
-      const applied = existingSaved
-        ? {
-            modelId: item.modelId,
-            localId: Number(item.localId),
-            globalId: item.globalId || existingSaved.globalId || '',
-            type: item.type || existingSaved.type || '',
-            name: item.name || existingSaved.name || '',
-            modelName: item.modelName || existingSaved.modelName || '',
-            plano: prev?.plano ?? existingSaved.plano ?? '',
-            rev: prev?.rev ?? existingSaved.rev ?? '',
-            subTipo: prev?.subTipo ?? existingSaved.subTipo ?? '',
-            escAcc: prev?.escAcc ?? existingSaved.escAcc ?? '',
-            tension: prev?.tension ?? existingSaved.tension ?? '',
-            tipoMaterial: prev?.tipoMaterial ?? existingSaved.tipoMaterial ?? '',
-            elementTag: '',
-            systemTag: '',
-            sequenceNumber: '',
-            delete: true,
-          }
-        : hasCustomProps
-          ? {
-              ...prev,
-              elementTag: '',
-              systemTag: '',
-              sequenceNumber: '',
-              delete: false,
-            }
-          : null;
+      const base = api.getEffectiveElementRecord?.(item.modelId, item.localId) ?? prev ?? item;
+      if (base.delete || !String(base.elementTag ?? '').trim()) continue;
+      const applied = patchRecord(item, { ...prev, ...base }, { elementTag: '' });
       snapshotEntries.push({
         key,
         modelId: item.modelId,
@@ -741,8 +709,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         previous: prev,
         applied,
       });
-      if (applied) ctx.tagAssignments.set(key, applied);
-      else ctx.tagAssignments.delete(key);
+      ctx.tagAssignments.set(key, applied);
     }
     if (!snapshotEntries.length) return false;
 
@@ -777,84 +744,24 @@ export function initTaggingAuxBar(ctx, dom, api) {
     return unassignElements(tagged);
   }
 
-  function setElementsUniqueTag(elements, { elementTag = '', systemTag = '', systemTagProvided = false } = {}) {
-    if (!Array.isArray(elements) || elements.length === 0) return false;
+  function setElementsUniqueTag(elements, { elementTag = '' } = {}) {
+    if (!elements?.length) return false;
     const cleanTag = String(elementTag ?? '').trim();
-    if (!cleanTag || cleanTag === '-') {
-      return unassignElements(elements);
+    if (!cleanTag || cleanTag === '-') return unassignElements(elements);
+    const { free, tags } = splitTagged(elements, el => api.getEffectiveElementRecord(el.modelId, el.localId) ?? el);
+    if (!free.length) {
+      alreadyTagged(tags.length === 1 ? tags[0] : tags.length + ' skipped');
+      return false;
     }
-
-    if (api.rejectTagConflict?.(elements.map(el => ({...el, elementTag: cleanTag})))) return false;
-    const snapshotEntries = [];
-    for (const element of elements) {
-      if (!element?.modelId || element.localId === undefined) continue;
-      const key = getAssignmentKey(element.modelId, element.localId);
-      const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
-      const base = api.getEffectiveElementRecord?.(element.modelId, element.localId) || prev;
-      const derivedSystem = systemTagProvided
-        ? String(systemTag ?? '').trim()
-        : String(systemTag ?? '').trim() ||
-          base?.systemTag ||
-
-          cleanTag.replace(/[.\-_]?\d+$/, '').replace(/[.\-_]+$/, '') ||
-          cleanTag;
-      const seqMatch = cleanTag.match(/(\d+)$/);
-      const derivedSeq = seqMatch ? seqMatch[1] : base?.sequenceNumber || '01';
-      const autoEscAcc = deriveEscAccFromUniqueTag(cleanTag);
-
-      const applied = {
-        ...(base || {}),
-        modelId: element.modelId,
-        localId: Number(element.localId),
-        globalId: element.globalId || base?.globalId || '',
-        type: element.type || base?.type || '',
-        name: element.name || base?.name || '',
-        modelName: element.modelName || base?.modelName || '',
-        elementTag: cleanTag,
-        systemTag: derivedSystem,
-        sequenceNumber: derivedSeq,
-        plano: base?.plano || '',
-        rev: base?.rev || '',
-        subTipo: base?.subTipo || '',
-        escAcc: base?.escAcc || autoEscAcc || '',
-        tension: base?.tension || '',
-        tipoMaterial: base?.tipoMaterial || '',
-        source: 'pending',
-        delete: false,
-        excelRowIndex: base?.excelRowIndex ?? ctx.selectedExcelRowIndex,
-      };
-
-      snapshotEntries.push({
-        key,
-        modelId: element.modelId,
-        localId: Number(element.localId),
-        previous: prev,
-        applied,
-      });
-      ctx.tagAssignments.set(key, applied);
-    }
-
-    if (!snapshotEntries.length) return false;
-    redoStack.length = 0;
-    undoStack.push({
-      type: 'edit',
-      prevSeq: currentSeq,
-      nextSeq: currentSeq,
-      entries: snapshotEntries,
-    });
-    if (undoStack.length > 50) undoStack.shift();
-
-    statusText =
-      snapshotEntries.length === 1
-        ? `Updated tag on #${snapshotEntries[0].localId} → ${cleanTag}`
-        : `Assigned UNIQUE TAG ${cleanTag} to ${snapshotEntries.length} elements`;
-    commitProjection({ tone: 'success' });
-    return true;
+    const applied = setElementsProperties(free, { elementTag: cleanTag });
+    if (applied && tags.length) alreadyTagged(tags.length + ' skipped');
+    return applied;
   }
 
   function editElementTag(element, opts = {}) {
     if (!element?.modelId || element.localId === undefined) return false;
-    return setElementsUniqueTag([element], opts);
+    // Explicit edits can replace a value. Assignment commands only fill empty fields.
+    return setElementsProperties([element], { elementTag: opts.elementTag ?? '' });
   }
 
   function applySyncedElementProperties(updates = [], { summaryText = '', tagChanges = [], indexed = null } = {}) {
@@ -953,6 +860,9 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const key = getAssignmentKey(el.modelId, el.localId);
       const previous = ctx.tagAssignments.get(key) || null;
       const base = { ...previous, ...api.getEffectiveElementRecord(el.modelId, el.localId) };
+      // Keep a supplied selection value when no saved or pending record exists.
+      if (base.systemTag === undefined && el.systemTag !== undefined) base.systemTag = el.systemTag;
+      if (base.elementTag === undefined && el.elementTag !== undefined) base.elementTag = el.elementTag;
       const applied = patchRecord(el, base, patch);
       if (Object.keys(patch).every(k => (applied[k] ?? '') === (base[k] ?? ''))) continue;
       entries.push({ key, modelId: el.modelId, localId: Number(el.localId), previous, applied });
