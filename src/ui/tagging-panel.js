@@ -531,6 +531,14 @@ export function initTaggingPanel(ctx, dom, api) {
       excelTags: getExcelTagsForValidation(),
     });
 
+    // Missing internal component IDs are advisory for tray exports.
+    result.errors = result.errors.filter(issue => {
+      if (issue.code !== 'missing-component-id') return true;
+      result.warnings.push(issue);
+      return false;
+    });
+    result.counts.warnings = result.warnings.length;
+
     // Backends may group equal IDs across independent IFCs. Scope collisions here.
     result.errors = result.errors.filter(e => e.code !== 'duplicate-component-id');
     for (const items of tagConflicts(getEffectiveTaggedElements())) {
