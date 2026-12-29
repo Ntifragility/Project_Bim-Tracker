@@ -168,6 +168,23 @@ function mapDbRowToGlobalIdRegistryRow(row) {
   };
 }
 
+// A successful HTTP response alone does not confirm a committed batch.
+function confirmedRegistryRows(response, sourceId, chunk) {
+  const rows = Array.isArray(response?.rows) ? response.rows.map(mapDbRowToGlobalIdRegistryRow) : [];
+  const expected = new Map(chunk.map(row => [row.ifcGlobalId, row]));
+  const matches = rows.length === chunk.length && response.upsertedCount === chunk.length &&
+    rows.every(row => {
+      const sent = expected.get(row.ifcGlobalId);
+      if (!sent || row.sourceModelId !== sourceId || !ISO_TIMESTAMP_RE.test(row.updatedAt)
+          || Number.isNaN(Date.parse(row.updatedAt))) return false;
+      expected.delete(row.ifcGlobalId);
+      return ['uniqueTag','subTipo','tension','escAcc'].every(key => row[key] === sent[key]);
+    });
+  if (!matches) throw new SupabaseIoError('Registry did not confirm the submitted values. Read again before retrying.',
+    {code:'UNVERIFIED_WRITE', status:502});
+  return rows;
+}
+
 async function parseErrorFromResponse(res) {
   let bodyText = '';
   try {
@@ -796,20 +813,21 @@ export function createSupabaseGatewayClient(
 
       for (let i = 0; i < payloadRows.length; i += safeBatchSize) {
         const chunk = payloadRows.slice(i, i + safeBatchSize);
-        let res;
+        let returned;
         let dispatched = false;
         try {
           if (typeof beforeChunk === 'function') {
             await beforeChunk({ chunkIndex: confirmedChunks, totalChunks, chunk });
           }
           dispatched = true;
-          res = await callGateway(
+          const res = await callGateway(
             { operation: 'push_by_global_id', sourceModelId: srcId, rows: chunk },
             { signal },
           );
+          returned = confirmedRegistryRows(res, srcId, chunk);
         } catch (err) {
           const isPreSendAbort = !dispatched;
-          const unknownOutcome = dispatched && (err?.code === 'TIMEOUT' || err?.code === 'NETWORK_ERROR');
+          const unknownOutcome = dispatched && (err?.code === 'UNVERIFIED_WRITE' || err?.code === 'TIMEOUT' || err?.code === 'NETWORK_ERROR');
           const partial = {
             confirmedChunks,
             totalChunks,
@@ -831,7 +849,6 @@ export function createSupabaseGatewayClient(
           });
           throw wrapped;
         }
-        const returned = Array.isArray(res?.rows) ? res.rows.map(mapDbRowToGlobalIdRegistryRow) : [];
         savedRows.push(...returned);
         confirmedChunks += 1;
         confirmedCount += chunk.length;

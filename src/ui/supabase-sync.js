@@ -16,6 +16,7 @@ import {
   computePendingDeletedTags,
   normalizeUniqueTagKey,
   isEligibleTrayElement,
+  canProbeRegistryPart,
   extractGlobalIdUpsertRows,
   computeGlobalIdSyncPlan,
   planIndependentToDbPush,
@@ -36,9 +37,9 @@ export const SUPABASE_SYNC_COMMANDS = Object.freeze({
     label: 'From DB',
     icon: 'regen',
     keytip: 'TSY',
-    tooltip: 'Pull SUB_TIPO, TENSION, and ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG',
+    tooltip: 'Restore UNIQUE TAG, SUB_TIPO, TENSION and ESC/ACC by bound source and IFC GlobalId',
     auxTooltip:
-      'Pull SUB_TIPO, TENSION, and ESC/ACC from Supabase DB onto all elements sharing each UNIQUE TAG (Right-click for DB Settings)',
+      'Restore UNIQUE TAG, SUB_TIPO, TENSION and ESC/ACC by bound source and IFC GlobalId (Right-click for DB Settings)',
     enabled: (api) => !api?.supabaseSync?.isBusy?.(),
     run: async (api, options) => api?.supabaseSync?.synchronize?.(options),
   }),
@@ -142,7 +143,7 @@ export function initSupabaseSync(
     return String(entry?.model?.modelId || entry?.model?.uuid || entry?.uuid || '').trim();
   }
 
-  function getEligibleSyncElements({ modelId = activeBoundModelId } = {}) {
+  function getEligibleSyncElements({ modelId = activeBoundModelId, probeParts = false } = {}) {
     const targetModelId = String(modelId ?? '').trim();
     const modelIndex = ctx?.engine?.modelIndex;
     if (modelIndex && typeof modelIndex.getRecords === 'function') {
@@ -163,7 +164,7 @@ export function initSupabaseSync(
             typeName: rec.type || '',
             ...resolveEngineeringFields(rec, eff),
           };
-          if (!isEligibleTrayElement(candidate)) continue;
+          if (!isEligibleTrayElement(candidate) && !(probeParts && canProbeRegistryPart(candidate))) continue;
           out.push(candidate);
         }
         return out;
@@ -1049,7 +1050,7 @@ export function initSupabaseSync(
       SUPABASE_SYNC_COMMANDS.fromDb.label,
       { openSettingsIfMissing },
       async ({ cfg, client, signal, requestEpoch }) => {
-        if (api.rejectTagConflict?.([], true)) {
+        if (typeof client?.fetchByGlobalIds !== 'function' && api.rejectTagConflict?.([], true)) {
           return { tone: 'error', toastMessage: 'Duplicate UNIQUE TAG', detailMessage: 'Resolve duplicate tags before sync.',
             result: { ok: false, reason: 'duplicate-tag' } };
         }
@@ -1073,7 +1074,9 @@ export function initSupabaseSync(
               result: { ok: false, reason: 'indexing-incomplete' },
             };
           }
-          const eligible = getEligibleSyncElements({ modelId: activeBoundModelId });
+          const readScope = () => getEligibleSyncElements({ modelId: requestEpoch.boundModelId, probeParts: true });
+          const eligible = readScope();
+          const snapshot = computeEligibleSnapshotFingerprint(eligible);
           if (eligible.length === 0) {
             return {
               tone: 'warning',
@@ -1085,18 +1088,20 @@ export function initSupabaseSync(
           const globalIds = eligible.map((e) => e.globalId).filter(Boolean);
           const registryRows = await client.fetchByGlobalIds({
             sourceModelId: activeSourceModelId,
-            globalIds: globalIds.length > 0 ? globalIds : null,
+            globalIds,
             signal,
           });
 
-          if (
+          const stale = () => (
             requestEpoch.accountId !== (sessionState?.user?.id || '') ||
             requestEpoch.connectionId !== activeConnectionId ||
             requestEpoch.sourceModelId !== activeSourceModelId ||
             requestEpoch.boundModelId !== activeBoundModelId ||
             (requestEpoch.boundEntry && !ctx.loadedModels.includes(requestEpoch.boundEntry)) ||
-            requestEpoch.modelKey !== getModelSnapshotKey()
-          ) {
+            requestEpoch.modelKey !== getModelSnapshotKey() ||
+            snapshot !== computeEligibleSnapshotFingerprint(readScope())
+          );
+          if (stale()) {
             return {
               tone: 'warning',
               toastMessage: 'From DB · Cancelled',
@@ -1105,7 +1110,6 @@ export function initSupabaseSync(
             };
           }
 
-          recordSyncedVersions(requestEpoch, registryRows);
           const plan = computeGlobalIdSyncPlan(eligible, registryRows, {
             sourceModelId: activeSourceModelId,
             conflictMode: cfg.conflictMode,
@@ -1137,16 +1141,27 @@ export function initSupabaseSync(
             if (confirmed) approvedTagChanges = plan.tagChanges;
           }
 
-          const totalChanged = plan.updates.length + approvedTagChanges.length;
-          const toastMessage = totalChanged > 0
-            ? `From DB · ${totalChanged} element${totalChanged === 1 ? '' : 's'} updated`
-            : plan.summary.matchedElements > 0
-              ? 'From DB · Already up to date'
-              : 'From DB · No matching GlobalIds';
-          const tone = totalChanged > 0 || plan.summary.matchedElements > 0 ? 'success' : 'warning';
-          const detailMessage = `${toastMessage} in [${projectCode}] (${plan.summary.matchedElements} matched by GlobalId).`;
+          if (plan.tagChanges.length && stale()) {
+            return { tone: 'warning', toastMessage: 'From DB · Edits changed. Retry.',
+              result: { ok: false, reason: 'stale' } };
+          }
+          const changed = new Set([...plan.updates, ...approvedTagChanges].map(row => row.ifcGlobalId));
+          const declined = plan.tagChanges.length - approvedTagChanges.length;
+          const { matchedElements, skippedConflicts, unmatchedGlobalIds } = plan.summary;
+          const notes = [];
+          if (declined) notes.push(`${declined} tag changes declined`);
+          if (skippedConflicts) notes.push(`${skippedConflicts} conflicts skipped (fill empty only)`);
+          if (unmatchedGlobalIds.length) notes.push(`${unmatchedGlobalIds.length} without a DB row`);
+          const outcome = changed.size ? `${changed.size} element${changed.size === 1 ? '' : 's'} updated`
+            : !matchedElements ? 'No matching GlobalIds' : notes.length ? 'No changes applied' : 'Already up to date';
+          const toastMessage = ['From DB', outcome, ...notes].join(' · ');
+          const tone = notes.length || !matchedElements ? 'warning' : 'success';
+          const detailMessage = `${toastMessage} in [${projectCode}] (${matchedElements} matched by GlobalId).`;
 
+          // A tag-only pull must preserve direct IFC fields absent from the assignment cache.
+          const indexed = new Map(eligible.map(row => [row.globalId, row]));
           const applyRes = api.applySyncedElementProperties?.(plan.updates, {
+            indexed,
             summaryText: detailMessage,
             tagChanges: approvedTagChanges,
           });
@@ -1157,6 +1172,15 @@ export function initSupabaseSync(
               detailMessage: 'From DB · Tag changes rejected by IFC-wide uniqueness validation.',
               result: { ok: false, reason: 'duplicate-tag', plan },
             };
+          }
+          if (changed.size && applyRes?.appliedCount !== changed.size) {
+            return { tone: 'error', toastMessage: 'From DB · Could not confirm all changes',
+              result: { ok: false, reason: 'incomplete-apply', plan } };
+          }
+          // A declined change must not authorize overwriting its remote version later.
+          const declinedIds = new Set(declined ? plan.tagChanges.map(row => row.ifcGlobalId) : []);
+          if (!skippedConflicts) {
+            recordSyncedVersions(requestEpoch, registryRows.filter(row => !declinedIds.has(row.ifcGlobalId)));
           }
           return {
             tone,
@@ -1234,7 +1258,7 @@ export function initSupabaseSync(
       SUPABASE_SYNC_COMMANDS.toDb.label,
       { openSettingsIfMissing },
       async ({ cfg, client, signal, requestEpoch }) => {
-        if (api.rejectTagConflict?.([], true)) {
+        if (typeof client?.upsertByGlobalId !== 'function' && api.rejectTagConflict?.([], true)) {
           return { tone: 'error', toastMessage: 'Duplicate UNIQUE TAG', detailMessage: 'Resolve duplicate tags before sync.',
             result: { ok: false, reason: 'duplicate-tag' } };
         }
@@ -1499,11 +1523,11 @@ export function initSupabaseSync(
 
               const detail = unknownOutcome
                 ? `To DB · Unknown outcome (${committedCount} committed, ${failedCount} unknown, ${unsentCount} unsent). Reread before retrying.`
-                : `To DB · Partial write (${committedCount} committed, ${failedCount} failed, ${unsentCount} unsent).`;
+                : `To DB · ${committedCount ? 'Partial write' : 'Write failed'} (${committedCount} committed, ${failedCount} failed, ${unsentCount} unsent).`;
               return {
                 tone: 'error',
                 toastMessage: detail,
-                detailMessage: detail,
+                detailMessage: [detail, err?.code, err?.message].filter(Boolean).join(' · '),
                 result: {
                   ok: false,
                   reason: unknownOutcome ? 'unknown-outcome' : 'partial-write',

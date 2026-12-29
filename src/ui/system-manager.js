@@ -44,7 +44,7 @@ export function initSystemManager(ctx, dom, api) {
             localId: Number(localId),
             globalId: '',
             systemTag: projectTag.systemTag,
-            elementTag: projectTag.elementTag || projectTag.componentId,
+            elementTag: projectTag.elementTag ?? '',
             componentId: projectTag.componentId,
             elementKind: projectTag.elementKind || '',
             typeCode: projectTag.typeCode || '',
@@ -178,7 +178,7 @@ export function initSystemManager(ctx, dom, api) {
     const modelId = modelEntry.model.modelId || modelEntry.model.uuid || member.modelId;
     try {
       if (!await api.applySelectionMap({ [modelId]: new Set([Number(member.localId)]) }, {source:'system', zoom:true})) return;
-      api.updateTagAssignmentUi(`Highlighted component "${member.componentId || `#${member.localId}`}".`);
+      api.updateTagAssignmentUi(`Highlighted component "${member.elementTag || `#${member.localId}`}".`);
     } catch (error) {
       console.warn('[Tray Systems] Component highlight failed:', error);
       api.updateTagAssignmentUi(`Warning: component #${member.localId} could not be highlighted.`, 'warning');
@@ -273,7 +273,7 @@ export function initSystemManager(ctx, dom, api) {
   }
 
   function formatContinuityComponent(member) {
-    return member.componentId || `#${member.localId}`;
+    return member.elementTag || `#${member.localId}`;
   }
 
   function renderTraySystemContinuityReport() {
@@ -379,9 +379,9 @@ export function initSystemManager(ctx, dom, api) {
       item.className = 'tray-system-component-item';
       item.title = 'Click to highlight this component in the viewer.';
 
-      const componentId = document.createElement('span');
+      const elementTag = document.createElement('span');
       componentId.className = 'tray-system-component-id';
-      componentId.textContent = member.componentId || '(missing component ID)';
+      componentId.textContent = member.elementTag || '(untagged)';
 
       const meta = document.createElement('span');
       meta.className = 'tray-system-component-meta';
@@ -641,15 +641,15 @@ export function initSystemManager(ctx, dom, api) {
         ? Math.max(2, String(member.sequenceNumber || '').length)
         : 3;
       const sequenceNumber = String(typeSequence).padStart(sequenceDigits, '0');
-      const componentId = usesPatternV2
+      const elementTag = usesPatternV2
         ? `${ctx.selectedTraySystemTag}.${member.typeCode}.${sequenceNumber}`
         : `${ctx.selectedTraySystemTag}-C${sequenceNumber}`;
       proposed.push({
         ...identity,
         ...retainedProperties(api.getEffectiveElementRecord(member)),
         systemTag: ctx.selectedTraySystemTag,
-        elementTag: componentId,
-        componentId,
+        elementTag,
+        componentId: member.componentId ?? '',
         elementKind: member.elementKind || '',
         typeCode: member.typeCode || '',
         sequenceNumber,
@@ -823,8 +823,8 @@ export function initSystemManager(ctx, dom, api) {
           ...identity,
           ...retainedProperties(api.getEffectiveElementRecord(member)),
           systemTag: newTag,
-          elementTag: componentId,
-          componentId,
+          elementTag,
+          componentId: member.componentId ?? '',
           elementKind: member.elementKind || '',
           typeCode: member.typeCode || '',
           sequenceNumber,

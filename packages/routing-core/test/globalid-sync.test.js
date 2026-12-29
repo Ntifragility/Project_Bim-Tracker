@@ -27,6 +27,8 @@ import {
   createSupabaseGatewayClient,
   createSupabaseRegistryClient,
 } from 'supabase-io';
+import { validateTrayTags } from '../../../src/tagging/tag-integrity.js';
+import { validateTagIntegrity } from '../../../src/ifc/tag-validator.js';
 import { initSupabaseSync } from '../../../src/ui/supabase-sync.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -199,6 +201,40 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     assert.equal(planWithTag.tagChanges[0].afterTag, 'PT4.02.04');
   });
 
+  it('limits recovery of unmarked parts to exact source membership, including duplicate GlobalId checks', () => {
+    const part = {modelId:'a',localId:963,ifcClass:'IfcBuildingElementPart',globalId:GID_A};
+    const remote = {sourceModelId:'s',ifcGlobalId:GID_A,uniqueTag:'AT8.01.03'};
+    const pull = (elements, row) => computeGlobalIdSyncPlan(elements,[row],{sourceModelId:'s'});
+    assert.equal(pull([part],remote).tagChanges.length,1);
+    assert.equal(pull([part],{...remote,sourceModelId:'other'}).tagChanges.length,0);
+    assert.equal(pull([part],{...remote,ifcGlobalId:GID_B}).tagChanges.length,0);
+    assert.equal(pull([{...part,ifcClass:'IfcWall'}],remote).tagChanges.length,0);
+    assert.equal(pull([part,{...part,localId:964}],remote).ok,false);
+    assert.equal(validateSyncSourceElements([part]).eligibleElements.length,0);
+  });
+
+  it('validates the visible tag per IFC without manufacturing a ComponentId', () => {
+    const a = Object.freeze({modelId:'a',localId:963,elementTag:'AT8.01.03',componentId:''});
+    const b = {...a,localId:2,componentId:'legacy',elementTag:'at8.01.03'};
+    assert.equal(validateTrayTags(validateTagIntegrity,[a,{...b,modelId:'b'}],[]).valid,true);
+    assert.equal(validateTrayTags(validateTagIntegrity,[a,b],[]).errors[0].code,'duplicate-unique-tag');
+    assert.equal(validateTrayTags(validateTagIntegrity,[a],[{tag:''}]).valid,false);
+    assert.equal(a.componentId,'');
+  });
+
+  it('never counts incomplete or mismatched gateway replies as committed', async () => {
+    const row = {ifcGlobalId:GID_A, uniqueTag:'AT8.01.03', insertOnly:true};
+    const saved = {...row, sourceModelId:'s', updatedAt:'2026-12-26T01:00:00Z'};
+    for (const rows of [[], [saved,saved], [{...saved,uniqueTag:null}], [{...saved,sourceModelId:'other'}]]) {
+      const gw = createSupabaseGatewayClient(
+        {centralUrl:'https://example.supabase.co',publishableKey:'pk-test'},
+        {connectionId:'c',getAccessToken:async ()=>'jwt',fetchImpl:async ()=>
+          new Response(JSON.stringify({rows,upsertedCount:1}),{status:200})});
+      await assert.rejects(gw.upsertByGlobalId({sourceModelId:'s',rows:[row]}),
+        e=>e.code==='UNVERIFIED_WRITE' && e.partial.unknownOutcome && !e.partial.confirmedCount);
+    }
+  });
+
   it('gateway client supports source model listing/creation, GlobalId pull, and GlobalId upsert with optimistic updatedAt', async () => {
     const calls = [];
     const fakeFetch = async (url, init) => {
@@ -369,6 +405,33 @@ describe('GlobalId identity & CCP_Tag_Unico alias contract', () => {
     assert.equal(pullRes.ok, true);
     assert.equal(appliedCalls.at(-1).updates[0].after.subTipo, '1200');
     assert.equal(appliedCalls.at(-1).tagChanges.length, 0);
+    // Reload the generic IFC part without the pending tag that qualified it for upload.
+    ctx.engine.modelIndex.getRecords = () => [
+      {modelId:'m1', localId:963, globalId:GID_A, ifcClass:'IfcBuildingElementPart'},
+      {modelId:'m1', localId:964, globalId:GID_B, ifcClass:'IfcBuildingElementPart'},
+      {modelId:'m2', localId:963, globalId:GID_A, ifcClass:'IfcBuildingElementPart'},
+    ];
+    Object.assign(elementState, {elementTag:'AT8.01.03', componentId:'', subTipo:'900'});
+    const lookup = (_, id) => id === 963 ? elementState : null;
+    api.getEffectiveElementRecord = lookup;
+    assert.equal((await sync.pushToRegistry({openSettingsIfMissing:false})).ok, true);
+    api.getEffectiveElementRecord = () => null;
+    assert.equal(sync.getEligibleSyncElements().length, 0);
+    const declined = await sync.synchronize({confirmTagChanges: () => false});
+    assert.match(declined.summaryText, /declined/);
+    const restored = await sync.synchronize({confirmTagChanges: () => true});
+    assert.equal(restored.ok, true);
+    const call = appliedCalls.at(-1);
+    assert.deepEqual(call.tagChanges.map(x=>[x.modelId,x.localId,x.afterTag]), [['m1',963,'AT8.01.03']]);
+    assert.equal(call.updates[0].after.subTipo, '900');
+    assert.match(restored.summaryText, /1 element updated/);
+    assert.equal(sync.getEligibleSyncElements().length, 0);
+    const stale = await sync.synchronize({confirmTagChanges: () => {
+      api.getEffectiveElementRecord = lookup;
+      return true;
+    }});
+    assert.equal(stale.reason, 'stale');
+    assert.equal(appliedCalls.at(-1), call);
   });
 
   it('centralized CCP_TRAY_SYSTEM registry: deduplicates catalog aliases, resolves legacy saved filters, and keeps ComponentId independent', () => {

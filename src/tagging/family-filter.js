@@ -45,7 +45,7 @@ export function splitTagged(rows, lookup) {
   const free = [], tags = [];
   for (const row of rows) {
     const a = lookup(row);
-    const tag = a?.delete ? '' : String(a?.elementTag || a?.componentId || '').trim();
+    const tag = a?.delete ? '' : String(a?.elementTag ?? a?.componentId ?? '').trim();
     if (tag) tags.push(tag);
     else free.push(row);
   }

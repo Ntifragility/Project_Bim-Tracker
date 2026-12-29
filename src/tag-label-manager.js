@@ -133,7 +133,7 @@ export class TagLabelManager {
       if (!elem.modelId || elem.localId === undefined || elem.localId === null) continue;
       // Floating tags must ONLY exist for elements with an assigned UNIQUE TAG
       // (never for PLANO-only, SUB_TIPO-only, or untagged elements).
-      const uniqueTagText = String(elem.elementTag || elem.componentId || '').trim();
+      const uniqueTagText = String(elem.elementTag || '').trim();
       if (!uniqueTagText) continue;
       if (typeof this.options.isElementVisible === 'function') {
         if (!this.options.isElementVisible(elem.modelId, Number(elem.localId))) {
@@ -286,7 +286,7 @@ export class TagLabelManager {
     container.style.setProperty('--label-accent', accentColor);
     container.setAttribute('data-model-id', elem.modelId);
     container.setAttribute('data-local-id', String(elem.localId));
-    container.title = `Click to inspect: ${elem.elementTag || elem.componentId || elem.localId}`;
+    container.title = `Click to inspect: ${elem.elementTag || elem.localId}`;
 
     // Tag Title / Code
     const title = document.createElement('div');
@@ -297,7 +297,7 @@ export class TagLabelManager {
       '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/></svg>';
     const text = document.createElement('span');
     text.className = 'tag-text';
-    text.textContent = elem.elementTag || elem.componentId || `Tag #${elem.localId}`;
+    text.textContent = elem.elementTag || `Tag #${elem.localId}`;
     title.append(icon, text);
     container.appendChild(title);
 

@@ -89,3 +89,16 @@ Golden vectors live in `spec/vectors/tray/supabase-sync.json` and cover:
 ## Open questions / [UNVERIFIED] items
 
 - None for v1. Production RLS policies in `docs/specs/tray/supabase-schema.sql` provide both an authenticated-user template and an internal-team anon-key project-scoped template so the owner can choose their security posture in Supabase Studio.
+
+## Viewer recovery and write acknowledgement
+
+- Match the bound source model and exact, case-sensitive IFC GlobalId. A generic IfcBuildingElementPart
+  may lose its only tray marker when the original IFC is reopened. Probe its valid GlobalId on reads
+  only. An exact registry match admits it to reconciliation. Never expand the upload set from a probe.
+- Use CCP_Tag_Unico (elementTag) for visible tray identity. ComponentId remains independent legacy
+  metadata. A cleared tag stays cleared. Check duplicates per IFC and confirm incoming tag changes.
+- Count each changed GlobalId once. Report skipped conflicts, declined tags and missing registry rows.
+  Reject stale reads after local changes, including while waiting for confirmation.
+- Confirm a write chunk only after matching returned source, GlobalIds, versions, submitted values and
+  count. Treat inconsistent responses as unknown outcomes and read again before retrying.
+- The registry carries uniqueTag, subTipo, tension and escAcc. Preserve other IFC fields on pull.

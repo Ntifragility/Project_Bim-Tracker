@@ -465,6 +465,10 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
     const elementTag = removeAssignment
       ? ''
       : String(assignment.elementTag !== undefined ? assignment.elementTag : (current?.elementTag ?? '')).trim();
+    // Legacy callers can explicitly write a component-only native IFC Tag.
+    // An explicit CCP clear always wins, including when ComponentId survives.
+    const nativeValue = assignment.elementTag === undefined && assignment.componentId !== undefined
+      && !elementTag ? componentId : elementTag;
     const plano = field('plano');
     const rev = field('rev');
     const subTipo = field('subTipo');
@@ -537,11 +541,12 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
       }
 
       let nativeUpdated = false;
-      if (!elementTag && !componentId && [current.elementTag, current.componentId].filter(Boolean).includes(readNativeElementTag(source, localId))) {
+      if (!nativeValue && [current.elementTag, removeAssignment && current.componentId]
+        .filter(Boolean).includes(readNativeElementTag(source, localId))) {
         source = replaceNativeElementTag(source, localId, '').source;
         nativeUpdated = true;
-      } else if ((elementTag || componentId) && (elementTag !== current.elementTag || componentId !== current.componentId)) {
-        const nativeTag = replaceNativeElementTag(source, localId, elementTag || componentId);
+      } else if (nativeValue && (nativeValue !== current.elementTag || componentId !== current.componentId)) {
+        const nativeTag = replaceNativeElementTag(source, localId, nativeValue);
         source = nativeTag.source;
         nativeUpdated = nativeTag.updated;
       }
@@ -587,8 +592,8 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
 
     appendPropertySet(localId, 'CCP_TRAY_SYSTEM', propertyValues);
     let nativeUpdated = false;
-    if (elementTag || componentId) {
-      const nativeTag = replaceNativeElementTag(source, localId, elementTag || componentId);
+    if (nativeValue) {
+      const nativeTag = replaceNativeElementTag(source, localId, nativeValue);
       source = nativeTag.source;
       nativeUpdated = nativeTag.updated;
     }

@@ -1,4 +1,4 @@
-import { effectiveUniqueTag, tagConflicts } from '../tagging/tag-integrity.js';
+import { effectiveUniqueTag, tagConflicts, validateTrayTags } from '../tagging/tag-integrity.js';
 import { retainedProperties } from '../tagging/property-patch.js';
 // Tagging workbench for the tray viewer.
 //
@@ -284,10 +284,11 @@ export function initTaggingPanel(ctx, dom, api) {
       const key = getAssignmentKey(element.modelId, element.localId);
       const generated = generatedByKey.get(key);
       const previousAssignment = getEffectiveAssignmentForElement(element);
-      const previousTag = previousAssignment?.componentId || element.ifcTag || '';
-      const conflict = Boolean(previousTag && previousTag.toLowerCase() !== generated.componentId.toLowerCase());
+      const previousTag = previousAssignment?.elementTag || element.ifcTag || '';
+      const conflict = Boolean(previousTag && previousTag.toLowerCase() !== generated.elementTag.toLowerCase());
       return {
         ...generated,
+        componentId: getEffectiveElementRecord(element)?.componentId ?? '',
         classificationMethod: element.classificationMethod,
         classificationConfidence: element.classificationConfidence,
         originalIfcTag: element.ifcTag || '',
@@ -384,12 +385,7 @@ export function initTaggingPanel(ctx, dom, api) {
     // The IFC reader resolves CCP_Tag_Unico and legacy ElementTag into elementTag.
     // An explicit clear is authoritative even when ComponentId survives.
     const elementTag = effectiveUniqueTag(existing, pending);
-    const componentId =
-      pending?.componentId !== undefined
-        ? pending.componentId
-        : (pending?.elementTag !== undefined
-            ? pending.elementTag
-            : (existing?.componentId || existing?.elementTag || ''));
+    const componentId = pending?.componentId ?? existing?.componentId ?? '';
 
     const rawEscAcc = pending?.escAcc !== undefined ? pending.escAcc : (existing?.escAcc || '');
     const autoEscAcc = elementTag.includes('.02.')
@@ -526,27 +522,7 @@ export function initTaggingPanel(ctx, dom, api) {
   };
 
   function runTagValidation({open = true} = {}) {
-    const result = validateTagIntegrity({
-      elements: getEffectiveTaggedElements(),
-      excelTags: getExcelTagsForValidation(),
-    });
-
-    // Missing internal component IDs are advisory for tray exports.
-    result.errors = result.errors.filter(issue => {
-      if (issue.code !== 'missing-component-id') return true;
-      result.warnings.push(issue);
-      return false;
-    });
-    result.counts.warnings = result.warnings.length;
-
-    // Backends may group equal IDs across independent IFCs. Scope collisions here.
-    result.errors = result.errors.filter(e => e.code !== 'duplicate-component-id');
-    for (const items of tagConflicts(getEffectiveTaggedElements())) {
-      const tag = items[0].elementTag;
-      result.errors.push({code:'duplicate-component-id', tag, items, message:'Duplicate UNIQUE TAG · ' + tag});
-    }
-    result.counts.errors = result.errors.length;
-    result.valid = !result.errors.length;
+    const result = validateTrayTags(validateTagIntegrity, getEffectiveTaggedElements(), getExcelTagsForValidation());
     if (open) showReport();
     const tone = !result.valid ? 'error' : result.warnings.length ? 'warning' : 'success';
     dom.tagValidationReport.dataset.tone = tone;
@@ -663,7 +639,7 @@ export function initTaggingPanel(ctx, dom, api) {
         ...retainedProperties(getEffectiveElementRecord(element)),
         systemTag: normalizedSystemTag,
         elementTag: `${normalizedSystemTag}-C${sequenceNumber}`,
-        componentId: `${normalizedSystemTag}-C${sequenceNumber}`,
+        componentId: existingAssignment?.componentId ?? sourceAssignment?.componentId ?? '',
         sequenceNumber,
         excelRowIndex: ctx.selectedExcelRowIndex,
       });
@@ -874,7 +850,7 @@ export function initTaggingPanel(ctx, dom, api) {
             IFC_GlobalId: assignment.globalId || identity.globalId || '',
             Local_ID: assignment.localId,
             SystemTag: assignment.systemTag,
-            ElementTag: assignment.elementTag || assignment.componentId,
+            ElementTag: assignment.elementTag ?? '',
             ComponentId: assignment.componentId,
             ElementKind: assignment.elementKind || '',
             TypeCode: assignment.typeCode || '',

@@ -595,6 +595,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
       const autoEscAcc = deriveEscAccFromUniqueTag(assignment.elementTag || '');
       const applied = {
         ...assignment,
+        componentId: base?.componentId ?? '',
         plano: base?.plano || '',
         rev: base?.rev || '',
         subTipo: base?.subTipo || '',
@@ -808,7 +809,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         name: element.name || base?.name || '',
         modelName: element.modelName || base?.modelName || '',
         elementTag: cleanTag,
-        componentId: cleanTag,
+        componentId: base?.componentId ?? '',
         systemTag: derivedSystem,
         sequenceNumber: derivedSeq,
         plano: base?.plano || '',
@@ -856,7 +857,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     return setElementsUniqueTag([element], opts);
   }
 
-  function applySyncedElementProperties(updates = [], { summaryText = '', tagChanges = [] } = {}) {
+  function applySyncedElementProperties(updates = [], { summaryText = '', tagChanges = [], indexed = null } = {}) {
     const safeUpdates = Array.isArray(updates) ? updates : [];
     const safeTagChanges = Array.isArray(tagChanges) ? tagChanges : [];
     if (safeUpdates.length === 0 && safeTagChanges.length === 0) {
@@ -888,10 +889,10 @@ export function initTaggingAuxBar(ctx, dom, api) {
     const snapshotEntries = [];
     for (const [key, u] of byKey.entries()) {
       const prev = ctx.tagAssignments.has(key) ? { ...ctx.tagAssignments.get(key) } : null;
-      const base = api.getEffectiveElementRecord?.(u.modelId, u.localId) || prev;
+      const base = api.getEffectiveElementRecord?.(u.modelId, u.localId) || prev || indexed?.get(u.ifcGlobalId);
       const isGlobalIdSync = Boolean(u.ifcGlobalId || u.hasTagChange);
       const cleanTag = String(base?.elementTag || u.uniqueTag || '').trim();
-      if (!isGlobalIdSync && (base?.delete || (base && !base.elementTag && !base.componentId))) continue;
+      if (!isGlobalIdSync && (base?.delete || (base && !base.elementTag))) continue;
 
       const patch = {
         subTipo: u.after?.subTipo ?? undefined,
@@ -905,7 +906,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
         { modelId: u.modelId, localId: u.localId, globalId: u.ifcGlobalId || base?.globalId || '' },
         base || {
           elementTag: u.hasTagChange ? u.afterTag : cleanTag,
-          componentId: base?.componentId || (isGlobalIdSync ? '' : cleanTag),
+          componentId: '',
         },
         patch,
       );
@@ -927,7 +928,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }
 
     for (const entry of snapshotEntries) {
-      if (entry.applied.elementTag || entry.applied.componentId) justClearedKeys.delete(entry.key);
+      if (entry.applied.elementTag) justClearedKeys.delete(entry.key);
       if (entry.clearedTag) justClearedKeys.add(entry.key);
       ctx.tagAssignments.set(entry.key, entry.applied);
     }
