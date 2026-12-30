@@ -1,5 +1,6 @@
+import { runIfcBatchExport } from 'viewer-core';
 import { applySafeIfcEdits, editedIfcFileName } from '../ifc/ifc-safe-editor.js';
-import { addTraySystemAssignmentsToIfc } from '../ifc/ifc-tag-exporter.js';
+import { addTraySystemAssignmentsToIfc, buildTraySystemExportOperations } from '../ifc/ifc-tag-exporter.js';
 import { sliceElementsToIndividualIfcs } from '../ifc/ifc-element-exporter.js';
 import { createZipStore } from '../ifc/zip-store.js';
 
@@ -88,6 +89,179 @@ export function exportUnifiedIfc({
     appliedEditsCount,
     appliedTagsCount,
     skippedCount,
+  };
+}
+
+/**
+ * Asynchronous, Web-Worker-backed unified IFC exporter.
+ * - Snapshots all pending edits at start so concurrent edits during export are preserved.
+ * - Runs single-pass batch export off the main thread with progress and AbortSignal cancellation.
+ * - Collects all skipped items and requires explicit confirmation via `confirmPartialDownload`
+ *   before downloading partial output.
+ * - 100% offline (zero network calls).
+ */
+export async function exportUnifiedIfcAsync({
+  loadedModels = [],
+  pendingIfcPropertyEdits = new Map(),
+  pendingIfcColorEdits = new Map(),
+  tagAssignments = new Map(),
+  onProgress = null,
+  signal = null,
+  confirmPartialDownload = null,
+  triggerDownload = defaultTriggerDownload,
+  preferWorker = true,
+} = {}) {
+  // Freeze immutable snapshots of all staged edits before async work begins
+  const snapshotPropEdits = Array.from(pendingIfcPropertyEdits.values()).map((e) => ({ ...e }));
+  const snapshotColorEdits = Array.from(pendingIfcColorEdits.values()).map((e) => ({ ...e }));
+  const snapshotAssignments = Array.from(tagAssignments.values()).map((a) => ({ ...a }));
+  const snapshotModels = Array.from(loadedModels || []).map((entry) => ({
+    name: entry.name,
+    uuid: entry.uuid,
+    modelUuid: entry.model?.uuid,
+    modelId: entry.model?.modelId,
+    sourceIfcBytes: entry.sourceIfcBytes,
+  }));
+
+  const readyDownloads = [];
+  const skippedDetails = [];
+  let appliedEditsCount = 0;
+  let appliedTagsCount = 0;
+
+  const checkCancelled = () => {
+    if (signal?.aborted) {
+      throw Object.assign(new Error('IFC export cancelled.'), { cancelled: true, code: 'CANCELLED' });
+    }
+  };
+
+  for (let mIdx = 0; mIdx < snapshotModels.length; mIdx += 1) {
+    checkCancelled();
+    const m = snapshotModels[mIdx];
+    const modelIds = new Set([m.uuid, m.modelUuid, m.modelId].filter(Boolean));
+    const propertyEdits = snapshotPropEdits.filter((e) => modelIds.has(e.modelId));
+    const colorEdits = snapshotColorEdits.filter((e) => modelIds.has(e.modelId));
+    const assignments = snapshotAssignments.filter((a) => modelIds.has(a.modelId));
+
+    const hasEdits = propertyEdits.length > 0 || colorEdits.length > 0;
+    const hasTags = assignments.length > 0;
+    if (!hasEdits && !hasTags) continue;
+
+    if (!m.sourceIfcBytes) {
+      for (const e of [...propertyEdits, ...colorEdits, ...assignments]) {
+        skippedDetails.push({ modelName: m.name, localId: e.localId, reason: 'missing-source-ifc-bytes' });
+      }
+      continue;
+    }
+
+    let currentBytes = m.sourceIfcBytes;
+    let appliedInModel = 0;
+
+    if (hasEdits) {
+      onProgress?.({ modelName: m.name, stage: 'safe-edits', percent: 10 });
+      const editResult = applySafeIfcEdits(currentBytes, { propertyEdits, colorEdits });
+      currentBytes = editResult.bytes;
+      appliedInModel += editResult.applied.length;
+      appliedEditsCount += editResult.applied.length;
+      for (const s of editResult.skipped || []) {
+        skippedDetails.push({ modelName: m.name, localId: s?.edit?.localId ?? s?.localId, reason: s?.reason || 'skipped-safe-edit' });
+      }
+    }
+
+    checkCancelled();
+
+    if (hasTags) {
+      const { operations, preSkipped } = buildTraySystemExportOperations(currentBytes, assignments);
+      for (const s of preSkipped) {
+        skippedDetails.push({ modelName: m.name, localId: s?.assignment?.localId, reason: s?.reason || 'skipped-tag' });
+      }
+      if (operations.length > 0) {
+        const workerRes = await runIfcBatchExport({
+          sourceBytes: currentBytes,
+          operations,
+          commentBanner: '/* BIM Tracker tray-system assignments */',
+          signal,
+          preferWorker,
+          onProgress: (p) => onProgress?.({ modelName: m.name, ...p }),
+        });
+        currentBytes = workerRes.bytes;
+        appliedInModel += workerRes.applied.length;
+        appliedTagsCount += workerRes.applied.length;
+        for (const s of workerRes.skipped || []) {
+          skippedDetails.push({
+            modelName: m.name,
+            localId: s?.operation?.localId ?? s?.localId,
+            reason: s?.reason || 'skipped-tag',
+          });
+        }
+      }
+    }
+
+    if (appliedInModel > 0) {
+      readyDownloads.push({
+        modelName: m.name,
+        fileName: editedIfcFileName(m.name),
+        bytes: currentBytes,
+      });
+    }
+  }
+
+  checkCancelled();
+
+  const skippedCount = skippedDetails.length;
+  if (readyDownloads.length === 0) {
+    return {
+      ok: false,
+      cancelled: false,
+      partialDeclined: false,
+      exportedModels: 0,
+      appliedEditsCount,
+      appliedTagsCount,
+      skippedCount,
+      skippedDetails,
+      files: [],
+    };
+  }
+
+  // Require explicit confirmation before downloading partial output when any changes were skipped
+  if (skippedCount > 0 && typeof confirmPartialDownload === 'function') {
+    const confirmed = Boolean(
+      await confirmPartialDownload({
+        exportedModels: readyDownloads.length,
+        appliedEditsCount,
+        appliedTagsCount,
+        skippedCount,
+        skippedDetails,
+      }),
+    );
+    if (!confirmed) {
+      return {
+        ok: false,
+        cancelled: false,
+        partialDeclined: true,
+        exportedModels: 0,
+        appliedEditsCount,
+        appliedTagsCount,
+        skippedCount,
+        skippedDetails,
+        files: [],
+      };
+    }
+  }
+
+  for (const dl of readyDownloads) {
+    triggerDownload(dl.bytes, dl.fileName, 'application/x-step');
+  }
+
+  return {
+    ok: true,
+    cancelled: false,
+    partialDeclined: false,
+    exportedModels: readyDownloads.length,
+    appliedEditsCount,
+    appliedTagsCount,
+    skippedCount,
+    skippedDetails,
+    files: readyDownloads,
   };
 }
 

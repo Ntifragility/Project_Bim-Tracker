@@ -1,3 +1,5 @@
+import { applyIfcBatchOperations } from 'viewer-core';
+
 const IFC_GUID_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$';
 
 function randomBytes(length) {
@@ -421,30 +423,17 @@ function readNativeElementTag(source, localId) {
   return quoted ? unescapeStepString(quoted[1]) : '';
 }
 
-export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowEmpty = false } = {}) {
-  const encoder = new TextEncoder();
-  let source = decodeIfc(sourceBytes);
-  const entityIds = getEntityIds(source);
-  const existing = extractTraySystemAssignmentsFromIfc(source, { includeEmpty: true });
-  let nextId = 1;
-  for (const entityId of entityIds) nextId = Math.max(nextId, entityId + 1);
-  const entityLines = [];
-  const applied = [];
-  const skipped = [];
-
-  const appendPropertySet = (localId, name, values) => {
-    const propertyIds = values.map(([propertyName, value]) => {
-      const propertyId = nextId++;
-      entityLines.push(`#${propertyId}=IFCPROPERTYSINGLEVALUE('${escapeStepString(propertyName)}',$,IFCLABEL('${escapeStepString(value)}'),$);`);
-      return propertyId;
-    });
-    const propertySetId = nextId++;
-    const relationshipId = nextId++;
-    entityLines.push(
-      `#${propertySetId}=IFCPROPERTYSET('${createIfcGuid()}',$,'${name}',$,(${propertyIds.map((id) => `#${id}`).join(',')}));`,
-      `#${relationshipId}=IFCRELDEFINESBYPROPERTIES('${createIfcGuid()}',$,$,$,(#${localId}),#${propertySetId});`,
-    );
-  };
+/**
+ * Cable Tray adapter: translates Cable Tray assignments into generic, product-agnostic
+ * IFC batch operations for `applyIfcBatchOperations` / `runIfcBatchExport`.
+ * Preserves all Cable Tray rules: canonical CCP_Tag_Unico, independent SystemTag &
+ * UNIQUE TAG, explicit clears, SequenceNumber leading zeros, OriginalIfcTag,
+ * alias-conflict rejection, and NEVER introduces ComponentId.
+ */
+export function buildTraySystemExportOperations(sourceBytes, assignments = []) {
+  const existing = extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty: true });
+  const operations = [];
+  const preSkipped = [];
 
   for (const assignment of assignments) {
     const localId = Number(assignment.localId);
@@ -455,9 +444,9 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
       );
     }
     const removeAssignment = assignment.delete === true || assignment.action === 'delete';
-    const field = key => String(assignment[key] ?? current?.[key] ?? '').trim();
+    const field = (key) => String(assignment[key] ?? current?.[key] ?? '').trim();
     const systemTag = removeAssignment ? '' : field('systemTag');
-    // Imported legacy metadata is read-only. Leave its STEP property untouched.
+    // Imported legacy ComponentId is read-only; never introduce or overwrite it.
     const componentId = current?.componentId ?? '';
     const elementTag = removeAssignment
       ? ''
@@ -473,73 +462,108 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
     const sequenceNumber = removeAssignment ? '' : field('sequenceNumber');
     const schemeVersion = field('schemeVersion');
     const originalIfcTag = field('originalIfcTag');
-    if (!Number.isInteger(localId) || !entityIds.has(localId)) {
-      skipped.push({ assignment, reason: 'element-not-found-in-source-ifc' });
+
+    if (!Number.isInteger(localId)) {
+      preSkipped.push({ assignment, reason: 'element-not-found-in-source-ifc' });
       continue;
     }
     const hasTagFields = Boolean(systemTag || elementTag);
     const hasCustomProps = Boolean(plano || rev || subTipo || escAcc || tension || tipoMaterial);
     if (!current && !hasTagFields && !hasCustomProps) {
-      skipped.push({ assignment, reason: removeAssignment ? 'tray-assignment-not-found-in-source-ifc' : 'incomplete-tray-assignment' });
+      preSkipped.push({
+        assignment,
+        reason: removeAssignment ? 'tray-assignment-not-found-in-source-ifc' : 'incomplete-tray-assignment',
+      });
       continue;
     }
 
+    const properties = [];
     if (current) {
-      const appendedPropIds = [];
-      const upsertProp = (propId, propName, propVal, alwaysCreate = false) => {
-        if (propId) {
-          source = replacePropertyValue(source, propId, propVal);
-        } else if (propVal || alwaysCreate) {
-          const newPid = nextId++;
-          entityLines.push(
-            `#${newPid}=IFCPROPERTYSINGLEVALUE('${escapeStepString(propName)}',$,IFCLABEL('${escapeStepString(propVal)}'),$);`,
-          );
-          appendedPropIds.push(newPid);
-        }
-      };
-
-      if (removeAssignment || hasTagFields || current.elementTag || current.systemTag || current.ccpTagUnicoPropertyId || current.elementTagPropertyId) {
-        upsertProp(current.systemTagPropertyId, 'SystemTag', systemTag, true);
-        // Canonical export: write ONLY CCP_Tag_Unico (renaming legacy ElementTag in place or removing duplicate alias)
-        if (current.ccpTagUnicoPropertyId) {
-          source = replacePropertyValue(source, current.ccpTagUnicoPropertyId, elementTag);
-          if (current.elementTagPropertyId && current.psetId) {
-            source = removePropertyIdsFromPropertySet(source, current.psetId, [current.elementTagPropertyId]);
-          }
-        } else if (current.elementTagPropertyId) {
-          source = replacePropertyNameAndValue(source, current.elementTagPropertyId, 'CCP_Tag_Unico', elementTag);
-        } else {
-          upsertProp(null, 'CCP_Tag_Unico', elementTag, true);
-        }
-        upsertProp(current.elementKindPropertyId, 'ElementKind', elementKind);
-        upsertProp(current.typeCodePropertyId, 'TypeCode', typeCode);
-        upsertProp(current.sequencePropertyId, 'SequenceNumber', sequenceNumber, true);
-        upsertProp(current.schemeVersionPropertyId, 'SchemeVersion', schemeVersion);
+      if (
+        removeAssignment ||
+        hasTagFields ||
+        current.elementTag ||
+        current.systemTag ||
+        current.ccpTagUnicoPropertyId ||
+        current.elementTagPropertyId
+      ) {
+        properties.push(
+          { name: 'SystemTag', value: systemTag, alwaysCreate: true },
+          { name: 'CCP_Tag_Unico', value: elementTag, alwaysCreate: true, legacyAliases: ['ElementTag'] },
+          { name: 'ElementKind', value: elementKind, alwaysCreate: Boolean(current.elementKindPropertyId) },
+          { name: 'TypeCode', value: typeCode, alwaysCreate: Boolean(current.typeCodePropertyId) },
+          { name: 'SequenceNumber', value: sequenceNumber, alwaysCreate: true },
+          { name: 'SchemeVersion', value: schemeVersion, alwaysCreate: Boolean(current.schemeVersionPropertyId) },
+        );
         if (originalIfcTag || current.originalIfcTagPropertyId) {
-          upsertProp(current.originalIfcTagPropertyId, 'OriginalIfcTag', originalIfcTag);
+          properties.push({ name: 'OriginalIfcTag', value: originalIfcTag, alwaysCreate: Boolean(current.originalIfcTagPropertyId) });
         }
       }
-      upsertProp(current.planoPropertyId, 'Plano', plano, hasCustomProps);
-      upsertProp(current.revPropertyId, 'Rev', rev, hasCustomProps);
-      upsertProp(current.subTipoPropertyId, 'SubTipo', subTipo, hasCustomProps);
-      upsertProp(current.escAccPropertyId, 'EscAcc', escAcc, hasCustomProps);
-      upsertProp(current.tensionPropertyId, 'Tension', tension, hasCustomProps);
-      upsertProp(current.tipoMaterialPropertyId, 'TipoMaterial', tipoMaterial, hasCustomProps);
-
-      if (appendedPropIds.length > 0 && current.psetId) {
-        source = appendPropertyIdsToPropertySet(source, current.psetId, appendedPropIds);
+      properties.push(
+        { name: 'Plano', value: plano, alwaysCreate: hasCustomProps || Boolean(current.planoPropertyId) },
+        { name: 'Rev', value: rev, alwaysCreate: hasCustomProps || Boolean(current.revPropertyId), legacyAliases: ['Revision'] },
+        { name: 'SubTipo', value: subTipo, alwaysCreate: hasCustomProps || Boolean(current.subTipoPropertyId), legacyAliases: ['SUB_TIPO'] },
+        { name: 'EscAcc', value: escAcc, alwaysCreate: hasCustomProps || Boolean(current.escAccPropertyId), legacyAliases: ['ESC_ACC', 'ESC/ACC'] },
+        { name: 'Tension', value: tension, alwaysCreate: hasCustomProps || Boolean(current.tensionPropertyId) },
+        { name: 'TipoMaterial', value: tipoMaterial, alwaysCreate: hasCustomProps || Boolean(current.tipoMaterialPropertyId), legacyAliases: ['TIPO_MATERIAL', 'TIPO DE MATERIAL'] },
+      );
+    } else {
+      if (hasTagFields) {
+        properties.push(
+          { name: 'SystemTag', value: systemTag, alwaysCreate: true },
+          { name: 'CCP_Tag_Unico', value: elementTag, alwaysCreate: true },
+          { name: 'ElementKind', value: elementKind, alwaysCreate: true },
+          { name: 'TypeCode', value: typeCode, alwaysCreate: true },
+          { name: 'SequenceNumber', value: sequenceNumber, alwaysCreate: true },
+          { name: 'SchemeVersion', value: schemeVersion, alwaysCreate: true },
+        );
+        if (originalIfcTag) {
+          properties.push({ name: 'OriginalIfcTag', value: originalIfcTag, alwaysCreate: true });
+        }
       }
+      properties.push(
+        { name: 'Plano', value: plano, alwaysCreate: true },
+        { name: 'Rev', value: rev, alwaysCreate: true },
+        { name: 'SubTipo', value: subTipo, alwaysCreate: true },
+        { name: 'EscAcc', value: escAcc, alwaysCreate: true },
+        { name: 'Tension', value: tension, alwaysCreate: true },
+        { name: 'TipoMaterial', value: tipoMaterial, alwaysCreate: true },
+      );
+    }
 
-      let nativeUpdated = false;
-      if (!elementTag && current.elementTag && current.elementTag === readNativeElementTag(source, localId)) {
-        source = replaceNativeElementTag(source, localId, '').source;
-        nativeUpdated = true;
+    let nativeTag = null;
+    if (current) {
+      if (!elementTag && current.elementTag) {
+        nativeTag = {
+          mode: 'clear-if-matches',
+          matchValue: current.elementTag,
+          value: '',
+          allowedTypes: Array.from(NATIVE_TAG_ENTITY_TYPES),
+        };
       } else if (elementTag && elementTag !== current.elementTag) {
-        const nativeTag = replaceNativeElementTag(source, localId, elementTag);
-        source = nativeTag.source;
-        nativeUpdated = nativeTag.updated;
+        nativeTag = {
+          mode: 'set',
+          value: elementTag,
+          allowedTypes: Array.from(NATIVE_TAG_ENTITY_TYPES),
+        };
       }
-      applied.push({
+    } else if (elementTag) {
+      nativeTag = {
+        mode: 'set',
+        value: elementTag,
+        allowedTypes: Array.from(NATIVE_TAG_ENTITY_TYPES),
+      };
+    }
+
+    operations.push({
+      kind: 'upsert-pset',
+      localId,
+      propertySetName: 'CCP_TRAY_SYSTEM',
+      properties,
+      nativeTag,
+      actionHint: current ? (removeAssignment ? 'deleted' : 'updated') : 'created',
+      meta: {
+        assignment,
         localId,
         systemTag,
         elementTag,
@@ -551,65 +575,52 @@ export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowE
         escAcc,
         tension,
         tipoMaterial,
-        nativeTagUpdated: nativeUpdated,
-        action: removeAssignment ? 'deleted' : 'updated',
-      });
-      continue;
-    }
-
-    const propertyValues = [];
-    if (hasTagFields) {
-      propertyValues.push(
-        ['SystemTag', systemTag],
-        ['CCP_Tag_Unico', elementTag],
-        ['ElementKind', elementKind],
-        ['TypeCode', typeCode],
-        ['SequenceNumber', sequenceNumber],
-        ['SchemeVersion', schemeVersion],
-      );
-      if (originalIfcTag) propertyValues.push(['OriginalIfcTag', originalIfcTag]);
-    }
-    propertyValues.push(
-      ['Plano', plano],
-      ['Rev', rev],
-      ['SubTipo', subTipo],
-      ['EscAcc', escAcc],
-      ['Tension', tension],
-      ['TipoMaterial', tipoMaterial],
-    );
-
-    appendPropertySet(localId, 'CCP_TRAY_SYSTEM', propertyValues);
-    let nativeUpdated = false;
-    if (elementTag) {
-      const nativeTag = replaceNativeElementTag(source, localId, elementTag);
-      source = nativeTag.source;
-      nativeUpdated = nativeTag.updated;
-    }
-    applied.push({
-      localId,
-      systemTag,
-      elementTag,
-      componentId,
-      sequenceNumber,
-      plano,
-      rev,
-      subTipo,
-      escAcc,
-      tension,
-      tipoMaterial,
-      nativeTagUpdated: nativeUpdated,
-      action: 'created',
+        action: current ? (removeAssignment ? 'deleted' : 'updated') : 'created',
+      },
     });
   }
+
+  return { operations, preSkipped };
+}
+
+export function addTraySystemAssignmentsToIfc(sourceBytes, assignments, { allowEmpty = false, onProgress = null, checkCancelled = null } = {}) {
+  const { operations, preSkipped } = buildTraySystemExportOperations(sourceBytes, assignments);
+  const batchRes = applyIfcBatchOperations(sourceBytes, operations, {
+    commentBanner: '/* BIM Tracker tray-system assignments */',
+    onProgress,
+    checkCancelled,
+  });
+
+  const applied = batchRes.applied.map((entry) => ({
+    localId: entry.localId,
+    systemTag: entry.meta?.systemTag ?? '',
+    elementTag: entry.meta?.elementTag ?? '',
+    componentId: entry.meta?.componentId ?? '',
+    sequenceNumber: entry.meta?.sequenceNumber ?? '',
+    plano: entry.meta?.plano ?? '',
+    rev: entry.meta?.rev ?? '',
+    subTipo: entry.meta?.subTipo ?? '',
+    escAcc: entry.meta?.escAcc ?? '',
+    tension: entry.meta?.tension ?? '',
+    tipoMaterial: entry.meta?.tipoMaterial ?? '',
+    nativeTagUpdated: Boolean(entry.nativeTagUpdated),
+    action: entry.meta?.action || entry.action,
+  }));
+
+  const skipped = [
+    ...preSkipped,
+    ...batchRes.skipped.map((s) => ({
+      assignment: s.operation?.meta?.assignment || s.operation,
+      reason: s.reason,
+    })),
+  ];
+
   if (!applied.length) {
-    if (allowEmpty) return { bytes: sourceBytes, text: source, applied, skipped };
+    if (allowEmpty) return { bytes: batchRes.bytes, text: batchRes.text, applied, skipped };
     throw new Error('No tray-system assignments matched elements in the source IFC.');
   }
-  const insertionIndex = findDataTerminator(source);
-  const prefix = source.slice(0, insertionIndex).replace(/\s*$/, '');
-  const suffix = source.slice(insertionIndex);
-  const output = `${prefix}\r\n/* BIM Tracker tray-system assignments */\r\n${entityLines.join('\r\n')}\r\n${suffix}`;
-  return { bytes: encoder.encode(output), text: output, applied, skipped };
+
+  return { bytes: batchRes.bytes, text: batchRes.text, applied, skipped };
 }
 
 export function addProjectTagsToIfc(sourceBytes, assignments, options = {}) {

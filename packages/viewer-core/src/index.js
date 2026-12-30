@@ -131,3 +131,21 @@ export {
   parseNativeLengthFilterToMm,
   parseTypedNumericFilter,
 } from "./native-property-resolver.js";
+export {
+  createStepGuid,
+  escapeStepText,
+  unescapeStepText,
+  splitStepArgs,
+  indexIfcStepOnce,
+  assembleIfcSinglePass,
+  applyIfcBatchOperations,
+} from "./ifc-batch-exporter.js";
+export { runIfcBatchExport } from "./ifc-export-runner.js";
+export {
+  DEFAULT_RECOVERY_DB_NAME,
+  DEFAULT_RECOVERY_STORE_NAME,
+  computeContentFingerprint,
+  buildRecoveryKey,
+  createLocalRecoveryStore,
+  createRecoveryScheduler,
+} from "./local-recovery-store.js";

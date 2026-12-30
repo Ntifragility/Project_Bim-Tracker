@@ -5,7 +5,7 @@
 // `src/main.js` (behaviour unchanged per R1); assignment lookups arrive
 // through the shared `api` object.
 
-import { exportUnifiedIfc as runUnifiedExport } from './unified-export.js';
+import { exportUnifiedIfc as runUnifiedExport, exportUnifiedIfcAsync } from './unified-export.js';
 import { ifcEditElementKey, normalizeHexColor } from './helpers.js';
 import { validatePropertyEdit, validateColorEdit } from './safe-editor-panel.js';
 
@@ -104,6 +104,7 @@ export function initEditing(ctx, dom, api) {
       remove.addEventListener('click', () => {
         collection.delete(key);
         renderPendingIfcEdits('Pending edit removed.');
+        api.sessionAutosave?.scheduleSave?.();
       });
       row.append(text, remove);
       dom.ifcEditPendingList.appendChild(row);
@@ -131,24 +132,74 @@ export function initEditing(ctx, dom, api) {
         staged += 1;
       }
     }
-    if (staged) renderPendingIfcEdits(`Staged persistent color for ${staged} element${staged === 1 ? '' : 's'}.`);
+    if (staged) {
+      renderPendingIfcEdits(`Staged persistent color for ${staged} element${staged === 1 ? '' : 's'}.`);
+      api.sessionAutosave?.scheduleSave?.();
+    }
     return staged;
   }
 
-  // Local export wrapper: validates, then delegates to `src/ui/unified-export.js`.
-  function exportUnifiedIfcLocal() {
+  let exportAbortController = null;
+  let exportProgressBar = null;
+
+  function hideExportProgress() {
+    if (exportProgressBar) {
+      exportProgressBar.remove();
+      exportProgressBar = null;
+    }
+  }
+
+  function showExportProgress(text, percent = 0, onCancel = null) {
+    if (typeof document === 'undefined') return;
+    if (!exportProgressBar) {
+      const bar = document.createElement('div');
+      bar.id = 'tray-ifc-export-progress';
+      bar.setAttribute('role', 'status');
+      bar.style.cssText =
+        'position:fixed;right:16px;bottom:56px;z-index:265;display:flex;align-items:center;gap:10px;' +
+        'background:rgba(15,23,42,0.96);color:#f8fafc;border:1px solid #38bdf8;border-radius:6px;' +
+        'padding:8px 12px;font:12px/1.3 system-ui,-apple-system,sans-serif;box-shadow:0 10px 26px rgba(0,0,0,0.45);';
+      for (const ev of ['pointerdown', 'pointerup', 'click']) {
+        bar.addEventListener(ev, (e) => e.stopPropagation());
+      }
+      const label = document.createElement('span');
+      label.className = 'tray-export-progress-label';
+      const pct = document.createElement('span');
+      pct.className = 'tray-export-progress-pct';
+      pct.style.cssText = 'font-variant-numeric:tabular-nums;color:#38bdf8;font-weight:700;';
+      const btnCancel = document.createElement('button');
+      btnCancel.type = 'button';
+      btnCancel.textContent = 'Cancel';
+      btnCancel.style.cssText =
+        'background:#1e293b;color:#fca5a5;border:1px solid #7f1d1d;border-radius:4px;' +
+        'padding:3px 8px;font-size:11px;font-weight:600;cursor:pointer;';
+      btnCancel.addEventListener('click', () => onCancel?.());
+      bar.append(label, pct, btnCancel);
+      (document.getElementById('app') || document.body).appendChild(bar);
+      exportProgressBar = bar;
+    }
+    const labelEl = exportProgressBar.querySelector('.tray-export-progress-label');
+    const pctEl = exportProgressBar.querySelector('.tray-export-progress-pct');
+    if (labelEl) labelEl.textContent = text;
+    if (pctEl) pctEl.textContent = `${Math.max(0, Math.min(100, Math.round(percent)))}%`;
+  }
+
+  // Local export wrapper: validates (Excel warnings never block), snapshots edits,
+  // runs single-pass Worker export with progress + cancellation + partial-output confirmation.
+  async function exportUnifiedIfcLocal() {
+    if (exportAbortController) return;
     if (ctx.loadedModels.length === 0) {
       alert('No loaded IFC models to export.');
       return;
     }
 
-    // Commit any typed but unapplied edits in the Left Properties Palette before exporting
+    // Commit any typed but unapplied edits in the Left Properties Palette before snapshotting
     api.propertiesPalette?.flushPendingChanges?.();
 
     const taggedCount = (api.getEffectiveTaggedElements?.() || []).length;
     const validation = taggedCount > 0
-      ? (api.runTagValidation?.({ open: false }) || { valid: true, counts: { errors: 0 } })
-      : { valid: true, counts: { errors: 0 } };
+      ? (api.runTagValidation?.({ open: false }) || { valid: true, counts: { errors: 0, warnings: 0 } })
+      : { valid: true, counts: { errors: 0, warnings: 0 } };
     if (taggedCount > 0 && !validation.valid) {
       const msg = `Export blocked: resolve ${validation.counts.errors} tag validation error${validation.counts.errors === 1 ? '' : 's'} in Tag Validation.`;
       api.updateTagAssignmentUi?.(msg, 'warning');
@@ -156,28 +207,68 @@ export function initEditing(ctx, dom, api) {
       return;
     }
 
-    const { exportedModels, appliedEditsCount, appliedTagsCount, skippedCount } = runUnifiedExport({
-      loadedModels: ctx.loadedModels,
-      pendingIfcPropertyEdits: ctx.pendingIfcPropertyEdits,
-      pendingIfcColorEdits: ctx.pendingIfcColorEdits,
-      tagAssignments: ctx.tagAssignments,
-    });
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    exportAbortController = controller;
+    showExportProgress('Exporting IFC…', 0, () => controller?.abort());
 
-    if (exportedModels === 0) {
-      const msg = 'No staged property edits, colors, or tag assignments to export.';
-      renderPendingIfcEdits(msg);
-      api.updateTagAssignmentUi?.(msg, 'warning');
-      alert(msg);
-      return;
+    try {
+      const result = await exportUnifiedIfcAsync({
+        loadedModels: ctx.loadedModels,
+        pendingIfcPropertyEdits: ctx.pendingIfcPropertyEdits,
+        pendingIfcColorEdits: ctx.pendingIfcColorEdits,
+        tagAssignments: ctx.tagAssignments,
+        signal: controller?.signal || null,
+        onProgress: ({ modelName, stage, percent }) => {
+          showExportProgress(`Exporting ${modelName || 'IFC'} (${stage})…`, percent, () => controller?.abort());
+        },
+        confirmPartialDownload: async ({ skippedCount, appliedEditsCount, appliedTagsCount }) => {
+          const appliedTotal = appliedEditsCount + appliedTagsCount;
+          if (typeof globalThis.window?.confirm === 'function') {
+            return globalThis.window.confirm(
+              `IFC export applied ${appliedTotal} change(s), but ${skippedCount} change(s) were skipped. Download partial IFC output?`,
+            );
+          }
+          return true;
+        },
+      });
+
+      if (result.partialDeclined) {
+        const msg = `Export cancelled by user (${result.skippedCount} skipped change(s) not downloaded).`;
+        renderPendingIfcEdits(msg);
+        api.updateTagAssignmentUi?.(msg, 'warning');
+        return;
+      }
+
+      if (result.exportedModels === 0) {
+        const msg = 'No staged property edits, colors, or tag assignments to export.';
+        renderPendingIfcEdits(msg);
+        api.updateTagAssignmentUi?.(msg, 'warning');
+        alert(msg);
+        return;
+      }
+
+      const details = [];
+      if (result.appliedEditsCount > 0) details.push(`${result.appliedEditsCount} property/color edit(s)`);
+      if (result.appliedTagsCount > 0) details.push(`${result.appliedTagsCount} tag assignment(s)`);
+      const warnSuffix = validation.counts?.warnings > 0 ? ` (${validation.counts.warnings} Excel warning(s) ignored)` : '';
+      const summaryMsg = `Successfully exported ${details.join(' and ')} across ${result.exportedModels} IFC file(s)${result.skippedCount ? ` (${result.skippedCount} skipped)` : ''}${warnSuffix}.`;
+
+      renderPendingIfcEdits(summaryMsg);
+      api.updateTagAssignmentUi?.(summaryMsg, result.skippedCount ? 'warning' : 'success');
+    } catch (err) {
+      if (err?.cancelled || err?.code === 'CANCELLED') {
+        const msg = 'IFC export cancelled.';
+        renderPendingIfcEdits(msg);
+        api.updateTagAssignmentUi?.(msg, 'warning');
+      } else {
+        const msg = `IFC export failed: ${err?.message || err}`;
+        renderPendingIfcEdits(msg);
+        api.updateTagAssignmentUi?.(msg, 'warning');
+      }
+    } finally {
+      exportAbortController = null;
+      hideExportProgress();
     }
-
-    const details = [];
-    if (appliedEditsCount > 0) details.push(`${appliedEditsCount} property/color edit(s)`);
-    if (appliedTagsCount > 0) details.push(`${appliedTagsCount} tag assignment(s)`);
-    const summaryMsg = `Successfully exported ${details.join(' and ')} across ${exportedModels} new IFC file(s)${skippedCount ? ` (${skippedCount} skipped)` : ''}.`;
-
-    renderPendingIfcEdits(summaryMsg);
-    api.updateTagAssignmentUi?.(summaryMsg, skippedCount ? 'warning' : 'success');
   }
 
   function wireEditingControls() {
