@@ -75,7 +75,9 @@ function ensureTaggingAuxBarStyles() {
   border: 1px solid #c7ccd2;
   border-radius: 6px;
   box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14), 0 1px 4px rgba(15, 23, 42, 0.08);
-  font: 11px/1.25 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  font-size: 11px;
+  line-height: 1.25;
 }
 
 #tray-tagging-aux-bar *,
@@ -137,7 +139,7 @@ function ensureTaggingAuxBarStyles() {
 #tray-tagging-aux-bar .tray-seq-field {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -163,7 +165,10 @@ function ensureTaggingAuxBarStyles() {
   border-radius: 3px;
   background: #ffffff;
   color: #111827;
-  font: 500 11px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
 }
 
 #tray-tagging-aux-bar .tray-seq-input::placeholder {
@@ -191,7 +196,10 @@ function ensureTaggingAuxBarStyles() {
   border-radius: 3px;
   background: #eff6ff;
   color: #0266c8;
-  font: 700 11px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -270,7 +278,10 @@ function ensureTaggingAuxBarStyles() {
   border-radius: 3px;
   background: #ffffff;
   color: #20252b;
-  font: 500 11px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
   cursor: pointer;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -333,7 +344,10 @@ function ensureTaggingAuxBarStyles() {
   border-radius: 3px;
   background: #ffffff;
   color: #111827;
-  font: 500 10.5px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
 }
 
 #tray-tagging-aux-bar .tray-seq-footer {
@@ -367,7 +381,10 @@ function ensureTaggingAuxBarStyles() {
   border-radius: 3px;
   background: transparent;
   color: #0284c7;
-  font: 500 10.5px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -406,7 +423,13 @@ function ensureTaggingAuxBarStyles() {
   font-weight: 600;
 }
 
-#tray-tagging-aux-bar :is(input, select, button):focus-visible {
+#tray-tagging-aux-bar :is(input:not([type="checkbox"]), select):focus-visible {
+  outline: none;
+  border-color: #0284c7;
+  box-shadow: 0 0 0 1px #0284c7;
+}
+
+#tray-tagging-aux-bar :is(button, input[type="checkbox"]):focus-visible {
   outline: 2px solid #0284c7;
   outline-offset: 1px;
 }
