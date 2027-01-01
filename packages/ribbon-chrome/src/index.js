@@ -18,3 +18,5 @@ export { createSharedModelTab } from './shared-model-tab.js';
 export { createNavisworksWorkspace } from './navisworks-panels.js';
 export { createRightSidebarHost, RS_SVG_ICONS } from './right-sidebar-host.js';
 export { attachPointerDrag } from './pointer-drag.js';
+
+export { createViewerPreferences } from './viewer-preferences.js';

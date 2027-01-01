@@ -9,7 +9,7 @@ import { paletteFields } from '../tagging/property-patch.js';
 // 5. Revit / IFC Links with visibility eye toggles
 // 6. Dock tabs ([Split], [Properties], [Project Browser]) & Resizer
 
-import { createPropertiesPalette, createProjectBrowser } from 'ribbon-chrome';
+import { createViewerPreferences, createPropertiesPalette, createProjectBrowser } from 'ribbon-chrome';
 
 /**
  * Builds the hierarchical Project Browser tree based on app context.
@@ -273,6 +273,10 @@ export function initLateralDock(ctx, dom, api) {
   // Pin CCP_TRAY_SYSTEM at the top (expanded by default); all remaining categories
   // (Constraints, Dimensions, Identity Data, IFC Attributes, native IFC Psets) sort alphabetically below.
   const propertiesPalette = createPropertiesPalette(propsPane, {
+    preferences: createViewerPreferences({
+      app: 'cable-tray',
+      getUserId: () => api.supabaseSync?.getSession?.()?.user?.id,
+    }),
     title: 'Properties',
     categories: ['CCP_TRAY_SYSTEM'],
     sortOtherCategories: 'asc',

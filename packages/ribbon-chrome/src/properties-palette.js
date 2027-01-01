@@ -349,11 +349,9 @@ export function createPropertiesPalette(container, options = {}) {
       const headerBtn = doc.createElement('button');
       headerBtn.type = 'button';
       headerBtn.className = 'rc-param-group-header';
-      headerBtn.setAttribute('aria-expanded', 'true');
 
       const expander = doc.createElement('span');
       expander.className = 'rc-group-expander';
-      expander.textContent = '▼';
       headerBtn.appendChild(expander);
 
       const titleSpan = doc.createElement('span');
@@ -364,20 +362,18 @@ export function createPropertiesPalette(container, options = {}) {
       const bodyEl = doc.createElement('div');
       bodyEl.className = 'rc-param-group-body';
 
-      // Toggle collapse on click
+      function setExpanded(expanded) {
+        if (expanded) groupEl.classList.remove('rc-collapsed');
+        else groupEl.classList.add('rc-collapsed');
+        headerBtn.setAttribute('aria-expanded', String(expanded));
+        expander.textContent = expanded ? '▼' : '▶';
+        bodyEl.style.display = expanded ? '' : 'none';
+      }
+      setExpanded(options.preferences?.get('properties.expanded', catName, true) ?? true);
       headerBtn.addEventListener('click', () => {
-        const isCollapsed = groupEl.classList.contains('rc-collapsed');
-        if (isCollapsed) {
-          groupEl.classList.remove('rc-collapsed');
-          headerBtn.setAttribute('aria-expanded', 'true');
-          expander.textContent = '▼';
-          bodyEl.style.display = '';
-        } else {
-          groupEl.classList.add('rc-collapsed');
-          headerBtn.setAttribute('aria-expanded', 'false');
-          expander.textContent = '▶';
-          bodyEl.style.display = 'none';
-        }
+        const expanded = groupEl.classList.contains('rc-collapsed');
+        setExpanded(expanded);
+        options.preferences?.set('properties.expanded', catName, expanded);
       });
 
       groupEl.appendChild(headerBtn);
