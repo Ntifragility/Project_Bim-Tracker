@@ -48,6 +48,7 @@ describe('Properties Palette read-only Width & Length dimension source controls'
             readonly: true,
             dimensionMeta: {
               dimension: 'width',
+              perElementResults: [{resolved: {canSetUnit: true, sourceUnit: 'mm', chosenLabel: 'Auto · Dimensions → Width (Instance)'}}],
               totalCount: 158,
               resolvedDisplay: '300 mm',
               activeRefKey: 'auto',
@@ -99,6 +100,7 @@ describe('Properties Palette read-only Width & Length dimension source controls'
             readonly: true,
             dimensionMeta: {
               dimension: 'length',
+              perElementResults: ['mm','m'].map(sourceUnit => ({resolved: {canSetUnit: true, sourceUnit}})),
               totalCount: 158,
               resolvedDisplay: 'Varies',
               activeRefKey: 'auto',
@@ -136,6 +138,8 @@ describe('Properties Palette read-only Width & Length dimension source controls'
     const widthRow = container.querySelector('[data-param-name="Width"]');
     const lengthRow = container.querySelector('[data-param-name="Length"]');
     assert.ok(widthRow && lengthRow);
+    assert.equal(widthRow.querySelector('select').value, 'mm');
+    assert.equal(lengthRow.querySelector('select').value, 'mixed');
     assert.equal(widthRow.querySelector('input[type="text"]'), null, 'Width must not accept manually typed text');
     assert.equal(lengthRow.querySelector('input[type="text"]'), null, 'Length must not accept manually typed text');
 

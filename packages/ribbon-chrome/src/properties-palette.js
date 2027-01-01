@@ -411,28 +411,31 @@ export function createPropertiesPalette(container, options = {}) {
               ? r.chosenRef.psetName + ' · ' + r.chosenRef.propertyName : r.chosenLabel || 'Auto'));
             const display = sources.size > 1
               ? 'Varies' : [...sources][0] || meta.activeSourceLabel || 'Auto';
-            const unknown = results.filter(r => r.canSetUnit);
+            const editable = results.filter(r => r.canSetUnit);
             const manual = results.filter(r => r.fallbackUnit);
-            if (unknown.length || manual.length) {
-              const select = doc.createElement('select');
-              select.className = 'rc-dim-unit';
-              const count = unknown.length || manual.length;
-              const description = param.name + ' source unit for ' + count + ' of ' + results.length + ' elements';
-              select.title = description + (unknown.length ? ' with unknown units' : ' with manual units');
-              select.setAttribute('aria-label', select.title);
-              const units = new Set(manual.map(r => r.fallbackUnit));
-              const placeholder = unknown.length ? 'Unit?' : units.size > 1 ? 'Varies' : 'Reset';
-              for (const unit of ['', 'mm', 'cm', 'm', 'ft', 'in']) {
-                const option = doc.createElement('option');
-                option.value = unit;
-                option.textContent = unit || placeholder;
-                option.disabled = !unit && (unknown.length > 0 || units.size > 1);
-                select.appendChild(option);
-              }
-              select.value = !unknown.length && units.size === 1 ? manual[0].fallbackUnit : '';
-              select.addEventListener('change', () => meta.onSelectUnit?.(select.value));
-              labelCol.appendChild(select);
+            const units = new Set(results.map(r => r.sourceUnit || 'missing'));
+            const current = units.size > 1 ? 'mixed' : [...units][0] || 'missing';
+            const select = doc.createElement('select');
+            select.className = 'rc-dim-unit';
+            select.disabled = !editable.length && !manual.length;
+            const description = param.name + ' source unit';
+            select.title = description + ' · ' + editable.length + ' of ' + results.length +
+              ' editable · ' + manual.length + ' manual. Auto restores detected units.';
+            select.setAttribute('aria-label', description);
+            const placeholders = { mixed: 'Varies', missing: '—', unknown: 'Unit?' };
+            const supported = ['mm', 'cm', 'm', 'ft', 'in'];
+            const choices = [...supported];
+            if (!choices.includes(current)) choices.unshift(current);
+            for (const unit of ['', ...choices]) {
+              const option = doc.createElement('option');
+              option.value = unit;
+              option.textContent = unit ? placeholders[unit] || unit : 'Auto';
+              option.disabled = unit ? !supported.includes(unit) : !manual.length;
+              select.appendChild(option);
             }
+            select.value = current;
+            select.addEventListener('change', () => meta.onSelectUnit?.(select.value));
+            labelCol.appendChild(select);
             // Source selector trigger button (read-only; never accepts typed dimensions)
             const sourceBtn = doc.createElement('button');
             sourceBtn.type = 'button';
