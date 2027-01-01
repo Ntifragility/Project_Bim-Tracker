@@ -143,6 +143,7 @@ export function initPropertiesPanel(ctx, dom, api) {
         readonly: true,
         dimensionMeta: {
           ...summary,
+          registryValue: records.length === 1 ? api.getRegistryDimension?.(records[0], dimension)?.value : undefined,
           lastSkippedKeys: activeSkipped,
           onSelectUnit(unit) {
             const count = applyDimensionUnit(ctx.dimensionSourceMappings, summary, unit);
@@ -277,6 +278,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     return resolveTrayElementDimensionsForOutput(rec, mapping);
   }
 
+  api.persistDimensionSourcesForModelIds = persistDimensionSourcesForModelIds;
   api.restoreDimensionSourcesForModel = restoreDimensionSourcesForModel;
   api.clearDimensionSourcesForModel = clearDimensionSourcesForModel;
   api.resolveTrayElementDimensions = resolveTrayElementDimensions;

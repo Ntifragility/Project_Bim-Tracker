@@ -1,3 +1,4 @@
+import { dimensionSnapshot, restoreDimensions } from '../tagging/dimension-sync.js';
 import { describeSync, showSyncReport } from './sync-report.js';
 // src/ui/supabase-sync.js
 // Thin UI coordinator & CAD-native dialog for AVEVA-style Supabase Tag Registry synchronization.
@@ -118,7 +119,15 @@ export function initSupabaseSync(
   let loadedModelSelect = null;
   let boundEntry = null;
 
+  // Last read/confirmed values are scoped to the current binding, never to a bare tag.
+  const dimensionReceipts = new Map();
+  api.getRegistryDimension = (record, axis) => {
+    if (record.modelId !== activeBoundModelId) return undefined;
+    return dimensionReceipts.get(record.globalId)?.[axis];
+  };
+
   function clearBinding() {
+    dimensionReceipts.clear();
     activeSourceModelId = '';
     activeBoundModelId = '';
     boundEntry = null;
@@ -165,7 +174,11 @@ export function initSupabaseSync(
             typeName: rec.type || '',
             ...resolveEngineeringFields(rec, eff),
           };
+          const mapping = ctx.dimensionSourceMappings?.get(candidate.key);
+          if (mapping?.width || mapping?.length) candidate.hasTraySystemPset = true;
           if (!isEligibleTrayElement(candidate) && !(probeParts && canProbeRegistryPart(candidate))) continue;
+          const dimensions = dimensionSnapshot(rec, mapping);
+          if (dimensions) candidate.dimensions = dimensions;
           out.push(candidate);
         }
         return out;
@@ -193,6 +206,11 @@ export function initSupabaseSync(
     if (!prefix || !Array.isArray(rows)) return;
     for (const r of rows) {
       if (r?.ifcGlobalId && r?.updatedAt) {
+        if (scopeOrSourceId?.boundEntry === boundEntry && scopeOrSourceId?.sourceModelId === activeSourceModelId &&
+            scopeOrSourceId?.connectionId === activeConnectionId && scopeOrSourceId?.accountId === (sessionState?.user?.id || '')) {
+          if (r.dimensions) dimensionReceipts.set(r.ifcGlobalId, r.dimensions);
+          else dimensionReceipts.delete(r.ifcGlobalId);
+        }
         syncedVersionByKey.set(`${prefix}${r.ifcGlobalId}`, String(r.updatedAt));
       }
     }
@@ -849,6 +867,7 @@ export function initSupabaseSync(
       syncModalState();
       return { ok: false, reason: 'invalid-binding' };
     }
+    if (activeSourceModelId !== id || boundEntry !== entry) dimensionReceipts.clear();
     boundEntry = entry || null;
     activeBoundModelId = getLoadedModelId(entry);
     activeSourceModelId = id;
@@ -1179,6 +1198,8 @@ export function initSupabaseSync(
               result: { ok: false, reason: 'stale' } };
           }
           const changed = new Set([...plan.updates, ...approvedTagChanges].map(row => row.ifcGlobalId));
+          const engineeringCount = changed.size;
+          for (const change of plan.dimensionUpdates) changed.add(change.ifcGlobalId);
           const declined = plan.tagChanges.length - approvedTagChanges.length;
           const { matchedElements, skippedConflicts, unmatchedGlobalIds } = plan.summary;
           const notes = [];
@@ -1187,9 +1208,9 @@ export function initSupabaseSync(
           if (unmatchedGlobalIds.length) notes.push(`${unmatchedGlobalIds.length} without a DB row`);
           const outcome = changed.size ? `${changed.size} element${changed.size === 1 ? '' : 's'} updated`
             : !matchedElements ? 'No matching GlobalIds' : notes.length ? 'No changes applied' : 'Already up to date';
-          const toastMessage = ['From DB', outcome, ...notes].join(' · ');
-          const tone = notes.length || !matchedElements ? 'warning' : 'success';
-          const detailMessage = `${toastMessage} in [${projectCode}] (${matchedElements} matched by GlobalId).`;
+          let toastMessage = ['From DB', outcome, ...notes].join(' · ');
+          let tone = notes.length || !matchedElements ? 'warning' : 'success';
+          let detailMessage = `${toastMessage} in [${projectCode}] (${matchedElements} matched by GlobalId).`;
 
           // A tag-only pull must preserve direct IFC fields absent from the assignment cache.
           const indexed = new Map(eligible.map(row => [row.globalId, row]));
@@ -1206,14 +1227,26 @@ export function initSupabaseSync(
               result: { ok: false, reason: 'duplicate-tag', plan },
             };
           }
-          if (changed.size && applyRes?.appliedCount !== changed.size) {
+          if (engineeringCount && applyRes?.appliedCount !== engineeringCount) {
             return { tone: 'error', toastMessage: 'From DB · Could not confirm all changes',
               result: { ok: false, reason: 'incomplete-apply', plan } };
+          }
+          dimensionReceipts.clear();
+          for (const row of registryRows) {
+            if (row.dimensions && row.sourceModelId === activeSourceModelId) dimensionReceipts.set(row.ifcGlobalId, row.dimensions);
+          }
+          const mismatches = restoreDimensions(ctx, api, plan.dimensionUpdates);
+          if (!plan.dimensionUpdates.length && dimensionReceipts.size) api.refreshSelectedPropertiesTag?.();
+          if (mismatches.size) {
+            const note = ' · ' + mismatches.size + ' with dimensions different from DB. Check IFC sources.';
+            toastMessage += note;
+            detailMessage += note;
+            tone = 'warning';
           }
           // A declined change must not authorize overwriting its remote version later.
           const declinedIds = new Set(declined ? plan.tagChanges.map(row => row.ifcGlobalId) : []);
           if (!skippedConflicts) {
-            recordSyncedVersions(requestEpoch, registryRows.filter(row => !declinedIds.has(row.ifcGlobalId)));
+            recordSyncedVersions(requestEpoch, registryRows.filter(row => !declinedIds.has(row.ifcGlobalId) && !mismatches.has(row.ifcGlobalId)));
           }
           return {
             tone,

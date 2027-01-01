@@ -444,7 +444,10 @@ export function createPropertiesPalette(container, options = {}) {
             sourceBtn.setAttribute('aria-expanded', 'false');
             sourceBtn.setAttribute('data-dim-source-trigger', meta.dimension || param.name.toLowerCase());
             const srcLabel = meta.activeSourceLabel || 'Auto';
-            sourceBtn.title = [srcLabel, meta.resolvedDisplay || (results.length === 1 && results[0].rawDisplay), meta.unknownUnitCount && 'Unknown unit', meta.missingCount && 'Missing source'].filter(Boolean).join(' · ');
+            const saved = Number.isFinite(meta.registryValue)
+              ? 'DB ' + meta.registryValue + (meta.dimension === 'width' ? ' mm' : ' m') : '';
+            sourceBtn.title = [srcLabel, meta.resolvedDisplay || (results.length === 1 && results[0].rawDisplay),
+              meta.unknownUnitCount && 'Unknown unit', meta.missingCount && 'Missing source', saved].filter(Boolean).join(' · ');
             sourceBtn.setAttribute('aria-label', param.name + ' — ' + display + ', ' + sourceBtn.title);
 
             const srcText = doc.createElement('span');
