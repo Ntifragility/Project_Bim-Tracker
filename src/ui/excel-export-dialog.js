@@ -3,6 +3,7 @@
 // Uses the exact same pure resolver (`resolveExcelExportSelection`) for live preview counts
 // and final workbook export. Zero database or login dependency.
 
+import { resolveTrayElementDimensionsForOutput } from 'viewer-core';
 import { resolveEngineeringFields } from '../tagging/engineering-fields.js';
 import {
   EXPORT_SCOPES,
@@ -168,10 +169,29 @@ export async function executeFrozenExcelExport(
       };
     }
     const item = frozenItems[i];
-    const dims = (await api.readElementDimensions?.(item)) || { Width: item.width ?? '', Length: item.length ?? '' };
+    // Prefer the single unified tray dimension resolver (shared with Properties sidebar)
+    let dims = null;
+    if (typeof api.resolveTrayElementDimensions === 'function') {
+      dims = api.resolveTrayElementDimensions(item);
+    } else {
+      const rec = ctx?.engine?.modelIndex?.getRecord?.(item.modelId, Number(item.localId)) || null;
+      if (rec) {
+        const mapping = ctx?.dimensionSourceMappings instanceof Map
+          ? ctx.dimensionSourceMappings.get(item.key) || null
+          : null;
+        dims = resolveTrayElementDimensionsForOutput(rec, mapping);
+      }
+    }
+    if (!dims) {
+      dims = (await api.readElementDimensions?.(item)) || { Width: item.width ?? '', Length: item.length ?? '' };
+    }
     dimensionsByKey.set(item.key, {
       Width: dims?.Width ?? '',
       Length: dims?.Length ?? '',
+      widthStatus: dims?.width?.status || '',
+      lengthStatus: dims?.length?.status || '',
+      widthSourceLabel: dims?.width?.chosenLabel || '',
+      lengthSourceLabel: dims?.length?.chosenLabel || '',
     });
   }
 

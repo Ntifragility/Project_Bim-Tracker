@@ -131,3 +131,23 @@ export {
   parseNativeLengthFilterToMm,
   parseTypedNumericFilter,
 } from "./native-property-resolver.js";
+export {
+  AUTO_SOURCE_REF,
+  cleanDecimal,
+  mmToMetres,
+  mmToMillimetres,
+  isExcludedSourcePset,
+  normalizeDimensionSourceRef,
+  encodeDimensionSourceRef,
+  decodeDimensionSourceRef,
+  formatOriginLabel,
+  formatDimensionSourceLabel,
+  parseLinearUnitToken,
+  parseNativeEntryMeasurement,
+  discoverDimensionCandidates,
+  formatResolvedDimensionDisplay,
+  resolveAutoTrayDimension,
+  resolveTrayDimension,
+  resolveTrayElementDimensionsForOutput,
+  summarizeSelectionDimensions,
+} from "./tray-dimension-resolver.js";

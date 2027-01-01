@@ -1,3 +1,4 @@
+import { writeTrayDimensions } from '../ifc/tray-dimensions.js';
 import { applySafeIfcEdits, editedIfcFileName } from '../ifc/ifc-safe-editor.js';
 import { addTraySystemAssignmentsToIfc } from '../ifc/ifc-tag-exporter.js';
 import { sliceElementsToIndividualIfcs } from '../ifc/ifc-element-exporter.js';
@@ -17,6 +18,7 @@ export function exportUnifiedIfc({
   pendingIfcPropertyEdits = new Map(),
   pendingIfcColorEdits = new Map(),
   tagAssignments = new Map(),
+  dimensionRows = [],
 } = {}) {
   let exportedModels = 0;
   let appliedEditsCount = 0;
@@ -34,11 +36,12 @@ export function exportUnifiedIfc({
     const hasEdits = propertyEdits.length > 0 || colorEdits.length > 0;
     const hasTags = assignments.length > 0;
 
-    if (!hasEdits && !hasTags) continue;
+    const rows = dimensionRows.filter(r => modelIds.has(r.modelId));
+    if (!hasEdits && !hasTags && !rows.length) continue;
 
     if (!modelEntry.sourceIfcBytes) {
       console.warn(`[Unified IFC Export] No source bytes available for ${modelEntry.name}`);
-      skippedCount += propertyEdits.length + colorEdits.length + assignments.length;
+      skippedCount += propertyEdits.length + colorEdits.length + assignments.length + rows.length;
       continue;
     }
 
@@ -64,6 +67,12 @@ export function exportUnifiedIfc({
         skippedCount += tagResult.skipped.length;
       }
 
+      const dims = writeTrayDimensions(currentBytes, rows);
+      currentBytes = dims.bytes;
+      appliedInModel += dims.applied;
+      appliedEditsCount += dims.applied;
+      skippedCount += dims.skipped;
+
       // Rejected assignments count as skipped, never download an unchanged model.
       if (!appliedInModel) continue;
       // 3. Trigger browser download
@@ -79,7 +88,7 @@ export function exportUnifiedIfc({
       exportedModels += 1;
     } catch (error) {
       console.error(`[Unified IFC Export] Error exporting ${modelEntry.name}:`, error);
-      skippedCount += propertyEdits.length + colorEdits.length + assignments.length;
+      skippedCount += propertyEdits.length + colorEdits.length + assignments.length + rows.length;
     }
   }
 
@@ -146,6 +155,7 @@ export async function exportSelectedElementsAsIndividualIfcs({
   pendingIfcPropertyEdits = new Map(),
   pendingIfcColorEdits = new Map(),
   tagAssignments = new Map(),
+  dimensionRows = [],
   includeStagedEdits = true,
   triggerDownload = defaultTriggerDownload,
 } = {}) {
@@ -230,6 +240,10 @@ export async function exportSelectedElementsAsIndividualIfcs({
           console.warn('[Element IFC Export] Staged tag assignments could not be applied:', err);
         }
       }
+      const dims = writeTrayDimensions(workingBytes, dimensionRows.filter(r =>
+        modelIds.has(r.modelId) && selectedIdSet.has(r.localId)));
+      workingBytes = dims.bytes;
+      for (let i = 0; i < dims.skipped; i++) skipped.push({ modelId, reason: 'dimension-unavailable' });
     }
 
     const sliced = sliceElementsToIndividualIfcs(workingBytes, expressIds, {

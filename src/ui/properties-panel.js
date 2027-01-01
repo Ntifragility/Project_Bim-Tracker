@@ -7,6 +7,21 @@
 // so this module never imports the tagging panel.
 
 import { IFC_TYPE_MAP, getModernIfcTypeName, IFCELEMENTQUANTITY, IFCRELDEFINESBYPROPERTIES } from './ifc-types.js';
+import {
+  AUTO_SOURCE_REF,
+  collectOriginAwareNativeProperties,
+  elementKeysToModelIdMap,
+  resolveTrayElementDimensionsForOutput,
+  summarizeSelectionDimensions,
+} from 'viewer-core';
+import {
+  applyDimensionSourceMapping,
+  applyDimensionUnit,
+  createDimensionSourceStorage,
+  makeDimensionElementKey,
+  restoreAndValidateModelDimensionSources,
+  serializeModelDimensionSources,
+} from '../tagging/dimension-source-store.js';
 
 /**
  * @param {object} ctx app context (`src/ui/context.js`)
@@ -16,11 +31,255 @@ import { IFC_TYPE_MAP, getModernIfcTypeName, IFCELEMENTQUANTITY, IFCRELDEFINESBY
  */
 export function initPropertiesPanel(ctx, dom, api) {
   let displayRevision = 0;
+  const dimStorage = createDimensionSourceStorage();
+  const lastSkippedByDim = { width: [], length: [] };
+  if (!(ctx.dimensionSourceMappings instanceof Map)) {
+    ctx.dimensionSourceMappings = new Map();
+  }
+
   function startDisplay() {
     const display = ++displayRevision;
     const selection = ctx.selectionRevision;
     return () => display === displayRevision && selection === ctx.selectionRevision;
   }
+
+  function buildFallbackRecordFromGroups({ modelId, expressId, modelName, globalId, groups, rawItem = null }) {
+    const key = makeDimensionElementKey(modelId, expressId);
+    const indexed = ctx.engine?.modelIndex?.getRecord?.(modelId, Number(expressId)) || null;
+    if (indexed && Array.isArray(indexed.nativeProperties) && indexed.nativeProperties.length > 0) {
+      return indexed;
+    }
+    let nativeProperties = [];
+    if (rawItem) {
+      nativeProperties = collectOriginAwareNativeProperties(rawItem, {
+        projectLengthUnit: indexed?.projectLengthUnit || '',
+      });
+    } else if (groups instanceof Map) {
+      for (const group of groups.values()) {
+        if (!group?.name) continue;
+        const items = Array.isArray(group.originEntries) && group.originEntries.length > 0
+          ? group.originEntries
+          : Object.entries(group.entries || {}).map(([k, v]) => ({ name: k, value: v, origin: 'Instance' }));
+        for (const item of items) {
+          const valStr = item.value === null || item.value === undefined ? '' : String(item.value).trim();
+          const origin =
+            String(item.origin || '').toLowerCase() === 'type'
+              ? 'type'
+              : String(item.origin || '').toLowerCase() === 'unknown'
+                ? 'unknown'
+                : 'instance';
+          nativeProperties.push({
+            origin,
+            psetName: group.name,
+            propertyName: item.name,
+            ifcValueType: '',
+            unit: '',
+            isQuantity: Boolean(group.isQuantity),
+            isBlank: valStr === '' || valStr === '-',
+            kind: 'text',
+            values: valStr === '' || valStr === '-' ? [] : [{ raw: item.value, display: valStr, kind: 'text', lengthMm: null, numericValue: null }],
+          });
+        }
+      }
+    }
+    return {
+      key,
+      modelId: String(modelId),
+      modelName: String(modelName || modelId),
+      localId: Number(expressId),
+      globalId: String(globalId || indexed?.globalId || ''),
+      projectLengthUnit: indexed?.projectLengthUnit || '',
+      boxSizeM: indexed?.boxSizeM || null,
+      dimensionsMm: indexed?.dimensionsMm || null,
+      dimensionSource: indexed?.dimensionSource || 'none',
+      nativeProperties,
+    };
+  }
+
+  function persistDimensionSourcesForModelIds(modelIds) {
+    for (const mid of modelIds) {
+      const entry = api.findLoadedModelEntry?.(mid);
+      if (!entry) continue;
+      const modelId = entry.model?.modelId || entry.model?.uuid || entry.uuid || mid;
+      const byteLength = Number(entry.byteLength || entry.sourceIfcBytes?.byteLength || 0);
+      const payload = serializeModelDimensionSources({
+        modelId,
+        modelName: entry.name || modelId,
+        byteLength,
+        mappingsMap: ctx.dimensionSourceMappings,
+      });
+      dimStorage.saveModelMappings(payload);
+    }
+  }
+
+  async function locateDimensionElements(keys = [], reason = 'skipped') {
+    const list = Array.isArray(keys) ? keys.filter(Boolean) : [];
+    if (list.length === 0) return;
+    const modelIdMap = elementKeysToModelIdMap(list);
+    const modelIds = Object.keys(modelIdMap);
+    if (modelIds.length === 0) return;
+
+    if (list.length === 1 && modelIds.length === 1 && typeof api.selectElementFromUi === 'function') {
+      const onlyId = Array.from(modelIdMap[modelIds[0]])[0];
+      await api.selectElementFromUi(modelIds[0], Number(onlyId), { zoom: true });
+    } else if (ctx.highlighter?.highlightByID) {
+      await ctx.highlighter.highlightByID('select', modelIdMap, true, true);
+    }
+    const label = reason === 'missing' ? 'missing source' : 'skipped';
+    api.updateTagAssignmentUi?.(`Located ${list.length} ${label} element${list.length === 1 ? '' : 's'}.`, 'info');
+  }
+
+  function buildDimensionSourceRows(targetRecords = []) {
+    const records = (targetRecords || []).filter(Boolean);
+    const makeRow = (dimension, label) => {
+      const summary = summarizeSelectionDimensions(records, dimension, ctx.dimensionSourceMappings);
+      const activeSkipped = (lastSkippedByDim[dimension] || []).filter((k) =>
+        records.some((r) => (r.key || makeDimensionElementKey(r.modelId, r.localId)) === k),
+      );
+      return {
+        name: label,
+        value: summary.resolvedDisplay,
+        type: 'dimension-source',
+        readonly: true,
+        dimensionMeta: {
+          ...summary,
+          lastSkippedKeys: activeSkipped,
+          onSelectUnit(unit) {
+            const count = applyDimensionUnit(ctx.dimensionSourceMappings, summary, unit);
+            persistDimensionSourcesForModelIds(new Set(records.map(r => r.modelId)));
+            api.updateTagAssignmentUi?.(label + ' source unit updated on ' + count + ' of ' + records.length + ' elements.', 'info');
+            refreshSelectedPropertiesTag();
+          },
+          onSelectSource(sourceRef, opts = {}) {
+            const availKeys = opts.partial && Array.isArray(opts.availableKeys) ? opts.availableKeys : null;
+            const res = applyDimensionSourceMapping(
+              ctx.dimensionSourceMappings,
+              records,
+              dimension,
+              sourceRef || AUTO_SOURCE_REF,
+              { availableKeys: availKeys },
+            );
+            lastSkippedByDim[dimension] = Array.isArray(res.skippedKeys) ? res.skippedKeys : [];
+            const touchedModels = new Set(records.map((r) => r.modelId).filter(Boolean));
+            persistDimensionSourcesForModelIds(touchedModels);
+            if (res.skippedKeys.length > 0) {
+              api.updateTagAssignmentUi?.(
+                `Updated ${label} source on ${res.appliedKeys.length} element${res.appliedKeys.length === 1 ? '' : 's'}; ${res.skippedKeys.length} skipped kept previous mapping.`,
+                'info',
+              );
+            } else {
+              api.updateTagAssignmentUi?.(
+                `Updated ${label} source on ${res.appliedKeys.length} element${res.appliedKeys.length === 1 ? '' : 's'}.`,
+                'success',
+              );
+            }
+            refreshSelectedPropertiesTag();
+          },
+          onLocateElements(keys, reason) {
+            void locateDimensionElements(keys, reason);
+          },
+        },
+      };
+    };
+
+    return [makeRow('width', 'Width'), makeRow('length', 'Length')];
+  }
+
+  const pendingValidationModelIds = new Set();
+  let indexListenerAttached = false;
+
+  function ensureModelIndexValidationListener() {
+    if (indexListenerAttached) return;
+    const subscribe = ctx.engine?.modelIndex?.onStatusChange || ctx.engine?.modelIndex?.onChange;
+    if (typeof subscribe !== 'function') return;
+    indexListenerAttached = true;
+    subscribe(() => {
+      if (pendingValidationModelIds.size === 0) return;
+      const status = ctx.engine?.modelIndex?.getStatus?.();
+      if (status?.indexing) return;
+      for (const mid of Array.from(pendingValidationModelIds)) {
+        const entry = api.findLoadedModelEntry?.(mid);
+        pendingValidationModelIds.delete(mid);
+        if (entry) restoreDimensionSourcesForModel(entry, { fromIndexReady: true });
+      }
+    });
+  }
+
+  function restoreDimensionSourcesForModel(modelEntry, { fromIndexReady = false } = {}) {
+    if (!modelEntry?.model) return { restoredCount: 0, missingCount: 0 };
+    const modelId = modelEntry.model.modelId || modelEntry.model.uuid || modelEntry.uuid;
+    const byteLength = Number(modelEntry.byteLength || modelEntry.sourceIfcBytes?.byteLength || 0);
+    const saved = dimStorage.loadModelMappings(modelEntry.name, byteLength);
+    if (!saved) return { restoredCount: 0, missingCount: 0 };
+
+    const allRecords = ctx.engine?.modelIndex?.getRecords?.({ visibleOnly: false }) || [];
+    const recordsByLocalId = new Map();
+    const globalIdToLocalId = new Map();
+    let projectLengthUnit = '';
+    for (const rec of allRecords) {
+      if (rec?.modelId !== modelId) continue;
+      recordsByLocalId.set(Number(rec.localId), rec);
+      if (rec.globalId) globalIdToLocalId.set(rec.globalId, Number(rec.localId));
+      if (!projectLengthUnit && rec.projectLengthUnit) projectLengthUnit = rec.projectLengthUnit;
+    }
+
+    // If model indexing hasn't populated records yet, queue validation for when indexing finishes
+    if (!fromIndexReady && recordsByLocalId.size === 0) {
+      pendingValidationModelIds.add(modelId);
+      ensureModelIndexValidationListener();
+    }
+
+    const result = restoreAndValidateModelDimensionSources(saved, {
+      modelId,
+      recordsByLocalId,
+      globalIdToLocalId,
+      projectLengthUnit,
+    });
+    for (const item of result.restoredEntries) {
+      ctx.dimensionSourceMappings.set(item.key, {
+        modelId: item.modelId,
+        localId: item.localId,
+        globalId: item.globalId,
+        ...(item.width ? { width: item.width } : {}),
+        ...(item.length ? { length: item.length } : {}),
+      });
+    }
+    const missingCount = result.missingWidthKeys.length + result.missingLengthKeys.length;
+    if (missingCount > 0) {
+      api.updateTagAssignmentUi?.(
+        `Restored ${result.restoredEntries.length} dimension source mapping(s); ${missingCount} mapped source(s) are missing and left blank.`,
+        'warning',
+      );
+    }
+    refreshSelectedPropertiesTag();
+    return { restoredCount: result.restoredEntries.length, missingCount };
+  }
+
+  function clearDimensionSourcesForModel(modelId) {
+    if (!modelId) return;
+    for (const [k, v] of Array.from(ctx.dimensionSourceMappings.entries())) {
+      if (v?.modelId === modelId) ctx.dimensionSourceMappings.delete(k);
+    }
+  }
+
+  function resolveTrayElementDimensions(item) {
+    if (!item?.modelId || !Number.isFinite(Number(item.localId))) {
+      return { Width: '', Length: '', anchoMm: '', longitudM: '', width: null, length: null };
+    }
+    const modelId = String(item.modelId);
+    const localId = Number(item.localId);
+    const key = makeDimensionElementKey(modelId, localId);
+    const rec = ctx.engine?.modelIndex?.getRecord?.(modelId, localId) || null;
+    if (!rec) {
+      return null; // caller can fall back to async IFC read if not indexed
+    }
+    const mapping = ctx.dimensionSourceMappings.get(key) || null;
+    return resolveTrayElementDimensionsForOutput(rec, mapping);
+  }
+
+  api.restoreDimensionSourcesForModel = restoreDimensionSourcesForModel;
+  api.clearDimensionSourcesForModel = clearDimensionSourcesForModel;
+  api.resolveTrayElementDimensions = resolveTrayElementDimensions;
 
   // Format a property value for display
   function formatPropValue(value) {
@@ -191,6 +450,16 @@ export function initPropertiesPanel(ctx, dom, api) {
     }
 
     // Editable engineering group (pinned first & expanded by default, canonical CCP_TRAY_SYSTEM keys only)
+    // Plus read-only Width & Length with independent source selectors backed by the unified resolver.
+    const targetRecord = buildFallbackRecordFromGroups({
+      modelId,
+      expressId,
+      modelName,
+      globalId,
+      groups,
+    });
+    const dimensionRows = buildDimensionSourceRows([targetRecord]);
+
     parameters['CCP_TRAY_SYSTEM'] = [
       { name: 'CCP_Tag_Unico', value: uniqueTag, type: 'text', readonly: false },
       { name: 'SystemTag', value: systemTag, type: 'text', readonly: false },
@@ -200,6 +469,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       { name: 'EscAcc', value: escAcc, type: 'text', readonly: false },
       { name: 'Tension', value: tension, type: 'text', readonly: false },
       { name: 'TipoMaterial', value: tipoMaterial, type: 'text', readonly: false },
+      ...dimensionRows,
     ];
 
     const paletteData = {
@@ -910,6 +1180,17 @@ export function initPropertiesPanel(ctx, dom, api) {
       const tensionText = tensionValues.size === 1 ? Array.from(tensionValues)[0] : '<Varies>';
       const tipoMaterialText = tipoMaterialValues.size === 1 ? Array.from(tipoMaterialValues)[0] : '<Varies>';
 
+      const multiRecords = elements.map((el) =>
+        buildFallbackRecordFromGroups({
+          modelId: el.modelId,
+          expressId: el.localId,
+          modelName: el.modelName,
+          globalId: el.globalId,
+          groups: new Map(),
+        }),
+      );
+      const multiDimensionRows = buildDimensionSourceRows(multiRecords);
+
       api.propertiesPalette.setElement({
         id: 'multi',
         selectionRevision: ctx.selectionRevision,
@@ -945,6 +1226,7 @@ export function initPropertiesPanel(ctx, dom, api) {
             { name: 'EscAcc', value: escAccText, type: 'text', readonly: false },
             { name: 'Tension', value: tensionText, type: 'text', readonly: false },
             { name: 'TipoMaterial', value: tipoMaterialText, type: 'text', readonly: false },
+            ...multiDimensionRows,
           ],
         },
       });

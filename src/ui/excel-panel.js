@@ -6,6 +6,10 @@
 // per R1); assignment lookups arrive through the shared `api` object.
 
 import { formatBytes } from './helpers.js';
+import {
+  collectOriginAwareNativeProperties,
+  resolveTrayElementDimensionsForOutput,
+} from 'viewer-core';
 
 /**
  * @param {object} ctx app context (`src/ui/context.js`)
@@ -47,6 +51,20 @@ export function initExcelPanel(ctx, dom, api) {
   }
 
   async function readElementDimensions(assignment) {
+    // Use the single unified dimension resolver whenever the element is indexed
+    if (typeof api.resolveTrayElementDimensions === 'function') {
+      const unified = api.resolveTrayElementDimensions(assignment);
+      if (unified) {
+        return {
+          Width: unified.Width,
+          Height: '',
+          Length: unified.Length,
+          width: unified.width,
+          length: unified.length,
+        };
+      }
+    }
+
     const modelEntry =
       api.findLoadedModelEntry?.(assignment.modelId) ||
       ctx.loadedModels.find((entry) =>
@@ -61,6 +79,7 @@ export function initExcelPanel(ctx, dom, api) {
         attributesDefault: true,
         relations: {
           IsDefinedBy: { attributes: true, relations: true },
+          IsTypedBy: { attributes: true, relations: true },
           DefinesOccurrence: { attributes: true, relations: true },
         },
         relationsDefault: { attributes: false, relations: false },
@@ -69,6 +88,32 @@ export function initExcelPanel(ctx, dom, api) {
       console.warn(`[Mapping Export] Could not read dimensions for element #${assignment.localId}:`, error);
       data = null;
     }
+
+    let boxSizeM = null;
+    if (typeof modelEntry.model.getMergedBox === 'function') {
+      try {
+        const box = await modelEntry.model.getMergedBox([Number(assignment.localId)]);
+        if (box && !box.isEmpty()) {
+          boxSizeM = {
+            x: Math.abs(box.max.x - box.min.x),
+            y: Math.abs(box.max.y - box.min.y),
+            z: Math.abs(box.max.z - box.min.z),
+          };
+        }
+      } catch { /* ignore bbox errors */ }
+    }
+
+    const nativeProperties = data ? collectOriginAwareNativeProperties(data) : [];
+    const fallbackRec = {
+      modelId: assignment.modelId,
+      localId: Number(assignment.localId),
+      boxSizeM,
+      nativeProperties,
+    };
+    const key = `${assignment.modelId}:${Number(assignment.localId)}`;
+    const mapping = ctx.dimensionSourceMappings instanceof Map ? ctx.dimensionSourceMappings.get(key) || null : null;
+    const resolved = resolveTrayElementDimensionsForOutput(fallbackRec, mapping);
+
     const candidates = new Map();
     if (data) collectDimensionCandidates(data, candidates);
     const pick = (...names) => {
@@ -78,32 +123,15 @@ export function initExcelPanel(ctx, dom, api) {
       }
       return '';
     };
-    let width = pick('width', 'overallwidth', 'traywidth', 'nominalwidth', 'ancho');
     const height = pick('height', 'overallheight', 'trayheight', 'nominalheight', 'alto', 'altura');
-    let length = pick('length', 'overalllength', 'traylength', 'segmentlength', 'longitud', 'largo');
 
-    // 3D Bounding-Box fallback when explicit IFC properties are missing
-    if ((!width || !length) && typeof modelEntry.model.getMergedBox === 'function') {
-      try {
-        const box = await modelEntry.model.getMergedBox([Number(assignment.localId)]);
-        if (box && !box.isEmpty()) {
-          const dx = Math.abs(box.max.x - box.min.x);
-          const dy = Math.abs(box.max.y - box.min.y);
-          const dz = Math.abs(box.max.z - box.min.z);
-          const horiz = [dx, dz].sort((a, b) => b - a);
-          const all = [dx, dy, dz].sort((a, b) => b - a);
-          if (!length && all[0] > 0.001) {
-            length = Number(all[0].toFixed(3));
-          }
-          if (!width && horiz[1] > 0.001) {
-            // Convert metres -> mm for standard tray width (e.g. 0.300 m -> 300)
-            width = Math.round(horiz[1] * 1000);
-          }
-        }
-      } catch { /* ignore bbox errors */ }
-    }
-
-    return { Width: width, Height: height, Length: length };
+    return {
+      Width: resolved.Width,
+      Height: height,
+      Length: resolved.Length,
+      width: resolved.width,
+      length: resolved.length,
+    };
   }
 
   function updateExcelNavigationUi() {

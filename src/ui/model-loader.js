@@ -290,6 +290,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
 
       ctx.loadedModels.push(modelEntry);
       await api?.sessionAutosave?.restoreForModelEntry?.(modelEntry);
+      api?.restoreDimensionSourcesForModel?.(modelEntry);
       hooks.renderExcelTable();
       hooks.renderTraySystemManager();
       hooks.refreshValidationReportIfOpen();
@@ -363,6 +364,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
 
       ctx.loadedModels.push(modelEntry);
       await api?.sessionAutosave?.restoreForModelEntry?.(modelEntry);
+      api?.restoreDimensionSourcesForModel?.(modelEntry);
       hooks.renderExcelTable?.();
       hooks.renderTraySystemManager?.();
       hooks.refreshValidationReportIfOpen?.();
@@ -454,7 +456,9 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
       if (assignment.modelId === model.modelId || assignment.modelId === model.uuid) ctx.tagAssignments.delete(key);
     }
     ctx.loadedModels = ctx.loadedModels.filter((m) => m.uuid !== modelEntry.uuid);
-    ctx.engine?.modelIndex?.removeModel?.(model.modelId || model.uuid || modelEntry.uuid);
+    const unloadedModelId = model.modelId || model.uuid || modelEntry.uuid;
+    api?.clearDimensionSourcesForModel?.(unloadedModelId);
+    ctx.engine?.modelIndex?.removeModel?.(unloadedModelId);
     hooks.renderExcelTable();
     hooks.refreshValidationReportIfOpen();
 
