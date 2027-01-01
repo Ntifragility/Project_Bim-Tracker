@@ -77,6 +77,13 @@ test('open validation follows clear, undo, redo and correction after rejected du
   assert.equal(dom.tagValidationReport.hidden, true);
 });
 
+function walkNodes(root, out = []) {
+  if (!root) return out;
+  out.push(root);
+  for (const child of root.children || []) walkNodes(child, out);
+  return out;
+}
+
 test('automatic clicks and Tag Sel protect nonblank tags even with a sequence gap', async t => {
   const oldDocument = globalThis.document;
   const oldWindow = globalThis.window;
@@ -99,7 +106,7 @@ test('automatic clicks and Tag Sel protect nonblank tags even with a sequence ga
   bar.applyPattern({prefix:'AT8.01.', start:1, digits:2});
   const host = document.body.children.find(el => el.id === 'tray-tagging-aux-bar');
   const status = host.children.at(-1);
-  const button = host.children[0].children.find(el => el.textContent?.startsWith('Tag Sel'));
+  const button = walkNodes(host).find(el => el.textContent?.startsWith('Tag selection'));
   bar.onElementSelected(a);
   assert.equal(status.textContent, 'Already tagged · AT8.01.03');
   assert.equal(bar.getPattern().start, 1);
@@ -235,9 +242,9 @@ test('sequential toolbar fills requested fields independently with one undo and 
   bar.open({clickMode:true});
   bar.applyPattern({prefix:'AT8.01.',start:1,digits:2});
   const host = document.body.children.find(el=>el.id==='tray-tagging-aux-bar');
-  const controls = host.children[0].children;
+  const controls = walkNodes(host);
   const system = controls.find(el=>el.id==='tray-sequential-system-tag');
-  const button = controls.find(el=>el.textContent?.startsWith('Tag Sel'));
+  const button = controls.find(el=>el.textContent?.startsWith('Tag selection'));
   const prefix = controls.find(el=>el.placeholder==='CT01.01.');
   const status = host.children.at(-1);
   const record = id => api.getEffectiveElementRecord('M',id);
