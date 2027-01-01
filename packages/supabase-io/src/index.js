@@ -64,6 +64,35 @@ function quotePostgrestInValue(value) {
 const IFC_GLOBAL_ID_RE = /^[0-3][0-9A-Za-z_$]{21}$/;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})$/;
 
+// JSONB may reorder keys. Canonicalize both previews and write receipts.
+export function registryDimensions(input) {
+  if (input == null) return undefined;
+  const result = {};
+  const invalid = () => { throw new SupabaseIoError('Invalid dimension mapping', {code:'INVALID_PAYLOAD',status:400}); };
+  if (typeof input !== 'object' || Object.keys(input).some(k => !['width','length'].includes(k))) invalid();
+  for (const axis of ['width', 'length']) {
+    if (!(axis in input)) continue;
+    const d = input[axis];
+    const units = ['mm','cm','m','ft','in'];
+    if (!d || !['auto','property'].includes(d.mode) ||
+        !(d.value === null || (Number.isFinite(d.value) && d.value >= 0)) ||
+        !(d.sourceUnit == null || units.includes(d.sourceUnit)) ||
+        !(d.fallbackUnit == null || units.includes(d.fallbackUnit))) invalid();
+    const ref = d.source;
+    let source = null;
+    if (ref != null) {
+      const { psetName, propertyName, origin, isQuantity, occurrenceIndex } = ref;
+      if (![psetName, propertyName].every(v => typeof v === 'string' && v.trim() && v.length <= 512) ||
+          /^CCP_/i.test(psetName.trim()) || !['unknown','instance','type'].includes(origin) ||
+          typeof isQuantity !== 'boolean' || !Number.isSafeInteger(occurrenceIndex) || occurrenceIndex < 0) invalid();
+      source = {mode:'property', psetName, propertyName, origin, isQuantity, occurrenceIndex};
+    } else if (d.mode === 'property') invalid();
+    result[axis] = {value:d.value, mode:d.mode, source, sourceUnit:d.sourceUnit ?? null, fallbackUnit:d.fallbackUnit ?? null};
+  }
+  if (!Object.keys(result).length) invalid();
+  return result;
+}
+
 function validateAndNormalizeGlobalIdBatch(rows) {
   if (!Array.isArray(rows)) {
     throw new SupabaseIoError('rows must be an array.', { status: 400, code: 'INVALID_PAYLOAD' });
@@ -136,6 +165,7 @@ function validateAndNormalizeGlobalIdBatch(rows) {
       subTipo: String(r.subTipo ?? '').trim(),
       tension: String(r.tension ?? '').trim(),
       escAcc: String(r.escAcc ?? '').trim(),
+      ...(r.dimensions && {dimensions:registryDimensions(r.dimensions)}),
       ...(insertOnly ? { insertOnly: true } : { expectedUpdatedAt }),
     });
   }
@@ -157,6 +187,7 @@ function mapDbRowToGlobalIdRegistryRow(row) {
   const rawTag = row?.unique_tag !== undefined ? row.unique_tag : row?.uniqueTag;
   const trimmedTag = rawTag === null || rawTag === undefined ? null : (String(rawTag).trim() || null);
   return {
+    ...(row?.dimensions != null && {dimensions:registryDimensions(row.dimensions)}),
     id: String(row?.id ?? ''),
     sourceModelId: String(row?.source_model_id ?? row?.sourceModelId ?? ''),
     ifcGlobalId: String(row?.ifc_global_id ?? row?.ifcGlobalId ?? ''),
@@ -170,7 +201,13 @@ function mapDbRowToGlobalIdRegistryRow(row) {
 
 // A successful HTTP response alone does not confirm a committed batch.
 function confirmedRegistryRows(response, sourceId, chunk) {
-  const rows = Array.isArray(response?.rows) ? response.rows.map(mapDbRowToGlobalIdRegistryRow) : [];
+  let rows;
+  try {
+    rows = Array.isArray(response?.rows) ? response.rows.map(mapDbRowToGlobalIdRegistryRow) : [];
+  } catch {
+    throw new SupabaseIoError('Invalid registry receipt. Read again before retrying.',
+      {code:'UNVERIFIED_WRITE', status:502});
+  }
   const expected = new Map(chunk.map(row => [row.ifcGlobalId, row]));
   const matches = rows.length === chunk.length && response.upsertedCount === chunk.length &&
     rows.every(row => {
@@ -178,6 +215,8 @@ function confirmedRegistryRows(response, sourceId, chunk) {
       if (!sent || row.sourceModelId !== sourceId || !ISO_TIMESTAMP_RE.test(row.updatedAt)
           || Number.isNaN(Date.parse(row.updatedAt))) return false;
       expected.delete(row.ifcGlobalId);
+      if (sent.dimensions && !Object.keys(sent.dimensions).every(axis =>
+        JSON.stringify(sent.dimensions[axis]) === JSON.stringify(row.dimensions?.[axis]))) return false;
       return ['uniqueTag','subTipo','tension','escAcc'].every(key => row[key] === sent[key]);
     });
   if (!matches) throw new SupabaseIoError('Registry did not confirm the submitted values. Read again before retrying.',
@@ -821,7 +860,7 @@ export function createSupabaseGatewayClient(
           }
           dispatched = true;
           const res = await callGateway(
-            { operation: 'push_by_global_id', sourceModelId: srcId, rows: chunk },
+            { operation: chunk.some(r => r.dimensions) ? 'push_with_dimensions' : 'push_by_global_id', sourceModelId: srcId, rows: chunk },
             { signal },
           );
           returned = confirmedRegistryRows(res, srcId, chunk);

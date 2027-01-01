@@ -24,8 +24,9 @@ const ALLOWED_OPERATIONS = new Set([
   'create_source',
   'pull_by_global_ids',
   'push_by_global_id',
+  'push_with_dimensions',
 ]);
-const WRITE_OPERATIONS = new Set(['create_source', 'push_by_global_id']);
+const WRITE_OPERATIONS = new Set(['create_source', 'push_by_global_id', 'push_with_dimensions']);
 
 function quoteIn(val: string) {
   return `"${String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -185,7 +186,7 @@ export async function handleGatewayRequest(
     const validSource = await verifySourceModelInProject(sourceModelId);
     if (!validSource) return json({ error: 'Source model does not belong to this project' }, 403);
 
-    const selectCols = 'id,source_model_id,ifc_global_id,unique_tag,sub_tipo,tension,esc_acc,updated_at';
+    const selectCols = 'id,source_model_id,ifc_global_id,unique_tag,sub_tipo,tension,esc_acc,dimensions,updated_at';
     const rawGlobalIds = Array.isArray(payload.globalIds) ? payload.globalIds : null;
     const rows: unknown[] = [];
 
@@ -282,7 +283,7 @@ export async function handleGatewayRequest(
     return json({ rows, complete: true });
   }
 
-  if (operation === 'push_by_global_id') {
+  if (operation === 'push_by_global_id' || operation === 'push_with_dimensions') {
     const sourceModelId = String(payload.sourceModelId ?? '').trim();
     if (!sourceModelId) return json({ error: 'sourceModelId is required' }, 400);
     const validSource = await verifySourceModelInProject(sourceModelId);
@@ -300,6 +301,7 @@ export async function handleGatewayRequest(
       sub_tipo: string;
       tension: string;
       esc_acc: string;
+      dimensions?: unknown;
       insert_only: boolean;
       expected_updated_at: string | null;
     }> = [];
@@ -357,6 +359,7 @@ export async function handleGatewayRequest(
         sub_tipo: String(r.subTipo ?? '').trim(),
         tension: String(r.tension ?? '').trim(),
         esc_acc: String(r.escAcc ?? '').trim(),
+        ...(r.dimensions !== undefined ? { dimensions: r.dimensions } : {}),
         insert_only: insertOnly,
         expected_updated_at: expectedUpdatedAt,
       });
@@ -367,7 +370,7 @@ export async function handleGatewayRequest(
     }
 
     // Single-transaction atomic batch execution via DB RPC (preserves RLS under SECURITY INVOKER)
-    const rpcUrl = `${baseRestUrl}/rpc/tray_registry_apply_batch`;
+    const rpcUrl = `${baseRestUrl}/rpc/tray_registry_apply_batch_v2`;
     const res = await fetchImpl(rpcUrl, {
       method: 'POST',
       headers: {
@@ -406,7 +409,7 @@ export async function handleGatewayRequest(
         return json({ error: pgMsg || 'Access denied for this project/source', code: 'FORBIDDEN' }, 403);
       }
       if (res.status === 404 || pgCode === '42883' || pgCode === 'PGRST202') {
-        return json({ error: 'Registry batch RPC missing. Apply migration 202612260002 first.', code: 'MIGRATION_REQUIRED' }, 503);
+        return json({ error: 'Registry batch RPC missing. Apply migration 202612300001 first.', code: 'MIGRATION_REQUIRED' }, 503);
       }
       return json({ error: 'Target atomic batch write failed' }, 502);
     }

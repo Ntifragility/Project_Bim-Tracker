@@ -1,3 +1,5 @@
+import { axes, dimensionLabel } from './dimension-sync.js';
+import { registryDimensions } from 'supabase-io';
 // src/tagging/tag-sync.js
 // Pure AVEVA-style ("Compare & Update") engineering tag registry reconciler.
 // Zero DOM, zero browser storage, zero Three.js, zero network calls (docs/specs/tray/supabase-tag-sync.md R2).
@@ -266,6 +268,7 @@ export function extractGlobalIdUpsertRows(
       subTipo,
       tension,
       escAcc,
+      ...(el.dimensions && {dimensions:el.dimensions}),
       ...(expectedUpdatedAt ? { expectedUpdatedAt } : { insertOnly: true }),
     });
   }
@@ -313,6 +316,7 @@ export function computeGlobalIdSyncPlan(
       sourceModelId: rowSrc || srcId,
       ifcGlobalId: rowGid,
       uniqueTag: cleanRemoteTag,
+      dimensions: registryDimensions(row.dimensions),
       subTipo: String(row?.subTipo ?? row?.sub_tipo ?? '').trim(),
       tension: String(row?.tension ?? '').trim(),
       escAcc: String(row?.escAcc ?? row?.esc_acc ?? '').trim(),
@@ -321,6 +325,7 @@ export function computeGlobalIdSyncPlan(
   }
 
   const updates = [];
+  const dimensionUpdates = [];
   const tagChanges = [];
   const unmatchedGlobalIds = [];
   let matchedElements = 0;
@@ -386,11 +391,22 @@ export function computeGlobalIdSyncPlan(
       }
     }
 
+    const previousCount = dimensionUpdates.length;
+    for (const axis of axes) {
+      const saved = remote.dimensions?.[axis];
+      const current = el.dimensions?.[axis];
+      if (!saved || JSON.stringify(current) === JSON.stringify(saved)) continue;
+      if (mode === 'fill-empty' && (current?.mode === 'property' || current?.value != null)) {
+        hadConflict = true;
+      } else {
+        dimensionUpdates.push({element:el, axis, saved, ifcGlobalId:gid});
+      }
+    }
     if (hadConflict) skippedIds.push(gid);
 
     const changedFields = SYNC_FIELDS.filter((f) => after[f] !== before[f]);
     if (changedFields.length === 0) {
-      unchangedElements += 1;
+      if (previousCount === dimensionUpdates.length) unchangedElements += 1;
       continue;
     }
 
@@ -413,11 +429,12 @@ export function computeGlobalIdSyncPlan(
     errors: validation.errors,
     updates,
     tagChanges,
+    dimensionUpdates,
     summary: {
       elementsScanned: validation.eligibleElements.length,
       excludedMetadataCount: validation.excludedMetadataCount,
       matchedElements,
-      updatedElements: updates.length,
+      updatedElements: new Set([...updates, ...dimensionUpdates].map(row => row.ifcGlobalId)).size,
       tagChangeCount: tagChanges.length,
       unchangedElements,
       skippedConflicts: skippedIds.length,
@@ -725,6 +742,11 @@ function computeFieldDiffs(localRow, remoteRow) {
     { field: 'Tension', local: localRow.tension ?? '', remote: remoteRow.tension ?? '' },
     { field: 'EscAcc', local: localRow.escAcc ?? '', remote: remoteRow.escAcc ?? '' },
   ];
+  for (const axis of axes) {
+    if (!localRow.dimensions?.[axis]) continue;
+    specs.push({field: axis === 'width' ? 'Width' : 'Length',
+      local:dimensionLabel(axis, localRow.dimensions[axis]), remote:dimensionLabel(axis, remoteRow.dimensions?.[axis])});
+  }
   const diffs = [];
   for (const s of specs) {
     if (s.local !== s.remote) {
@@ -756,6 +778,7 @@ export function computeEligibleSnapshotFingerprint(elements = []) {
         serializeRegistryText(el?.subTipo),
         serializeRegistryText(el?.tension),
         serializeRegistryText(el?.escAcc),
+        JSON.stringify(el.dimensions),
       ].join('|');
     })
     .sort()
@@ -822,6 +845,7 @@ export function planIndependentToDbPush(
       subTipo: serializeRegistryText(el.subTipo),
       tension: serializeRegistryText(el.tension),
       escAcc: serializeRegistryText(el.escAcc),
+      dimensions: registryDimensions(el.dimensions),
     });
   }
 
@@ -864,6 +888,7 @@ export function planIndependentToDbPush(
       uniqueTag: serializeNullableUniqueTag(r.uniqueTag !== undefined ? r.uniqueTag : r.unique_tag),
       subTipo: serializeRegistryText(r.subTipo !== undefined ? r.subTipo : r.sub_tipo),
       tension: serializeRegistryText(r.tension !== undefined ? r.tension : r.tension),
+      dimensions: registryDimensions(r.dimensions),
       escAcc: serializeRegistryText(r.escAcc !== undefined ? r.escAcc : r.esc_acc),
       updatedAt: rawUpdatedAt,
     });
@@ -934,6 +959,7 @@ export function planIndependentToDbPush(
             subTipo: local.subTipo,
             tension: local.tension,
             escAcc: local.escAcc,
+            ...(local.dimensions && {dimensions:local.dimensions}),
             insertOnly: true,
           },
         });
@@ -972,6 +998,7 @@ export function planIndependentToDbPush(
             subTipo: local.subTipo,
             tension: local.tension,
             escAcc: local.escAcc,
+            ...(local.dimensions && {dimensions:local.dimensions}),
             expectedUpdatedAt: knownVersion,
           },
         });
@@ -1005,6 +1032,7 @@ export function planIndependentToDbPush(
           subTipo: local.subTipo,
           tension: local.tension,
           escAcc: local.escAcc,
+          ...(local.dimensions && {dimensions:local.dimensions}),
           expectedUpdatedAt: remote.updatedAt,
         },
       });
