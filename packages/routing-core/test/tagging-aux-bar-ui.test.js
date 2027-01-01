@@ -164,10 +164,42 @@ test('Sequential Tagging toolbar layout, labels, preview, selection counts, chec
   assert.equal(systemInput.placeholder, 'Optional');
   assert.equal(preview.textContent, 'CT01.01.02', 'skips existing CT01.01.01');
 
-  // Long tag preview
+  // 20-character tag restriction (prefix + sequence and system tag)
+  assert.equal(prefixInput.maxLength, 18);
+  assert.equal(systemInput.maxLength, 20);
   prefixInput.value = 'CT01.AREA-WEST.LEVEL-03.RACK-A.';
   prefixInput.input();
-  assert.equal(preview.textContent, 'CT01.AREA-WEST.LEVEL-03.RACK-A.01');
+  assert.equal(prefixInput.value.length, 18);
+  assert.equal(preview.textContent.length, 20);
+  assert.equal(preview.textContent, 'CT01.AREA-WEST.LEV01');
+
+  // Sequence rollover exceeding 20 chars blocks tagging with red feedback
+  startInput.value = '100';
+  startInput.input();
+  assert.equal(preview.textContent.length, 21);
+  assert.equal(preview.dataset.state, 'error');
+  selectedIds = [1];
+  bar.syncUi();
+  assert.equal(nodes.find((n) => n.textContent?.startsWith('Tag selection')).disabled, true);
+  selectedIds = [];
+  startInput.value = '1';
+  startInput.input();
+
+  // Increasing digits clamps prefix so generated tag stays <= 20 chars
+  digitsSelect.value = '3';
+  digitsSelect.change();
+  assert.equal(prefixInput.maxLength, 17);
+  assert.equal(prefixInput.value.length, 17);
+  assert.equal(preview.textContent.length, 20);
+  digitsSelect.value = '2';
+  digitsSelect.change();
+
+  // System tag clamped to 20 chars
+  systemInput.value = 'SYS-TRAY-VERY-LONG-SYSTEM-NAME-12345';
+  systemInput.input();
+  assert.equal(systemInput.value.length, 20);
+  systemInput.value = '';
+  systemInput.input();
 
   // Blank prefix + blank system vs populated system
   prefixInput.value = '';
@@ -184,6 +216,14 @@ test('Sequential Tagging toolbar layout, labels, preview, selection counts, chec
   prefixInput.input();
   assert.equal(preview.textContent, 'CT01.01.02');
   assert.equal(preview.dataset.state, 'ready');
+
+  // Already tagged feedback uses red-styled warning tone
+  const styleNode = head.children.find((el) => el.id === 'tray-tagging-aux-bar-styles');
+  assert.match(styleNode.textContent, /color:\s*#dc2626/, 'Already tagged status style should use red text');
+  bar.onElementSelected(elements[2]);
+  const statusNode = host.children.at(-1);
+  assert.match(statusNode.textContent, /^Already tagged/);
+  assert.equal(statusNode.dataset.tone, 'warning');
 
   // Selection counts (0, 1, multiple) and button enablement
   const selectionCount = nodes.find((n) => n.className === 'tray-seq-selection');

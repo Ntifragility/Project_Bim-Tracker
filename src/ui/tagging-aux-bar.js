@@ -50,6 +50,7 @@ function savePattern(p) {
 }
 
 const AUX_BAR_STYLE_ID = 'tray-tagging-aux-bar-styles';
+const MAX_TAG_LENGTH = 20;
 
 function ensureTaggingAuxBarStyles() {
   if (typeof document === 'undefined' || !document.head) return;
@@ -65,16 +66,16 @@ function ensureTaggingAuxBarStyles() {
   z-index: 120;
   display: none;
   flex-direction: column;
-  width: min(740px, calc(100vw - 24px));
+  width: min(620px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
   overflow: hidden;
   background: #ffffff;
   color: #20252b;
   border: 1px solid #c7ccd2;
-  border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
-  font: 12px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif;
+  border-radius: 6px;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14), 0 1px 4px rgba(15, 23, 42, 0.08);
+  font: 11px/1.25 "Segoe UI", system-ui, -apple-system, sans-serif;
 }
 
 #tray-tagging-aux-bar *,
@@ -86,22 +87,22 @@ function ensureTaggingAuxBarStyles() {
 #tray-tagging-aux-bar .tray-seq-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px 16px 12px;
+  gap: 4px;
+  padding: 4px 10px 5px;
 }
 
 #tray-tagging-aux-bar .tray-seq-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 #tray-tagging-aux-bar .tray-seq-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 11.5px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.2;
   color: #111827;
 }
 
@@ -109,14 +110,14 @@ function ensureTaggingAuxBarStyles() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 3px;
   background: transparent;
   color: #4b5563;
-  font-size: 18px;
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
 }
@@ -128,22 +129,23 @@ function ensureTaggingAuxBarStyles() {
 
 #tray-tagging-aux-bar .tray-seq-fields {
   display: grid;
-  grid-template-columns: minmax(150px, 1fr) minmax(150px, 1fr) 72px 68px minmax(144px, 0.95fr);
-  gap: 8px 10px;
+  grid-template-columns: minmax(125px, 1fr) minmax(125px, 1fr) 56px 52px minmax(120px, 0.95fr);
+  gap: 4px 7px;
   align-items: start;
 }
 
 #tray-tagging-aux-bar .tray-seq-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 1px;
   min-width: 0;
 }
 
 #tray-tagging-aux-bar .tray-seq-label {
-  font-size: 10.5px;
+  font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
+  line-height: 1.15;
   text-transform: uppercase;
   color: #5b6470;
   white-space: nowrap;
@@ -155,13 +157,13 @@ function ensureTaggingAuxBarStyles() {
 #tray-tagging-aux-bar .tray-seq-select {
   width: 100%;
   min-width: 0;
-  height: 32px;
-  padding: 4px 9px;
+  height: 21px;
+  padding: 1px 6px;
   border: 1px solid #c7ccd2;
-  border-radius: 4px;
+  border-radius: 3px;
   background: #ffffff;
   color: #111827;
-  font: 500 13px/1.25 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 500 11px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
 }
 
 #tray-tagging-aux-bar .tray-seq-input::placeholder {
@@ -175,7 +177,7 @@ function ensureTaggingAuxBarStyles() {
 }
 
 #tray-tagging-aux-bar .tray-seq-select {
-  padding-right: 6px;
+  padding-right: 4px;
   cursor: pointer;
 }
 
@@ -183,13 +185,13 @@ function ensureTaggingAuxBarStyles() {
   display: flex;
   align-items: center;
   min-width: 0;
-  min-height: 32px;
-  padding: 5px 10px;
+  min-height: 21px;
+  padding: 1px 7px;
   border: 1px solid #d5e4f5;
-  border-radius: 4px;
+  border-radius: 3px;
   background: #eff6ff;
   color: #0266c8;
-  font: 700 13px/1.25 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 700 11px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -199,6 +201,12 @@ function ensureTaggingAuxBarStyles() {
   border-color: #d8dee6;
   color: #64748b;
   font-weight: 500;
+}
+
+#tray-tagging-aux-bar .tray-seq-preview[data-state="error"] {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #dc2626;
 }
 
 #tray-tagging-aux-bar .tray-seq-divider {
@@ -213,7 +221,7 @@ function ensureTaggingAuxBarStyles() {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 4px 8px;
 }
 
 #tray-tagging-aux-bar .tray-seq-actions-left,
@@ -221,11 +229,11 @@ function ensureTaggingAuxBarStyles() {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 5px;
 }
 
 #tray-tagging-aux-bar .tray-seq-actions-left {
-  gap: 8px 12px;
+  gap: 5px 9px;
 }
 
 #tray-tagging-aux-bar .tray-seq-actions-right {
@@ -235,9 +243,9 @@ function ensureTaggingAuxBarStyles() {
 #tray-tagging-aux-bar .tray-seq-check {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   color: #20252b;
-  font-size: 12.5px;
+  font-size: 11px;
   font-weight: 500;
   cursor: pointer;
   user-select: none;
@@ -245,8 +253,8 @@ function ensureTaggingAuxBarStyles() {
 }
 
 #tray-tagging-aux-bar .tray-seq-check input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
+  width: 12px;
+  height: 12px;
   margin: 0;
   accent-color: #0284c7;
   cursor: pointer;
@@ -256,13 +264,13 @@ function ensureTaggingAuxBarStyles() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 28px;
-  padding: 4px 11px;
+  min-height: 20px;
+  padding: 1px 8px;
   border: 1px solid #c7ccd2;
-  border-radius: 4px;
+  border-radius: 3px;
   background: #ffffff;
   color: #20252b;
-  font: 500 12px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 500 11px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
   cursor: pointer;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -300,32 +308,32 @@ function ensureTaggingAuxBarStyles() {
   display: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 8px;
-  padding-top: 10px;
+  gap: 4px 6px;
+  padding-top: 5px;
   border-top: 1px solid #e2e8f0;
 }
 
 #tray-tagging-aux-bar .tray-seq-props-field {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 #tray-tagging-aux-bar .tray-seq-props-label {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
   color: #5b6470;
   white-space: nowrap;
 }
 
 #tray-tagging-aux-bar .tray-seq-props-input {
-  height: 26px;
-  padding: 2px 7px;
+  height: 20px;
+  padding: 1px 5px;
   border: 1px solid #c7ccd2;
-  border-radius: 4px;
+  border-radius: 3px;
   background: #ffffff;
   color: #111827;
-  font: 500 11.5px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 500 10.5px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
 }
 
 #tray-tagging-aux-bar .tray-seq-footer {
@@ -333,15 +341,15 @@ function ensureTaggingAuxBarStyles() {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  padding: 9px 16px;
+  gap: 4px 10px;
+  padding: 3px 10px;
   border-top: 1px solid #e2e8f0;
   background: #ffffff;
 }
 
 #tray-tagging-aux-bar .tray-seq-selection {
   color: #5b6470;
-  font-size: 12px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -349,17 +357,17 @@ function ensureTaggingAuxBarStyles() {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 14px;
+  gap: 4px 10px;
   margin-left: auto;
 }
 
 #tray-tagging-aux-bar .tray-seq-link-btn {
-  padding: 2px 3px;
+  padding: 1px 2px;
   border: none;
   border-radius: 3px;
   background: transparent;
   color: #0284c7;
-  font: 500 12px/1.25 "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 500 10.5px/1.2 "Segoe UI", system-ui, -apple-system, sans-serif;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -381,28 +389,29 @@ function ensureTaggingAuxBarStyles() {
 
 #tray-tagging-aux-bar .tray-seq-status {
   display: none;
-  padding: 6px 16px;
+  padding: 3px 10px;
   border-top: 1px solid #e2e8f0;
   background: #f8fafc;
   color: #334155;
-  font-size: 11.5px;
-  line-height: 1.35;
+  font-size: 10.5px;
+  line-height: 1.25;
   overflow-wrap: anywhere;
 }
 
-#tray-tagging-aux-bar .tray-seq-status[data-tone="warning"] {
-  background: #fffbeb;
-  border-top-color: #fde68a;
-  color: #92400e;
-  font-weight: 500;
+#tray-tagging-aux-bar .tray-seq-status[data-tone="warning"],
+#tray-tagging-aux-bar .tray-seq-status[data-tone="error"] {
+  background: #fef2f2;
+  border-top-color: #fecaca;
+  color: #dc2626;
+  font-weight: 600;
 }
 
 #tray-tagging-aux-bar :is(input, select, button):focus-visible {
   outline: 2px solid #0284c7;
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
-@media (max-width: 680px) {
+@media (max-width: 600px) {
   #tray-tagging-aux-bar .tray-seq-fields {
     grid-template-columns: repeat(12, minmax(0, 1fr));
   }
@@ -423,14 +432,14 @@ function ensureTaggingAuxBarStyles() {
   }
 }
 
-@media (max-width: 440px) {
+@media (max-width: 420px) {
   #tray-tagging-aux-bar .tray-seq-body {
-    padding: 10px 12px;
+    padding: 4px 8px;
   }
   #tray-tagging-aux-bar .tray-seq-footer,
   #tray-tagging-aux-bar .tray-seq-status {
-    padding-left: 12px;
-    padding-right: 12px;
+    padding-left: 8px;
+    padding-right: 8px;
   }
   #tray-tagging-aux-bar .tray-seq-field--prefix,
   #tray-tagging-aux-bar .tray-seq-field--system,
@@ -522,18 +531,20 @@ export function initTaggingAuxBar(ctx, dom, api) {
   prefixInput.id = 'tray-sequential-prefix';
   prefixInput.type = 'text';
   prefixInput.className = 'tray-seq-input';
+  prefixInput.maxLength = Math.max(1, MAX_TAG_LENGTH - digits);
   prefixInput.value = prefix;
   prefixInput.placeholder = 'CT01.01.';
   prefixInput.autocomplete = 'off';
-  prefixInput.title = 'Unique tag prefix (e.g. CT01.01. or PT1.01.)';
+  prefixInput.title = `Unique tag prefix (max ${MAX_TAG_LENGTH} chars total including sequence)`;
 
   const systemInput = document.createElement('input');
   systemInput.id = 'tray-sequential-system-tag';
   systemInput.type = 'text';
   systemInput.className = 'tray-seq-input';
+  systemInput.maxLength = MAX_TAG_LENGTH;
   systemInput.placeholder = 'Optional';
   systemInput.autocomplete = 'off';
-  systemInput.title = 'Fill empty system tags only. Leave blank to keep systems unchanged.';
+  systemInput.title = `Fill empty system tags only (max ${MAX_TAG_LENGTH} chars). Leave blank to keep systems unchanged.`;
 
   const startInput = document.createElement('input');
   startInput.id = 'tray-sequential-start';
@@ -892,12 +903,17 @@ export function initTaggingAuxBar(ctx, dom, api) {
     });
     const hasPrefix = Boolean(prefix.trim());
     const hasSystem = Boolean(systemInput.value.trim());
+    const generatedPreview = hasPrefix ? formatSequentialTag(prefix, nextSeq, digits) : '';
+    const previewTooLong = generatedPreview.length > MAX_TAG_LENGTH;
     const previewText = hasPrefix
-      ? formatSequentialTag(prefix, nextSeq, digits)
+      ? generatedPreview
       : hasSystem ? 'System only' : 'Enter prefix';
+    prefixInput.maxLength = Math.max(1, MAX_TAG_LENGTH - digits);
     nextPreview.textContent = previewText;
-    nextPreview.title = previewText;
-    nextPreview.dataset.state = hasPrefix ? 'ready' : 'muted';
+    nextPreview.title = previewTooLong
+      ? `${previewText} (exceeds ${MAX_TAG_LENGTH}-character limit)`
+      : previewText;
+    nextPreview.dataset.state = previewTooLong ? 'error' : hasPrefix ? 'ready' : 'muted';
 
     chkClickMode.checked = clickToTagActive;
     chkLabelsToggle.checked = Boolean(ctx.isFloatingLabelsActive);
@@ -905,7 +921,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     const selCount = getSelectedCount();
     selectionCountEl.textContent = `${selCount} element${selCount === 1 ? '' : 's'} selected`;
     btnTagSelected.textContent = `Tag selection (${selCount})`;
-    btnTagSelected.disabled = selCount === 0 || (!hasPrefix && !hasSystem);
+    btnTagSelected.disabled = selCount === 0 || (!hasPrefix && !hasSystem) || previewTooLong;
 
     const selTaggedCount = getSelectedTaggedEntries().length;
     btnClearSelected.textContent = `Clear (${selTaggedCount})`;
@@ -968,8 +984,11 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }
 
     const trimmedStatus = String(statusText || '').trim();
+    const isRedStatus =
+      trimmedStatus.startsWith('Already tagged') ||
+      trimmedStatus.includes(`${MAX_TAG_LENGTH}-character limit`);
     statusLine.textContent = trimmedStatus;
-    statusLine.dataset.tone = trimmedStatus.startsWith('Already tagged') ? 'warning' : 'info';
+    statusLine.dataset.tone = isRedStatus ? 'warning' : 'info';
     statusLine.style.display = trimmedStatus ? 'block' : 'none';
   }
 
@@ -1017,7 +1036,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   function commitElements(selection) {
     if (!selection?.length) return false;
-    const system = systemInput.value.trim();
+    const system = systemInput.value.trim().slice(0, MAX_TAG_LENGTH);
     if (!prefix.trim() && !system) {
       statusText = 'Enter a fixed prefix or a system tag.';
       syncUi();
@@ -1053,6 +1072,12 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }) : {valid: true, assignments: [], nextSequence: currentSeq};
     if (!result.valid) {
       statusText = result.error;
+      syncUi();
+      return false;
+    }
+    const overLimit = result.assignments.find((a) => String(a.elementTag || '').length > MAX_TAG_LENGTH);
+    if (overLimit) {
+      statusText = `Tag "${overLimit.elementTag}" exceeds ${MAX_TAG_LENGTH}-character limit (${overLimit.elementTag.length}/${MAX_TAG_LENGTH}).`;
       syncUi();
       return false;
     }
@@ -1388,8 +1413,17 @@ export function initTaggingAuxBar(ctx, dom, api) {
   }
 
   // Input handlers
-  systemInput.addEventListener('input', syncUi);
+  systemInput.addEventListener('input', () => {
+    if (systemInput.value.length > MAX_TAG_LENGTH) {
+      systemInput.value = systemInput.value.slice(0, MAX_TAG_LENGTH);
+    }
+    syncUi();
+  });
   prefixInput.addEventListener('input', () => {
+    const maxPrefixLen = Math.max(1, MAX_TAG_LENGTH - digits);
+    if (prefixInput.value.length > maxPrefixLen) {
+      prefixInput.value = prefixInput.value.slice(0, maxPrefixLen);
+    }
     prefix = prefixInput.value;
     if (!prefix.trim()) {
       // Switching to system-only mode must not reset the unique-tag counter.
@@ -1415,6 +1449,12 @@ export function initTaggingAuxBar(ctx, dom, api) {
   });
   digitsSelect.addEventListener('change', () => {
     digits = Math.max(1, Math.min(6, Number.parseInt(digitsSelect.value, 10) || 2));
+    const maxPrefixLen = Math.max(1, MAX_TAG_LENGTH - digits);
+    prefixInput.maxLength = maxPrefixLen;
+    if (prefix.length > maxPrefixLen) {
+      prefix = prefix.slice(0, maxPrefixLen);
+      prefixInput.value = prefix;
+    }
     savePattern({ prefix, start: currentSeq, digits });
     syncUi();
   });
@@ -1564,17 +1604,18 @@ export function initTaggingAuxBar(ctx, dom, api) {
     getPattern: () => ({ prefix, start: currentSeq, digits }),
     applyPattern(nextPattern) {
       if (!nextPattern) return;
+      if (Number.isFinite(Number(nextPattern.digits))) {
+        digits = Math.max(1, Math.min(6, Number.parseInt(nextPattern.digits, 10) || 2));
+        digitsSelect.value = String(digits);
+      }
       if (typeof nextPattern.prefix === 'string' && nextPattern.prefix.trim()) {
-        prefix = nextPattern.prefix;
+        const maxPrefixLen = Math.max(1, MAX_TAG_LENGTH - digits);
+        prefix = nextPattern.prefix.slice(0, maxPrefixLen);
         prefixInput.value = prefix;
       }
       if (Number.isFinite(Number(nextPattern.start))) {
         currentSeq = Math.max(1, Number.parseInt(nextPattern.start, 10) || 1);
         startInput.value = String(currentSeq);
-      }
-      if (Number.isFinite(Number(nextPattern.digits))) {
-        digits = Math.max(1, Math.min(6, Number.parseInt(nextPattern.digits, 10) || 2));
-        digitsSelect.value = String(digits);
       }
       savePattern({ prefix, start: currentSeq, digits });
       syncUi();
