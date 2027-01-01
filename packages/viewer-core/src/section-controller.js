@@ -239,6 +239,12 @@ export function createSectionController({
   let surfacePickPending = false;
   let externalOpenCallback = typeof onToolOpen === "function" ? onToolOpen : null;
 
+  // Scoped reversible horizontal slab (used by Cable Tray Plan View)
+  let scopedRangeActive = false;
+  let scopedRangeBounds = null; // { minY, maxY }
+  let scopedRangeSnapshot = null;
+  const scopedRangePlaneIds = new Map(); // 'minY' | 'maxY' -> clipper plane id
+
   const boxPlaneIds = new Map();
   const customPlaneIds = [];
   const obb = {
@@ -539,7 +545,7 @@ export function createSectionController({
   let suctionPickToken = 0;
 
   function syncGizmoVisibility() {
-    const showAny = open && gizmoVisible;
+    const showAny = open && gizmoVisible && !scopedRangeActive;
     boxGroup.visible = showAny && mode === "box" && boxPlaneIds.size > 0;
     planeGizmoGroup.visible = showAny && mode === "plane" && customPlaneIds.length > 0 && !surfacePickPending;
     suctionPreviewGroup.visible = open && surfacePickPending && suctionHitValid;
@@ -791,6 +797,8 @@ export function createSectionController({
       hasCuts: cuts,
       planeCount: customPlaneIds.length,
       boxActive: boxPlaneIds.size > 0,
+      scopedRangeActive,
+      scopedRange: scopedRangeBounds ? { ...scopedRangeBounds } : null,
       hintText,
       bounds: { min: minArr, max: maxArr },
       obb: {
@@ -1704,6 +1712,134 @@ export function createSectionController({
 
     clearAll() {
       return this.clear();
+    },
+
+    /**
+     * Enters a reversible scoped horizontal clipping slab `[minY, maxY]` (Three.js world Y).
+     * Snapshots and suspends any existing manual section plane or box so `endScopedHorizontalRange`
+     * restores it identically.
+     */
+    beginScopedHorizontalRange(minY, maxY) {
+      if (!Number.isFinite(minY) || !Number.isFinite(maxY) || maxY <= minY) {
+        throw new Error(`Invalid horizontal clipping range: [${minY}, ${maxY}]`);
+      }
+      if (!scopedRangeActive) {
+        scopedRangeSnapshot = {
+          open,
+          mode,
+          boxMode,
+          gizmoVisible,
+          hasBox: boxPlaneIds.size > 0,
+          hasPlane: customPlaneIds.length > 0,
+          planeNormal: activePlaneNormal.clone(),
+          planeOrigin: activePlaneOrigin.clone(),
+          obb: {
+            center: obb.center.clone(),
+            halfExtents: obb.halfExtents.clone(),
+            quaternion: obb.quaternion.clone(),
+          },
+        };
+        setOpenInternal(false);
+        // Suspend manual clipping planes without losing the snapshot
+        for (const id of boxPlaneIds.values()) {
+          try { rawClipper?.delete?.(world, id); } catch { /* noop */ }
+        }
+        boxPlaneIds.clear();
+        while (customPlaneIds.length > 0) {
+          const id = customPlaneIds.pop();
+          try { rawClipper?.delete?.(world, id); } catch { /* noop */ }
+        }
+        lastPlaneId = null;
+        scopedRangeActive = true;
+      }
+
+      scopedRangeBounds = { minY, maxY };
+      if (rawClipper && world) {
+        rawClipper.enabled = true;
+        rawClipper.visible = false;
+        const specs = [
+          { key: "minY", normal: new THREE.Vector3(0, 1, 0), point: new THREE.Vector3(0, minY, 0) },
+          { key: "maxY", normal: new THREE.Vector3(0, -1, 0), point: new THREE.Vector3(0, maxY, 0) },
+        ];
+        for (const spec of specs) {
+          const existingId = scopedRangePlaneIds.get(spec.key);
+          const existing = existingId ? rawClipper.list?.get?.(existingId) : null;
+          if (existing) {
+            existing.setFromNormalAndCoplanarPoint(spec.normal, spec.point);
+            existing.visible = false;
+            existing.enabled = true;
+          } else {
+            const id = rawClipper.createFromNormalAndCoplanarPoint(world, spec.normal, spec.point);
+            scopedRangePlaneIds.set(spec.key, id);
+            const created = rawClipper.list?.get?.(id);
+            if (created) {
+              created.visible = false;
+              created.enabled = true;
+            }
+          }
+        }
+      }
+      syncGizmoVisibility();
+      syncExternalClippedMaterials();
+      notify();
+      return { active: true, minY, maxY };
+    },
+
+    updateScopedHorizontalRange(minY, maxY) {
+      return this.beginScopedHorizontalRange(minY, maxY);
+    },
+
+    endScopedHorizontalRange() {
+      if (!scopedRangeActive) return getState();
+      for (const id of scopedRangePlaneIds.values()) {
+        try { rawClipper?.delete?.(world, id); } catch { /* noop */ }
+      }
+      scopedRangePlaneIds.clear();
+      scopedRangeActive = false;
+      scopedRangeBounds = null;
+
+      const snap = scopedRangeSnapshot;
+      scopedRangeSnapshot = null;
+
+      if (snap) {
+        mode = snap.mode;
+        boxMode = snap.boxMode;
+        gizmoVisible = snap.gizmoVisible;
+        if (snap.hasBox && rawClipper && world) {
+          obb.center.copy(snap.obb.center);
+          obb.halfExtents.copy(snap.obb.halfExtents);
+          obb.quaternion.copy(snap.obb.quaternion);
+          applyBoxPlanesToClipper();
+        } else if (snap.hasPlane && rawClipper && world) {
+          rawClipper.enabled = true;
+          rawClipper.visible = false;
+          activePlaneNormal.copy(snap.planeNormal);
+          activePlaneOrigin.copy(snap.planeOrigin);
+          const id = rawClipper.createFromNormalAndCoplanarPoint(world, activePlaneNormal.clone(), activePlaneOrigin.clone());
+          customPlaneIds.push(id);
+          lastPlaneId = id;
+          const created = rawClipper.list?.get?.(id);
+          if (created) {
+            created.visible = false;
+            created.enabled = true;
+          }
+          updatePlaneGizmoVisuals();
+        } else if (rawClipper) {
+          rawClipper.enabled = false;
+        }
+        setOpenInternal(snap.open);
+      } else if (rawClipper) {
+        rawClipper.enabled = false;
+      }
+
+      syncGizmoVisibility();
+      syncExternalClippedMaterials();
+      notify();
+      return getState();
+    },
+
+    isScopedHorizontalRangeActive() {
+      return scopedRangeActive;
     },
 
     uncut() {

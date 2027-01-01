@@ -212,12 +212,12 @@ export function createCameraNavigationController({
   container = null,
   cursorOrbitPivot = true,
 } = {}) {
-  const camera = world?.camera?.three || null;
+  const getCamera = () => world?.camera?.three || null;
   const controls = world?.camera?.controls || null;
 
   let modelRadius = 200;
-  let lastAppliedNear = camera?.near ?? 1;
-  let lastAppliedFar = camera?.far ?? 1000;
+  let lastAppliedNear = getCamera()?.near ?? 1;
+  let lastAppliedFar = getCamera()?.far ?? 1000;
   let cursorPivotEnabled = Boolean(cursorOrbitPivot);
 
   let lastHit = null; // { point: THREE.Vector3, distance: number, at: number }
@@ -236,6 +236,7 @@ export function createCameraNavigationController({
   const targetVec = new THREE.Vector3();
 
   function capturePose() {
+    const camera = getCamera();
     if (!camera || !controls) return null;
     if (controls.getTarget) {
       controls.getTarget(targetVec);
@@ -281,7 +282,8 @@ export function createCameraNavigationController({
     try {
       if (typeof controls.setLookAt === "function") {
         await controls.setLookAt(pose.px, pose.py, pose.pz, pose.tx, pose.ty, pose.tz, Boolean(animate));
-      } else if (camera) {
+      } else if (getCamera()) {
+        const camera = getCamera();
         camera.position.set(pose.px, pose.py, pose.pz);
         camera.lookAt?.(pose.tx, pose.ty, pose.tz);
       }
@@ -336,6 +338,7 @@ export function createCameraNavigationController({
   applyControlsTuning();
 
   function enforceAdaptiveFrustum() {
+    const camera = getCamera();
     if (disposed || !camera || !camera.isPerspectiveCamera) return;
 
     let cameraDistance = 10;
@@ -413,6 +416,7 @@ export function createCameraNavigationController({
   }
 
   async function sampleSurfaceUnderPointer(event, force = false) {
+    const camera = getCamera();
     if (disposed || !pick || !camera || pickInFlight) return lastHit;
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     if (!force && now - lastPickAt < PICK_THROTTLE_MS) return lastHit;
@@ -448,7 +452,8 @@ export function createCameraNavigationController({
   };
 
   const onWheel = (event) => {
-    if (disposed || !controls || !camera) return;
+    const camera = getCamera();
+    if (disposed || !controls || !camera || !camera.isPerspectiveCamera) return;
     // Kick off a surface sample for the next tick and use the latest hit immediately
     void sampleSurfaceUnderPointer(event, true);
 
@@ -480,7 +485,9 @@ export function createCameraNavigationController({
   };
 
   const onPointerDown = (event) => {
+    const camera = getCamera();
     if (disposed || !controls || !camera) return;
+    if (!camera.isPerspectiveCamera) return;
 
     if (event.button === 1) {
       // Tune middle-mouse truckSpeed smoothly based on target vs hovered surface distance
@@ -568,6 +575,7 @@ export function createCameraNavigationController({
       cursorPivotEnabled = Boolean(enabled);
     },
     getState() {
+      const camera = getCamera();
       return {
         near: camera?.near ?? lastAppliedNear,
         far: camera?.far ?? lastAppliedFar,

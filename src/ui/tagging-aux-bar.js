@@ -513,6 +513,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   const saved = loadSavedPattern();
   let isOpen = false;
   let clickToTagActive = false;
+  let planViewSuspended = false;
   let hideTaggedActive = false;
   let prefix = saved.prefix;
   let currentSeq = saved.start;
@@ -962,19 +963,24 @@ export function initTaggingAuxBar(ctx, dom, api) {
       : previewText;
     nextPreview.dataset.state = previewTooLong ? 'error' : hasPrefix ? 'ready' : 'muted';
 
-    btnClickMode.textContent = clickToTagActive ? 'Click: ON' : 'Click: OFF';
-    btnClickMode.dataset.active = clickToTagActive ? 'true' : 'false';
-    btnClickMode.setAttribute('aria-pressed', clickToTagActive ? 'true' : 'false');
+    btnClickMode.textContent = planViewSuspended
+      ? 'Click: Suspended (Plan)'
+      : clickToTagActive
+        ? 'Click: ON'
+        : 'Click: OFF';
+    btnClickMode.dataset.active = !planViewSuspended && clickToTagActive ? 'true' : 'false';
+    btnClickMode.setAttribute('aria-pressed', !planViewSuspended && clickToTagActive ? 'true' : 'false');
+    btnClickMode.disabled = planViewSuspended;
     chkLabelsToggle.checked = Boolean(ctx.isFloatingLabelsActive);
 
     const selCount = getSelectedCount();
     selectionCountEl.textContent = `${selCount} element${selCount === 1 ? '' : 's'} selected`;
     btnTagSelected.textContent = `Tag selection (${selCount})`;
-    btnTagSelected.disabled = selCount === 0 || (!hasPrefix && !hasSystem) || previewTooLong;
+    btnTagSelected.disabled = planViewSuspended || selCount === 0 || (!hasPrefix && !hasSystem) || previewTooLong;
 
     const selTaggedCount = getSelectedTaggedEntries().length;
     btnClearSelected.textContent = `Clear (${selTaggedCount})`;
-    btnClearSelected.disabled = selTaggedCount === 0;
+    btnClearSelected.disabled = planViewSuspended || selTaggedCount === 0;
 
     btnUndo.disabled = undoStack.length === 0;
 
@@ -1603,6 +1609,10 @@ export function initTaggingAuxBar(ctx, dom, api) {
   // Hook called by selection.js whenever user selects an element
   function onElementSelected(identity, multiList = [], { source = 'viewport' } = {}) {
     if (!isOpen) return;
+    if (planViewSuspended || api.planView?.isActive?.()) {
+      syncUi();
+      return;
+    }
     if (source === 'viewport' && clickToTagActive && identity && (!multiList || multiList.length <= 1)) {
       commitElements([identity]);
     } else {
@@ -1628,7 +1638,11 @@ export function initTaggingAuxBar(ctx, dom, api) {
       else this.open();
     },
     isOpen: () => isOpen,
-    isClickToTagActive: () => isOpen && clickToTagActive,
+    isClickToTagActive: () => isOpen && clickToTagActive && !planViewSuspended,
+    setPlanViewSuspended(suspended) {
+      planViewSuspended = Boolean(suspended);
+      syncUi();
+    },
     onElementSelected,
     exportExcelSchedule,
     undoLast,

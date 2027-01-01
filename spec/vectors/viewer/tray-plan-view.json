@@ -1,0 +1,124 @@
+{
+  "spec": "spec/tray-plan-view.md",
+  "version": 1,
+  "parseMetricNumber": [
+    { "input": "9.500", "ok": true, "value": 9.5 },
+    { "input": "-1,200", "ok": true, "value": -1.2 },
+    { "input": "0", "ok": true, "value": 0 },
+    { "input": "+10.800", "ok": true, "value": 10.8 },
+    { "input": "  -0.5 ", "ok": true, "value": -0.5 },
+    { "input": "", "ok": false },
+    { "input": "   ", "ok": false },
+    { "input": "abc", "ok": false },
+    { "input": "NaN", "ok": false },
+    { "input": "Infinity", "ok": false },
+    { "input": "1,234.56", "ok": false },
+    { "input": "1.234,56", "ok": false },
+    { "input": "1,234,567", "ok": false },
+    { "input": "1 234.5", "ok": false }
+  ],
+  "validatePlanRange": [
+    {
+      "name": "positive elevation 9.500 +/- 0.500",
+      "input": { "elevation": "9.500", "below": "0.500", "above": "0.500" },
+      "ok": true,
+      "lowerM": 9.0,
+      "upperM": 10.0
+    },
+    {
+      "name": "negative elevation -1,200 with decimal commas",
+      "input": { "elevation": "-1,200", "below": "0,300", "above": "0,100" },
+      "ok": true,
+      "lowerM": -1.5,
+      "upperM": -1.1
+    },
+    {
+      "name": "zero elevation with asymmetric offsets",
+      "input": { "elevation": "0", "below": "0.25", "above": "0.75" },
+      "ok": true,
+      "lowerM": -0.25,
+      "upperM": 0.75
+    },
+    {
+      "name": "zero below but positive above is valid",
+      "input": { "elevation": "5", "below": "0", "above": "1.0" },
+      "ok": true,
+      "lowerM": 5.0,
+      "upperM": 6.0
+    },
+    {
+      "name": "blank elevation rejected",
+      "input": { "elevation": "", "below": "0.500", "above": "0.500" },
+      "ok": false
+    },
+    {
+      "name": "negative below rejected",
+      "input": { "elevation": "9.500", "below": "-0.1", "above": "0.500" },
+      "ok": false
+    },
+    {
+      "name": "negative above rejected",
+      "input": { "elevation": "9.500", "below": "0.500", "above": "-0.2" },
+      "ok": false
+    },
+    {
+      "name": "zero total thickness rejected",
+      "input": { "elevation": "9.500", "below": "0", "above": "0" },
+      "ok": false
+    }
+  ],
+  "transformRangeToWorldY": [
+    {
+      "name": "shifted project origin Y = -4.2 m",
+      "lowerM": 9.0,
+      "upperM": 10.0,
+      "originShiftY": -4.2,
+      "expectedMinY": 4.8,
+      "expectedMaxY": 5.8
+    },
+    {
+      "name": "negative elevation with positive origin shift",
+      "lowerM": -1.5,
+      "upperM": -1.1,
+      "originShiftY": 2.0,
+      "expectedMinY": 0.5,
+      "expectedMaxY": 0.9
+    }
+  ],
+  "clippedSegmentAnchor": [
+    {
+      "name": "sloping run crossing entire slab [9.0, 10.0]",
+      "segmentStart": { "x": 0, "y": 8.0, "z": 0 },
+      "segmentEnd": { "x": 10, "y": 12.0, "z": 0 },
+      "worldMinY": 9.0,
+      "worldMaxY": 10.0,
+      "expected": { "x": 3.75, "y": 9.5, "z": 0 }
+    },
+    {
+      "name": "vertical riser spanning slab [9.0, 10.0]",
+      "segmentStart": { "x": 2, "y": 5.0, "z": -3 },
+      "segmentEnd": { "x": 2, "y": 15.0, "z": -3 },
+      "worldMinY": 9.0,
+      "worldMaxY": 10.0,
+      "expected": { "x": 2, "y": 9.5, "z": -3 }
+    },
+    {
+      "name": "segment completely outside slab returns null",
+      "segmentStart": { "x": 0, "y": 10.5, "z": 0 },
+      "segmentEnd": { "x": 5, "y": 11.2, "z": 0 },
+      "worldMinY": 9.0,
+      "worldMaxY": 10.0,
+      "expected": null
+    }
+  ],
+  "formatPlanTagText": [
+    { "uniqueTag": "AT8.01.03", "systemTag": "AT8", "tagMode": "unique", "expected": "AT8.01.03" },
+    { "uniqueTag": "AT8.01.03", "systemTag": "AT8", "tagMode": "system", "expected": "AT8" },
+    { "uniqueTag": "AT8.01.03", "systemTag": "AT8", "tagMode": "both", "expected": "AT8.01.03\nAT8" },
+    { "uniqueTag": "AT8.01.03", "systemTag": "AT8", "tagMode": "off", "expected": "" },
+    { "uniqueTag": "", "systemTag": "AT8", "tagMode": "unique", "expected": "" },
+    { "uniqueTag": "AT8.01.03", "systemTag": "", "tagMode": "system", "expected": "" },
+    { "uniqueTag": "", "systemTag": "AT8", "tagMode": "both", "expected": "AT8" },
+    { "uniqueTag": "AT8.01.03", "systemTag": "", "tagMode": "both", "expected": "AT8.01.03" }
+  ]
+}

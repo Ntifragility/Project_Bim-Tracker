@@ -45,6 +45,8 @@ import { initModelLoader } from './ui/model-loader.js';
 import { initViewerChrome } from './ui/viewer-chrome.js';
 import { initContextMenu } from './ui/context-menu.js';
 import { initEscapeHandler } from './ui/escape-handler.js';
+import { createTrayPlanController } from './ui/tray-plan-controller.js';
+import { createTrayPlanPanel } from './ui/tray-plan-panel.js';
 import { initLateralDock } from './ui/lateral-dock.js';
 
 // Legacy export kept for the previous flat `state.js` import surface.
@@ -168,6 +170,10 @@ export async function initApp() {
   // guard is owned by viewer-chrome; the menu module only wires its items.
   const menu = initContextMenu(ctx, dom, api);
   menu.wireContextMenu();
+
+  // Plan View (Phase 1): single in-memory session controller + compact nonmodal panel.
+  api.planView = createTrayPlanController(ctx, dom, api);
+  api.planViewPanel = createTrayPlanPanel(ctx, api.planView, api);
 
   // Global ESC: typing/dialog guard → close topmost → clear selection →
   // deactivate momentary tools (see src/ui/escape-handler.js). Registered

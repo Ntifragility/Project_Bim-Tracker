@@ -140,6 +140,7 @@ export function createTrayRibbonDef(ctx) {
           sets: () => Boolean(api.navisworks?.isSetsOpen?.()),
           findTags: () => Boolean(api.tagFinder?.isOpen?.()),
           findItems: () => Boolean(api.navisworks?.isFindOpen?.()),
+          planView: () => Boolean(api.planView?.isActive?.() || api.planViewPanel?.isOpen?.()),
         },
         keytips: {
           openFrag: 'MC',
@@ -175,6 +176,10 @@ export function createTrayRibbonDef(ctx) {
             }
           },
           viewFit: () => {
+            if (api.planView?.isActive?.()) {
+              api.planView.fit();
+              return;
+            }
             if (typeof api.fitModelsToView === 'function') {
               api.fitModelsToView();
             } else if (dom.btnResetCamera) {
@@ -182,12 +187,18 @@ export function createTrayRibbonDef(ctx) {
             }
           },
           viewTop: () => {
+            if (api.planView?.isActive?.()) return;
             ctx.world?.camera?.controls?.setLookAt(0, 30, 0, 0, 0, 0, true);
           },
+          planView: () => {
+            api.planViewPanel?.toggle?.();
+          },
           viewFront: () => {
+            if (api.planView?.isActive?.()) return;
             ctx.world?.camera?.controls?.setLookAt(0, 2, 30, 0, 2, 0, true);
           },
           viewRight: () => {
+            if (api.planView?.isActive?.()) return;
             ctx.world?.camera?.controls?.setLookAt(30, 2, 0, 0, 2, 0, true);
           },
           saveViewpoint: () => {
@@ -248,6 +259,10 @@ export function createTrayRibbonDef(ctx) {
             api.setFloatingLabelsActive?.(next);
           },
           toolSection: () => {
+            if (api.planView?.isActive?.()) {
+              api.updateTagAssignmentUi?.('Exit Plan View before editing manual Section cuts.', 'warning');
+              return;
+            }
             const drawer = api.reviztoToolbar?.getOpenDrawer?.();
             if (api.reviztoToolbar?.openDrawer) {
               api.reviztoToolbar.openDrawer(drawer === 'section' ? null : 'section');
@@ -1068,9 +1083,14 @@ export function createTrayRibbonDef(ctx) {
           return isShared ? '🌐 Shared (IFC Survey)' : '📐 Project Base Point';
         },
         run(c) {
+          if (api.planView?.isActive?.()) {
+            api.updateTagAssignmentUi?.('Exit Plan View before changing the coordinate reference.', 'warning');
+            return;
+          }
           const current = api.getCoordMode?.() || 'project';
           const next = current === 'shared' ? 'project' : 'shared';
           api.setCoordMode?.(next);
+          api.planViewPanel?.sync?.();
         },
       },
       {

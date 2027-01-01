@@ -255,6 +255,10 @@ export function initEscapeHandler(ctx, dom, api) {
       api.tagFinder.close();
       return;
     }
+    if (api.planViewPanel?.handleEscape?.()) {
+      event.preventDefault();
+      return;
+    }
 
     // Loading overlay: never dismissible — ESC during load does nothing.
     if (isLoadingVisible()) return;
