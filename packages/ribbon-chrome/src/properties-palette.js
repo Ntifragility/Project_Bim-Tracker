@@ -410,34 +410,7 @@ export function createPropertiesPalette(container, options = {}) {
 
             const cellWrap = doc.createElement('div');
             cellWrap.className = 'rc-dim-cell';
-
-            const topLine = doc.createElement('div');
-            topLine.className = 'rc-dim-top';
-
-            const valSpan = doc.createElement('span');
-            valSpan.className = 'rc-dim-value rc-param-readonly';
-            const displayText = meta.resolvedDisplay !== undefined ? String(meta.resolvedDisplay) : String(initialVal ?? '');
-            valSpan.textContent = displayText || (meta.missingCount > 0 || meta.unknownUnitCount > 0 ? '—' : '-');
-            valSpan.title = displayText || (meta.missingCount > 0 ? 'Missing source' : meta.unknownUnitCount > 0 ? 'Unknown unit' : 'No value');
-            if (displayText === 'Varies') valSpan.classList.add('rc-dim-varies');
-            topLine.appendChild(valSpan);
-
-            if (meta.missingCount > 0) {
-              const badge = doc.createElement('span');
-              badge.className = 'rc-dim-badge rc-dim-badge-missing';
-              badge.textContent = meta.totalCount > 1 ? `Missing (${meta.missingCount})` : 'Missing source';
-              badge.title = 'Previously chosen source is missing; value left blank';
-              topLine.appendChild(badge);
-            } else if (meta.unknownUnitCount > 0) {
-              const badge = doc.createElement('span');
-              badge.className = 'rc-dim-badge rc-dim-badge-warn';
-              badge.textContent = meta.totalCount > 1 ? `Unknown unit (${meta.unknownUnitCount})` : 'Unknown unit';
-              badge.title = 'Property unit could not be recognized';
-              topLine.appendChild(badge);
-            }
-
-            cellWrap.appendChild(topLine);
-
+            const display = meta.resolvedDisplay || (meta.unknownUnitCount ? 'Unknown unit' : meta.missingCount ? 'Missing source' : '—');
             // Source selector trigger button (read-only; never accepts typed dimensions)
             const sourceBtn = doc.createElement('button');
             sourceBtn.type = 'button';
@@ -445,48 +418,19 @@ export function createPropertiesPalette(container, options = {}) {
             sourceBtn.setAttribute('aria-expanded', 'false');
             sourceBtn.setAttribute('data-dim-source-trigger', meta.dimension || param.name.toLowerCase());
             const srcLabel = meta.activeSourceLabel || 'Auto';
-            sourceBtn.title = `Source: ${srcLabel}`;
+            sourceBtn.title = [srcLabel, meta.unknownUnitCount && 'Unknown unit', meta.missingCount && 'Missing source'].filter(Boolean).join(' · ');
+            sourceBtn.setAttribute('aria-label', param.name + ' — ' + display + ', ' + sourceBtn.title);
 
             const srcText = doc.createElement('span');
             srcText.className = 'rc-dim-source-text';
-            srcText.textContent = srcLabel;
+            srcText.textContent = display;
             const srcCaret = doc.createElement('span');
             srcCaret.className = 'rc-dim-source-caret';
             srcCaret.textContent = '▾';
             sourceBtn.appendChild(srcText);
             sourceBtn.appendChild(srcCaret);
             cellWrap.appendChild(sourceBtn);
-
-            // Quick locate actions for missing or recently skipped elements
-            if ((meta.missingKeys?.length > 0 || meta.lastSkippedKeys?.length > 0) && typeof meta.onLocateElements === 'function') {
-              const actionsRow = doc.createElement('div');
-              actionsRow.className = 'rc-dim-actions';
-              if (meta.missingKeys?.length > 0) {
-                const locateMissingBtn = doc.createElement('button');
-                locateMissingBtn.type = 'button';
-                locateMissingBtn.className = 'rc-dim-link-btn';
-                locateMissingBtn.textContent = `Locate missing (${meta.missingKeys.length})`;
-                locateMissingBtn.addEventListener('click', (e) => {
-                  e.stopPropagation();
-                  meta.onLocateElements(meta.missingKeys, 'missing');
-                });
-                actionsRow.appendChild(locateMissingBtn);
-              }
-              if (meta.lastSkippedKeys?.length > 0) {
-                const locateSkippedBtn = doc.createElement('button');
-                locateSkippedBtn.type = 'button';
-                locateSkippedBtn.className = 'rc-dim-link-btn';
-                locateSkippedBtn.textContent = `Locate skipped (${meta.lastSkippedKeys.length})`;
-                locateSkippedBtn.addEventListener('click', (e) => {
-                  e.stopPropagation();
-                  meta.onLocateElements(meta.lastSkippedKeys, 'skipped');
-                });
-                actionsRow.appendChild(locateSkippedBtn);
-              }
-              cellWrap.appendChild(actionsRow);
-            }
-
-            // Expandable Source Picker panel (spans full row width below)
+            // Native popover escapes the scrollable palette without moving adjacent rows.
             const pickerEl = doc.createElement('div');
             pickerEl.className = 'rc-dim-picker';
             pickerEl.style.display = 'none';
@@ -520,8 +464,7 @@ export function createPropertiesPalette(container, options = {}) {
                   e.stopPropagation();
                   const chosen = pendingPartial;
                   pendingPartial = null;
-                  pickerEl.style.display = 'none';
-                  sourceBtn.setAttribute('aria-expanded', 'false');
+                  closePicker();
                   meta.onSelectSource?.(chosen.ref, {
                     availableKeys: chosen.availableKeys,
                     skippedKeys: chosen.unavailableKeys,
@@ -563,20 +506,11 @@ export function createPropertiesPalette(container, options = {}) {
               autoBtn.type = 'button';
               autoBtn.className = 'rc-dim-option' + (meta.activeRefKey === 'auto' ? ' rc-dim-option-active' : '');
               autoBtn.setAttribute('data-source-key', 'auto');
-              const autoTitle = doc.createElement('div');
-              autoTitle.className = 'rc-dim-opt-main';
-              autoTitle.textContent = 'Auto (default)';
-              const autoSub = doc.createElement('div');
-              autoSub.className = 'rc-dim-opt-sub';
-              autoSub.textContent = meta.autoSummaryLabel && meta.autoSummaryLabel !== 'None'
-                ? `Chooses: ${meta.autoSummaryLabel}`
-                : 'Uses existing resolver';
-              autoBtn.appendChild(autoTitle);
-              autoBtn.appendChild(autoSub);
+              autoBtn.textContent = 'Auto';
+              autoBtn.title = meta.autoSummaryLabel || 'Auto';
               autoBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                pickerEl.style.display = 'none';
-                sourceBtn.setAttribute('aria-expanded', 'false');
+                closePicker();
                 meta.onSelectSource?.({ mode: 'auto' }, { partial: false });
               });
               pickerEl.appendChild(autoBtn);
@@ -590,31 +524,11 @@ export function createPropertiesPalette(container, options = {}) {
                 btn.type = 'button';
                 btn.className = 'rc-dim-option' + (meta.activeRefKey === cand.refKey ? ' rc-dim-option-active' : '');
                 btn.setAttribute('data-source-key', cand.refKey);
-
-                const mainLine = doc.createElement('div');
-                mainLine.className = 'rc-dim-opt-main';
-                const nameSpan = doc.createElement('span');
-                nameSpan.textContent = `${cand.psetName} → ${cand.propertyName}`;
-                const valBadge = doc.createElement('span');
-                valBadge.className = 'rc-dim-opt-val';
-                valBadge.textContent = cand.liveValueSummary || '-';
-                mainLine.appendChild(nameSpan);
-                mainLine.appendChild(valBadge);
-
-                const subLine = doc.createElement('div');
-                subLine.className = 'rc-dim-opt-sub';
-                const occSuffix = cand.hasDuplicateInSlot ? ` #${cand.occurrenceIndex + 1}` : '';
-                const parts = [`${cand.displayOrigin}${occSuffix}`];
-                if (meta.totalCount > 1) {
-                  parts.push(`${cand.availableCount} of ${cand.totalCount}`);
-                }
-                if (cand.unknownUnitCount > 0) {
-                  parts.push('Unknown unit');
-                }
-                subLine.textContent = parts.join(' · ');
-
-                btn.appendChild(mainLine);
-                btn.appendChild(subLine);
+                const duplicate = allCands.some(other => other !== cand && other.propertyName === cand.propertyName && other.psetName === cand.psetName);
+                const origin = cand.displayOrigin + (cand.hasDuplicateInSlot ? ' #' + (cand.occurrenceIndex + 1) : '');
+                const coverage = meta.totalCount > 1 ? ' · ' + cand.availableCount + ' of ' + cand.totalCount : '';
+                btn.textContent = cand.psetName + ' · ' + cand.propertyName + (duplicate ? ' · ' + origin : '') + coverage;
+                btn.title = [btn.textContent, origin, cand.liveValueSummary, cand.unknownUnitCount && 'Unknown unit'].filter(Boolean).join(' · ');
                 btn.addEventListener('click', (e) => {
                   e.stopPropagation();
                   if (meta.totalCount > 1 && cand.availableCount < cand.totalCount) {
@@ -622,8 +536,7 @@ export function createPropertiesPalette(container, options = {}) {
                     renderPicker();
                     return;
                   }
-                  pickerEl.style.display = 'none';
-                  sourceBtn.setAttribute('aria-expanded', 'false');
+                  closePicker();
                   meta.onSelectSource?.(cand.ref, {
                     availableKeys: cand.availableKeys,
                     skippedKeys: [],
@@ -633,66 +546,100 @@ export function createPropertiesPalette(container, options = {}) {
                 pickerEl.appendChild(btn);
               };
 
-              if (suggested.length > 0) {
-                const secHdr = doc.createElement('div');
-                secHdr.className = 'rc-dim-section-hdr';
-                secHdr.textContent = 'Suggested';
-                pickerEl.appendChild(secHdr);
-                for (const cand of suggested) appendCandidateButton(cand);
-              } else {
-                const emptyNote = doc.createElement('div');
-                emptyNote.className = 'rc-dim-empty';
-                emptyNote.textContent = 'No suggested properties found.';
-                pickerEl.appendChild(emptyNote);
-              }
-
-              // Toggle: Show all linear measurements
-              if (others.length > 0) {
-                const toggleLabel = doc.createElement('label');
-                toggleLabel.className = 'rc-dim-toggle';
-                const toggleChk = doc.createElement('input');
-                toggleChk.type = 'checkbox';
-                toggleChk.checked = showAllLinear;
-                toggleChk.addEventListener('change', (e) => {
-                  e.stopPropagation();
-                  showAllLinear = toggleChk.checked;
-                  renderPicker();
-                });
-                const toggleTxt = doc.createElement('span');
-                toggleTxt.textContent = `Show all linear measurements (${others.length})`;
-                toggleLabel.appendChild(toggleChk);
-                toggleLabel.appendChild(toggleTxt);
-                pickerEl.appendChild(toggleLabel);
-
+              for (const cand of suggested) appendCandidateButton(cand);
+              if (others.length) {
                 if (showAllLinear) {
-                  const otherHdr = doc.createElement('div');
-                  otherHdr.className = 'rc-dim-section-hdr';
-                  otherHdr.textContent = 'All linear measurements';
-                  pickerEl.appendChild(otherHdr);
                   for (const cand of others) appendCandidateButton(cand);
+                } else {
+                  const more = doc.createElement('button');
+                  more.type = 'button';
+                  more.className = 'rc-dim-more';
+                  more.textContent = 'More measurements…';
+                  more.addEventListener('click', () => {
+                    showAllLinear = true;
+                    renderPicker();
+                  });
+                  pickerEl.appendChild(more);
                 }
               }
+              // Quick locate actions for missing or recently skipped elements
+              if ((meta.missingKeys?.length > 0 || meta.lastSkippedKeys?.length > 0) && typeof meta.onLocateElements === 'function') {
+                const actionsRow = doc.createElement('div');
+                actionsRow.className = 'rc-dim-actions';
+                if (meta.missingKeys?.length > 0) {
+                  const locateMissingBtn = doc.createElement('button');
+                  locateMissingBtn.type = 'button';
+                  locateMissingBtn.className = 'rc-dim-link-btn';
+                  locateMissingBtn.textContent = `Locate missing (${meta.missingKeys.length})`;
+                  locateMissingBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    meta.onLocateElements(meta.missingKeys, 'missing');
+                  });
+                  actionsRow.appendChild(locateMissingBtn);
+                }
+                if (meta.lastSkippedKeys?.length > 0) {
+                  const locateSkippedBtn = doc.createElement('button');
+                  locateSkippedBtn.type = 'button';
+                  locateSkippedBtn.className = 'rc-dim-link-btn';
+                  locateSkippedBtn.textContent = `Locate skipped (${meta.lastSkippedKeys.length})`;
+                  locateSkippedBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    meta.onLocateElements(meta.lastSkippedKeys, 'skipped');
+                  });
+                  actionsRow.appendChild(locateSkippedBtn);
+                }
+                pickerEl.appendChild(actionsRow);
+              }
+
             };
 
-            sourceBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              const willOpen = pickerEl.style.display === 'none';
-              // Close any other open dimension picker in this palette
-              for (const openPicker of gridContainer.querySelectorAll('.rc-dim-picker')) {
-                if (openPicker !== pickerEl) openPicker.style.display = 'none';
-              }
-              for (const trig of gridContainer.querySelectorAll('.rc-dim-source-btn')) {
-                if (trig !== sourceBtn) trig.setAttribute('aria-expanded', 'false');
-              }
-              if (willOpen) {
-                pendingPartial = null;
-                renderPicker();
-                pickerEl.style.display = 'block';
-                sourceBtn.setAttribute('aria-expanded', 'true');
-              } else {
-                pickerEl.style.display = 'none';
+            pickerEl.setAttribute('popover', 'auto');
+            if ('popoverTargetElement' in sourceBtn) sourceBtn.popoverTargetElement = pickerEl;
+            function closePicker() {
+              pickerEl.hidePopover?.();
+              pickerEl.style.display = 'none';
+              sourceBtn.setAttribute('aria-expanded', 'false');
+            }
+            function positionPicker() {
+              if (!sourceBtn.getBoundingClientRect) return;
+              const box = sourceBtn.getBoundingClientRect();
+              const view = doc.defaultView;
+              const below = view.innerHeight - box.bottom;
+              const above = below < 180 && box.top > below;
+              Object.assign(pickerEl.style, {
+                minWidth: box.width + 'px',
+                right: Math.max(2, view.innerWidth - box.right) + 'px',
+                maxWidth: Math.max(box.width, box.right - 2) + 'px',
+                maxHeight: Math.min(270, (above ? box.top : below) - 4) + 'px',
+                top: above ? 'auto' : box.bottom + 'px',
+                bottom: above ? (view.innerHeight - box.top) + 'px' : 'auto',
+              });
+            }
+            pickerEl.addEventListener('beforetoggle', e => {
+              if (e.newState === 'closed') {
                 sourceBtn.setAttribute('aria-expanded', 'false');
+                pickerEl.style.display = 'none';
               }
+            });
+            pickerEl.addEventListener('keydown', e => {
+              if (e.key === 'Escape') { closePicker(); sourceBtn.focus(); }
+              if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+              e.preventDefault();
+              const opts = Array.from(pickerEl.querySelectorAll('button'));
+              opts[(opts.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length]?.focus();
+            });
+            sourceBtn.addEventListener('click', e => {
+              e.preventDefault?.();
+              e.stopPropagation();
+              if (pickerEl.style.display !== 'none') return closePicker();
+              pendingPartial = null;
+              showAllLinear = meta.candidates?.some(c => !c.isSuggested && c.refKey === meta.activeRefKey);
+              renderPicker();
+              positionPicker();
+              pickerEl.style.display = 'block';
+              pickerEl.showPopover?.({ source: sourceBtn });
+              sourceBtn.setAttribute('aria-expanded', 'true');
+              pickerEl.querySelector?.('.rc-dim-option-active')?.focus?.();
             });
 
             valueCol.appendChild(cellWrap);

@@ -148,10 +148,9 @@ describe('Properties Palette read-only Width & Length dimension source controls'
       picker.querySelectorAll('.rc-dim-option').find((b) => b.getAttribute('data-source-key') === key) || null;
     assert.equal(findOption(widthPicker, '["Dimensions","Rung Width","instance",0,0]'), null);
 
-    const toggleCheckbox = widthPicker.querySelector('input');
-    assert.ok(toggleCheckbox);
-    toggleCheckbox.checked = true;
-    toggleCheckbox.dispatchEvent({ type: 'change', stopPropagation() {} });
+    assert.equal(widthTrigger.querySelector('.rc-dim-source-text').textContent, '300 mm');
+    assert.equal(widthPicker.querySelector('.rc-dim-option').textContent, 'Auto');
+    widthPicker.querySelector('.rc-dim-more').click();
     assert.ok(
       findOption(widthPicker, '["Dimensions","Rung Width","instance",0,0]'),
       'Rung Width appears only when Show all linear measurements is enabled',
