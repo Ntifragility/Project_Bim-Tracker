@@ -552,6 +552,7 @@ export function initSupabaseSync(
   function persistSession(nextSession, confirmedId = confirmedBrowserConnectionId) {
     // Session lives strictly in memory; nothing is ever written to localStorage.
     if (!nextSession || nextSession.user?.id !== sessionState?.user?.id) resetSources();
+    const previousUser = sessionState?.user?.id;
     sessionState = nextSession
       ? {
           accessToken: nextSession.accessToken,
@@ -562,6 +563,9 @@ export function initSupabaseSync(
         }
       : null;
     syncDurableUserStores();
+    if (previousUser !== sessionState?.user?.id && api.supabaseSync) {
+      void api.restoreFloatingLabels?.();
+    }
   }
 
   function saveConfig(next = {}) {

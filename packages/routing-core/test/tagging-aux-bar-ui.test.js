@@ -130,7 +130,8 @@ test('Sequential Tagging toolbar layout, labels, preview, selection counts, chec
   initTaggingPanel(ctx, dom, api);
   api.updateTagAssignmentUi = () => {};
   const bar = initTaggingAuxBar(ctx, dom, api);
-  bar.open({ clickMode: true });
+  bar.open();
+  assert.equal(bar.isClickToTagActive(), false);
 
   const host = body.children.find((el) => el.id === 'tray-tagging-aux-bar');
   assert.ok(host, 'toolbar host should be mounted');
@@ -217,6 +218,19 @@ test('Sequential Tagging toolbar layout, labels, preview, selection counts, chec
   assert.equal(preview.textContent, 'CT01.01.02');
   assert.equal(preview.dataset.state, 'ready');
 
+  bar.onElementSelected(elements[0]);
+  assert.equal(elements[0].elementTag, '');
+  assert.equal(elements[0].systemTag, '');
+  assert.equal(preview.textContent, 'CT01.01.02');
+  const btnClick = byIdNode('tray-sequential-click-mode');
+  const chkLabels = byIdNode('tray-sequential-labels-toggle');
+  assert.equal(btnClick.tagName, 'BUTTON');
+  assert.equal(btnClick.textContent, 'Click: OFF');
+  btnClick.click();
+  bar.close();
+  assert.equal(bar.isClickToTagActive(), false);
+  bar.open();
+  assert.equal(bar.isClickToTagActive(), true);
   // Already tagged feedback uses red-styled warning tone
   const styleNode = head.children.find((el) => el.id === 'tray-tagging-aux-bar-styles');
   assert.match(styleNode.textContent, /color:\s*#dc2626/, 'Already tagged status style should use red text');
@@ -270,12 +284,15 @@ test('Sequential Tagging toolbar layout, labels, preview, selection counts, chec
   assert.equal(api.getEffectiveElementRecord('M', 1).elementTag, '');
   assert.equal(btnClear.textContent, 'Clear (1)');
 
-  // Checkboxes: Click to tag and Labels
-  const chkClick = byIdNode('tray-sequential-click-mode');
-  const chkLabels = byIdNode('tray-sequential-labels-toggle');
-  assert.equal(chkClick.checked, true);
-  chkClick.checked = false;
-  chkClick.change();
+  // Click: ON/OFF toggle button and Labels checkbox
+  assert.equal(btnClick.textContent, 'Click: ON');
+  assert.equal(btnClick.getAttribute('aria-pressed'), 'true');
+  btnClick.click();
+  assert.equal(bar.isClickToTagActive(), false);
+  assert.equal(btnClick.textContent, 'Click: OFF');
+  assert.equal(btnClick.getAttribute('aria-pressed'), 'false');
+  bar.close();
+  bar.open();
   assert.equal(bar.isClickToTagActive(), false);
 
   assert.equal(chkLabels.checked, false);
