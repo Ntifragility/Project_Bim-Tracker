@@ -11,6 +11,7 @@ import {
 } from 'viewer-core';
 import {
   applyDimensionSourceMapping,
+  applyDimensionUnit,
   createDimensionSourceStorage,
   restoreAndValidateModelDimensionSources,
   serializeModelDimensionSources,
@@ -517,4 +518,31 @@ describe('Cable Tray Width and Length Dimension Sources', () => {
     assert.equal(detMissing['LONGITUD'], '', 'Missing mapped Length stays blank');
     assert.equal(rowMissing['METRADO'], '', 'Missing mapped Length leaves METRADO blank (never 0)');
   });
+});
+
+it('bulk source units affect only unresolved numbers and survive serialization', () => {
+  const rows = [3000, '76', '3000 mm', '3000 m', 3].map((value, i) => makeRecord({
+    localId: i + 1, globalId: 'g' + i, projectLengthUnit: i === 4 ? 'METRE' : '',
+    rawItem: makeRawItem({ instancePsets: [{ name: 'Dimensions', props: [
+      { name: 'Length', value }, { name: 'Width', value: 0.9 },
+    ] }] }),
+  }));
+  const map = new Map();
+  const summary = dim => summarizeSelectionDimensions(rows, dim, map);
+  const output = r => resolveTrayElementDimensionsForOutput(r, map.get(r.key));
+  assert.deepEqual(rows.map(r => output(r).longitudM), ['', '', 3, 3000, 3]);
+  assert.equal(applyDimensionUnit(map, summary('length'), 'mm'), 2);
+  assert.equal(applyDimensionUnit(map, summary('width'), 'm'), 4);
+  assert.deepEqual(rows.map(r => output(r).longitudM), [3, 0.076, 3, 3000, 3]);
+  assert.deepEqual(rows.map(r => output(r).anchoMm), [900, 900, 900, 900, 900]);
+  assert.equal(map.has(rows[4].key), false);
+  const saved = serializeModelDimensionSources({modelId: 'm1', mappingsMap: map});
+  assert.equal(saved.mappings['gid:g0'].length.fallbackUnit, 'mm');
+  assert.equal(saved.mappings['gid:g0'].width.fallbackUnit, 'm');
+  // Source metadata wins even when a previously unitless value acquires units.
+  assert.equal(resolveTrayElementDimensionsForOutput(rows[3], map.get(rows[0].key)).longitudM, 3000);
+  assert.equal(resolveTrayElementDimensionsForOutput(rows[4], map.get(rows[0].key)).longitudM, 3);
+  applyDimensionUnit(map, summary('length'), '');
+  assert.equal(output(rows[0]).longitudM, '');
+  assert.equal(output(rows[0]).anchoMm, 900);
 });

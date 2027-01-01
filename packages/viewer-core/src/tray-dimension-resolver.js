@@ -137,6 +137,10 @@ export function isExcludedSourcePset(psetName = "") {
   return upper === CCP_TRAY_SYSTEM_PSET || upper.startsWith("CCP_");
 }
 
+function isBareMeasurement(raw) {
+  return typeof raw === "number" || /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(String(raw).trim());
+}
+
 /**
  * Normalizes a DimensionSourceRef into either `{ mode: 'auto' }` or a canonical
  * `{ mode: 'property', psetName, propertyName, origin, isQuantity, occurrenceIndex }`.
@@ -162,6 +166,7 @@ export function normalizeDimensionSourceRef(raw) {
     origin,
     isQuantity,
     occurrenceIndex,
+    ...(["mm", "cm", "m", "ft", "in"].includes(raw.fallbackUnit) ? { fallbackUnit: raw.fallbackUnit } : {}),
   };
 }
 
@@ -675,32 +680,9 @@ export function resolveAutoTrayDimension(record, dimension = "width", { projectL
     };
   }
 
-  // Next, if a suggested candidate has a typed IFC length measure without project unit,
-  // allow Auto heuristic fallback so legacy/unitless fixtures still resolve cleanly.
-  const heuristicCandidate = suggested.find((c) => c.unitStatus === "unknown");
-  if (heuristicCandidate) {
-    const fallback = parseNativeEntryMeasurement(heuristicCandidate.entry, {
-      projectLengthUnit: effectiveProjectUnit,
-      allowHeuristic: true,
-    });
-    if (fallback.unitStatus === "ok" && fallback.valueMm !== null) {
-      return {
-        status: "ok",
-        mode: "auto",
-        dimension,
-        sourceKind: "property",
-        valueMm: fallback.valueMm,
-        valueM: fallback.valueM,
-        unit: dimension === "length" ? "m" : "mm",
-        sourceUnit: fallback.unit,
-        displayValue: formatResolvedDimensionDisplay(fallback.valueMm, dimension),
-        rawDisplay: fallback.rawDisplay,
-        chosenRef: heuristicCandidate.ref,
-        chosenRefKey: heuristicCandidate.refKey,
-        chosenLabel: heuristicCandidate.label,
-        warning: null,
-      };
-    }
+  // Do not infer units from magnitude. Allow the user to identify the source unit.
+  const unknownCandidate = suggested.find((c) => c.unitStatus === "unknown");
+  if (unknownCandidate) {
     return {
       status: "unknown-unit",
       mode: "auto",
@@ -711,11 +693,12 @@ export function resolveAutoTrayDimension(record, dimension = "width", { projectL
       unit: "unknown",
       sourceUnit: "unknown",
       displayValue: "",
-      rawDisplay: heuristicCandidate.rawDisplay,
-      chosenRef: heuristicCandidate.ref,
-      chosenRefKey: heuristicCandidate.refKey,
-      chosenLabel: heuristicCandidate.label,
-      warning: heuristicCandidate.unitWarning || "Unknown unit",
+      canSetUnit: isBareMeasurement(unknownCandidate.entry.values[0]?.raw),
+      rawDisplay: unknownCandidate.rawDisplay,
+      chosenRef: unknownCandidate.ref,
+      chosenRefKey: unknownCandidate.refKey,
+      chosenLabel: unknownCandidate.label,
+      warning: unknownCandidate.unitWarning || "Unknown unit",
     };
   }
 
@@ -835,6 +818,20 @@ export function resolveTrayDimension(record, dimension = "width", mappingRef = A
     };
   }
 
+  // Only bare numeric inputs qualify. Never replace a written unit or a known IFC unit.
+  const raw = match.entry.values[0]?.raw;
+  const numeric = isBareMeasurement(raw);
+  if (match.unitStatus === "unknown" && numeric && normRef.fallbackUnit) {
+    const parsed = parseNativeEntryMeasurement({ ...match.entry, unit: normRef.fallbackUnit });
+    if (parsed.unitStatus === "ok") {
+      return {
+        ...parsed, status: "ok", mode: "property", dimension, sourceKind: "property",
+        sourceUnit: parsed.unit, fallbackUnit: parsed.unit, unit: dimension === "length" ? "m" : "mm",
+        displayValue: formatResolvedDimensionDisplay(parsed.valueMm, dimension),
+        chosenRef: match.ref, chosenRefKey: targetKey, chosenLabel: match.label, warning: null,
+      };
+    }
+  }
   if (match.unitStatus === "unknown" || match.valueMm === null) {
     return {
       status: "unknown-unit",
@@ -846,6 +843,7 @@ export function resolveTrayDimension(record, dimension = "width", mappingRef = A
       unit: "unknown",
       sourceUnit: "unknown",
       displayValue: "",
+      canSetUnit: numeric,
       rawDisplay: match.rawDisplay,
       chosenRef: match.ref,
       chosenRefKey: match.refKey,

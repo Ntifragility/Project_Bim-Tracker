@@ -29,7 +29,7 @@ test('shared set isolated, millimetres explicit, second export stable and missin
   const props = properties(bytes, 2);
   assert.match(props, /SystemTag/);
   assert.match(props, /'Width',\$,IFCLENGTHMEASURE\(600\.\),#7/);
-  assert.match(props, /'Length',\$,IFCLENGTHMEASURE\(76\.\),#7/);
+  assert.match(props, /'Length',\$,IFCLENGTHMEASURE\(0\.076\),#1/);
   assert.ok(text(bytes).includes('#7=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);'));
   assert.equal(properties(bytes, 3), properties(source, 3));
   assert.equal(writeTrayDimensions(bytes, [row]).applied, 0);
@@ -44,7 +44,7 @@ test('individual IFC download retains the mapped properties and explicit unit', 
     loadedModels: [{ model: { modelId: 'm' }, name: 'test.ifc', sourceIfcBytes: source }],
     selectionMap: { m: new Set([2]) }, dimensionRows: [row], triggerDownload(bytes) { output = bytes; },
   });
-  assert.match(properties(output, 2), /IFCLENGTHMEASURE\(76\.\)/);
+  assert.match(properties(output, 2), /IFCLENGTHMEASURE\(0\.076\)/);
   assert.match(text(output), /MILLI/);
 });
 
@@ -57,5 +57,5 @@ test('mapping-only edit creates a CCP set without a tag and honors selection sco
   assert.deepEqual(rows, [row]);
   const bare = text(source).replace(/#6=IFCRELDEFINESBYPROPERTIES.*;/, '');
   const { bytes } = writeTrayDimensions(new TextEncoder().encode(bare), rows);
-  assert.match(properties(bytes, 2), /IFCLENGTHMEASURE\(76\.\)/);
+  assert.match(properties(bytes, 2), /IFCLENGTHMEASURE\(0\.076\)/);
 });

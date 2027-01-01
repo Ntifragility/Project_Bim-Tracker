@@ -410,7 +410,33 @@ export function createPropertiesPalette(container, options = {}) {
 
             const cellWrap = doc.createElement('div');
             cellWrap.className = 'rc-dim-cell';
-            const display = meta.resolvedDisplay || (meta.unknownUnitCount ? 'Unknown unit' : meta.missingCount ? 'Missing source' : '—');
+            const results = (meta.perElementResults || []).map(item => item.resolved);
+            const sources = new Set(results.map(r => r.chosenRef
+              ? r.chosenRef.psetName + ' · ' + r.chosenRef.propertyName : r.chosenLabel || 'Auto'));
+            const display = sources.size > 1
+              ? 'Varies' : [...sources][0] || meta.activeSourceLabel || 'Auto';
+            const unknown = results.filter(r => r.canSetUnit);
+            const manual = results.filter(r => r.fallbackUnit);
+            if (unknown.length || manual.length) {
+              const select = doc.createElement('select');
+              select.className = 'rc-dim-unit';
+              const count = unknown.length || manual.length;
+              const description = param.name + ' source unit for ' + count + ' of ' + results.length + ' elements';
+              select.title = description + (unknown.length ? ' with unknown units' : ' with manual units');
+              select.setAttribute('aria-label', select.title);
+              const units = new Set(manual.map(r => r.fallbackUnit));
+              const placeholder = unknown.length ? 'Unit?' : units.size > 1 ? 'Varies' : 'Reset';
+              for (const unit of ['', 'mm', 'cm', 'm', 'ft', 'in']) {
+                const option = doc.createElement('option');
+                option.value = unit;
+                option.textContent = unit || placeholder;
+                option.disabled = !unit && (unknown.length > 0 || units.size > 1);
+                select.appendChild(option);
+              }
+              select.value = !unknown.length && units.size === 1 ? manual[0].fallbackUnit : '';
+              select.addEventListener('change', () => meta.onSelectUnit?.(select.value));
+              labelCol.appendChild(select);
+            }
             // Source selector trigger button (read-only; never accepts typed dimensions)
             const sourceBtn = doc.createElement('button');
             sourceBtn.type = 'button';
@@ -418,7 +444,7 @@ export function createPropertiesPalette(container, options = {}) {
             sourceBtn.setAttribute('aria-expanded', 'false');
             sourceBtn.setAttribute('data-dim-source-trigger', meta.dimension || param.name.toLowerCase());
             const srcLabel = meta.activeSourceLabel || 'Auto';
-            sourceBtn.title = [srcLabel, meta.unknownUnitCount && 'Unknown unit', meta.missingCount && 'Missing source'].filter(Boolean).join(' · ');
+            sourceBtn.title = [srcLabel, meta.resolvedDisplay || (results.length === 1 && results[0].rawDisplay), meta.unknownUnitCount && 'Unknown unit', meta.missingCount && 'Missing source'].filter(Boolean).join(' · ');
             sourceBtn.setAttribute('aria-label', param.name + ' — ' + display + ', ' + sourceBtn.title);
 
             const srcText = doc.createElement('span');

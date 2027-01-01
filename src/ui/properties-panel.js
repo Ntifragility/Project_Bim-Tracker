@@ -16,6 +16,7 @@ import {
 } from 'viewer-core';
 import {
   applyDimensionSourceMapping,
+  applyDimensionUnit,
   createDimensionSourceStorage,
   makeDimensionElementKey,
   restoreAndValidateModelDimensionSources,
@@ -143,6 +144,12 @@ export function initPropertiesPanel(ctx, dom, api) {
         dimensionMeta: {
           ...summary,
           lastSkippedKeys: activeSkipped,
+          onSelectUnit(unit) {
+            const count = applyDimensionUnit(ctx.dimensionSourceMappings, summary, unit);
+            persistDimensionSourcesForModelIds(new Set(records.map(r => r.modelId)));
+            api.updateTagAssignmentUi?.(label + ' source unit updated on ' + count + ' of ' + records.length + ' elements.', 'info');
+            refreshSelectedPropertiesTag();
+          },
           onSelectSource(sourceRef, opts = {}) {
             const availKeys = opts.partial && Array.isArray(opts.availableKeys) ? opts.availableKeys : null;
             const res = applyDimensionSourceMapping(

@@ -18,6 +18,19 @@ export function makeDimensionElementKey(modelId, localId) {
   return `${String(modelId ?? '').trim()}:${Number(localId)}`;
 }
 
+// Bind the unit to the actual source, including the source chosen by Auto.
+// If a mixed selection contains unresolved rows, leave previous choices alone.
+export function applyDimensionUnit(mappings, summary, unit) {
+  const targets = summary.perElementResults.filter(({ resolved }) => resolved.canSetUnit);
+  const rows = targets.length ? targets : summary.perElementResults.filter(({ resolved }) => resolved.fallbackUnit);
+  for (const { record, resolved } of rows) {
+    applyDimensionSourceMapping(mappings, [record], summary.dimension, {
+      ...resolved.chosenRef, fallbackUnit: unit,
+    });
+  }
+  return rows.length;
+}
+
 /**
  * Applies a chosen DimensionSourceRef to `dimension` ('width' | 'length') ONLY,
  * keeping the other dimension completely independent.

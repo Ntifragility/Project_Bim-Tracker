@@ -34,12 +34,17 @@ export function writeTrayDimensions(bytes, rows) {
   const encoder = new TextEncoder();
   const args = e => splitTopLevelStepArgs(decoder.decode(graph.bytes.subarray(e.argsStart, e.argsEnd))).map(s => s.trim());
   const uses = new Map();
-  let next = 1, end = 0, mm, applied = 0, skipped = 0;
+  const units = {};
+  let next = 1, end = 0, applied = 0, skipped = 0;
   for (const e of entities.values()) {
     next = Math.max(next, e.id + 1);
     end = Math.max(end, e.end);
     for (const id of e.refs) uses.set(id, (uses.get(id) || 0) + 1);
-    if (e.type === 'IFCSIUNIT' && args(e).join(',').toUpperCase() === '*,.LENGTHUNIT.,.MILLI.,.METRE.') mm = e.id;
+    if (e.type === 'IFCSIUNIT') {
+      const spec = args(e).join(',').toUpperCase();
+      if (spec === '*,.LENGTHUNIT.,.MILLI.,.METRE.') units.Width = e.id;
+      if (spec === '*,.LENGTHUNIT.,$,.METRE.') units.Length = e.id;
+    }
   }
   const edits = new Map(), added = [];
   function add(type, fields) {
@@ -56,7 +61,10 @@ export function writeTrayDimensions(bytes, rows) {
     const changes = new Map();
     for (const name of ['Width', 'Length']) {
       const d = dimensions[name.toLowerCase()];
-      if (d?.status === 'ok' && Number.isFinite(d.valueMm)) changes.set(name, d.valueMm);
+      if (d?.status === 'ok' && Number.isFinite(d.valueMm)) {
+        const value = name === 'Length' ? (d.valueM ?? d.valueMm / 1000) : (dimensions.anchoMm ?? d.valueMm);
+        changes.set(name, value);
+      }
       else if (d?.status === 'missing' || d?.status === 'unknown-unit') {
         changes.set(name, null);
         skipped++;
@@ -86,7 +94,7 @@ export function writeTrayDimensions(bytes, rows) {
       const name = a && [...changes.keys()].find(n => a[0].toLowerCase() === "'" + n.toLowerCase() + "'");
       if (!name) { keep.push(id); continue; }
       const value = changes.get(name);
-      if (value !== null && mm && a[3] === '#' + mm && a[2].toUpperCase() === 'IFCLENGTHMEASURE(' + real(value) + ')') {
+      if (value !== null && units[name] && a[3] === '#' + units[name] && a[2].toUpperCase() === 'IFCLENGTHMEASURE(' + real(value) + ')') {
         keep.push(id);
         changes.delete(name);
         continue;
@@ -96,8 +104,8 @@ export function writeTrayDimensions(bytes, rows) {
     }
     for (const [name, value] of changes) {
       if (value === null) continue;
-      mm ??= add('IFCSIUNIT', ['*', '.LENGTHUNIT.', '.MILLI.', '.METRE.']);
-      keep.push(add('IFCPROPERTYSINGLEVALUE', ["'" + name + "'", '$', 'IFCLENGTHMEASURE(' + real(value) + ')', '#' + mm]));
+      units[name] ??= add('IFCSIUNIT', ['*', '.LENGTHUNIT.', name === 'Width' ? '.MILLI.' : '$', '.METRE.']);
+      keep.push(add('IFCPROPERTYSINGLEVALUE', ["'" + name + "'", '$', 'IFCLENGTHMEASURE(' + real(value) + ')', '#' + units[name]]));
       changed = true;
     }
     if (!changed) continue;

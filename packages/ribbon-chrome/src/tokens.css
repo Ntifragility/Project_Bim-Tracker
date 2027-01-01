@@ -1070,6 +1070,17 @@
 
 /* Read-only dimension source selector rows under CCP_TRAY_SYSTEM */
 
+.rc-dim-unit {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 56%;
+  height: 18px;
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid #ccc;
+}
+.rc-param-label:has(.rc-dim-unit) { padding-block: 1px; }
 .rc-dim-cell { width: 100%; min-width: 0; }
 .rc-dim-source-btn, .rc-dim-option, .rc-dim-more {
   display: flex;
