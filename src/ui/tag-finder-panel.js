@@ -33,6 +33,122 @@ import {
 } from 'viewer-core';
 import { attachPointerDrag } from 'ribbon-chrome';
 
+const FILTER_ROW_PALETTE = [
+  { name: 'blue', accent: '#0284c7', border: '#93c5fd', bg: '#eff6ff', activeBg: '#dbeafe', darkBg: 'rgba(2,132,199,0.16)', darkBorder: '#0284c7' },
+  { name: 'emerald', accent: '#059669', border: '#6ee7b7', bg: '#ecfdf5', activeBg: '#d1fae5', darkBg: 'rgba(5,150,105,0.16)', darkBorder: '#10b981' },
+  { name: 'violet', accent: '#7c3aed', border: '#c4b5fd', bg: '#f5f3ff', activeBg: '#ede9fe', darkBg: 'rgba(124,58,237,0.16)', darkBorder: '#8b5cf6' },
+  { name: 'amber', accent: '#d97706', border: '#fcd34d', bg: '#fffbeb', activeBg: '#fef3c7', darkBg: 'rgba(217,119,6,0.16)', darkBorder: '#f59e0b' },
+  { name: 'rose', accent: '#e11d48', border: '#fda4af', bg: '#fff1f2', activeBg: '#ffe4e6', darkBg: 'rgba(225,29,72,0.16)', darkBorder: '#f43f5e' },
+  { name: 'indigo', accent: '#4f46e5', border: '#a5b4fc', bg: '#eef2ff', activeBg: '#e0e7ff', darkBg: 'rgba(79,70,229,0.16)', darkBorder: '#6366f1' },
+];
+
+const SIDEBAR_PINNED_GROUPS = ['CCP_TRAY_SYSTEM', 'Constraints', 'Dimensions', 'Identity Data'];
+const SIDEBAR_PROP_ORDER = {
+  CCP_TRAY_SYSTEM: ['CCP_Tag_Unico', 'SystemTag', 'Plano', 'Rev', 'SubTipo', 'EscAcc', 'Tension', 'TipoMaterial'],
+  Constraints: ['Reference Level', 'Elevation'],
+  Dimensions: ['Width', 'Height', 'Length'],
+  'Identity Data': ['Entity', 'Name', 'GlobalId', 'Express ID', 'Model', 'Family', 'Type', 'IfcClass'],
+};
+
+function resolveSidebarGroupName(entry) {
+  const ns = String(entry?.namespace || '').toLowerCase();
+  const cat = String(entry?.category || '').trim();
+  const catUpper = cat.toUpperCase();
+  if (ns === 'engineering' || catUpper === 'CCP_TRAY_SYSTEM') return 'CCP_TRAY_SYSTEM';
+  if (ns === 'dimensions' || catUpper === 'DIMENSIONS') return 'Dimensions';
+  if (ns === 'identity' || catUpper === 'IDENTITY' || catUpper === 'IDENTITY DATA') return 'Identity Data';
+  if (catUpper === 'CONSTRAINTS') return 'Constraints';
+  return cat || 'Other';
+}
+
+function formatOriginSuffix(origin) {
+  const lower = String(origin || '').toLowerCase();
+  if (lower === 'type') return 'Type';
+  if (lower === 'instance') return 'Instance';
+  return '';
+}
+
+/**
+ * Groups Find Tags filter catalog entries using the same category classification
+ * and pinned group ordering as the left Properties sidebar (`CCP_TRAY_SYSTEM`,
+ * `Constraints`, `Dimensions`, `Identity Data`, followed by native IFC psets).
+ */
+export function groupFilterCatalogBySidebarCategory(catalog = [], fallbackField = null) {
+  const byGroup = new Map();
+  const seenIds = new Set();
+
+  const pushEntry = (entry) => {
+    if (!entry) return;
+    const fid = entry.fieldId || encodeFieldRef(entry);
+    if (!fid || seenIds.has(fid)) return;
+    seenIds.add(fid);
+    const groupName = resolveSidebarGroupName(entry);
+    if (!byGroup.has(groupName)) byGroup.set(groupName, []);
+    byGroup.get(groupName).push({
+      fieldId: fid,
+      property: String(entry.property || ''),
+      origin: String(entry.origin || ''),
+      namespace: String(entry.namespace || ''),
+      groupName,
+    });
+  };
+
+  for (const entry of catalog || []) pushEntry(entry);
+  if (fallbackField) pushEntry(fallbackField);
+
+  const orderedGroupNames = Array.from(byGroup.keys()).sort((a, b) => {
+    const ia = SIDEBAR_PINNED_GROUPS.indexOf(a);
+    const ib = SIDEBAR_PINNED_GROUPS.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b, undefined, { sensitivity: 'base' });
+  });
+
+  return orderedGroupNames.map((groupName) => {
+    const rawItems = byGroup.get(groupName) || [];
+    const countByProp = new Map();
+    const hasNormalizedByProp = new Map();
+    for (const item of rawItems) {
+      const key = item.property.toLowerCase();
+      countByProp.set(key, (countByProp.get(key) || 0) + 1);
+      if (item.origin === 'normalized' || item.origin === 'core') {
+        hasNormalizedByProp.set(key, true);
+      }
+    }
+
+    const propOrder = SIDEBAR_PROP_ORDER[groupName] || [];
+    const items = rawItems
+      .map((item) => {
+        const key = item.property.toLowerCase();
+        const isDuplicate = (countByProp.get(key) || 0) > 1;
+        const originLabel = formatOriginSuffix(item.origin);
+        let label = item.property;
+        if (isDuplicate && originLabel) {
+          label = hasNormalizedByProp.get(key)
+            ? `${item.property} (Native · ${originLabel})`
+            : `${item.property} (${originLabel})`;
+        }
+        return {
+          fieldId: item.fieldId,
+          property: item.property,
+          label,
+          fullLabel: `${groupName} › ${label}`,
+        };
+      })
+      .sort((a, b) => {
+        const ia = propOrder.findIndex((p) => p.toLowerCase() === a.property.toLowerCase());
+        const ib = propOrder.findIndex((p) => p.toLowerCase() === b.property.toLowerCase());
+        if (ia !== -1 && ib !== -1 && ia !== ib) return ia - ib;
+        if (ia !== -1 && ib === -1) return -1;
+        if (ia === -1 && ib !== -1) return 1;
+        return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
+      });
+
+    return { name: groupName, items };
+  });
+}
+
 export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = {}) {
   if (typeof document === 'undefined') return null;
 
@@ -169,9 +285,14 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
   // Dynamic Cascading Property/Value Filter Rows (Search mode)
   const filterRow = document.createElement('div');
   filterRow.id = 'tf-cascading-filters';
-  filterRow.style.cssText = 'display:flex;flex-direction:column;gap:4px;';
+  filterRow.style.cssText = 'display:flex;flex-direction:column;gap:4px;flex-shrink:0;';
+  let filterAreaHeight = null; // null = auto up to default max; number = user-dragged height in px
+  const DEFAULT_FILTER_MAX_HEIGHT = 220;
+  const MIN_FILTER_HEIGHT = 60;
   const cascadingRowsBox = document.createElement('div');
-  cascadingRowsBox.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:165px;overflow-y:auto;';
+  cascadingRowsBox.dataset.tfFiltersBox = 'true';
+  cascadingRowsBox.style.cssText =
+    `display:flex;flex-direction:column;gap:4px;max-height:${DEFAULT_FILTER_MAX_HEIGHT}px;min-height:${MIN_FILTER_HEIGHT}px;overflow-y:auto;`;
   const cascadingNotice = document.createElement('div');
   cascadingNotice.style.cssText = 'display:none;font-size:10.5px;color:#f59e0b;padding:1px 2px;';
   const cascadingBar = document.createElement('div');
@@ -189,7 +310,72 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
   btnSaveFilterSet.style.cssText =
     'flex:1;background:var(--rs-btn-bg,#1e293b);color:var(--rs-text,#e2e8f0);border:1px solid var(--rs-border,#475569);border-radius:3px;padding:3px 6px;font-size:11px;cursor:pointer;';
   cascadingBar.append(btnAddFilterRow, btnSaveFilterSet);
-  filterRow.append(cascadingRowsBox, cascadingNotice, cascadingBar);
+
+  // Vertical splitter to resize the filter area against the results table below
+  const filterResizer = document.createElement('div');
+  filterResizer.dataset.tfFilterResizer = 'true';
+  filterResizer.setAttribute('role', 'separator');
+  filterResizer.setAttribute('aria-orientation', 'horizontal');
+  filterResizer.setAttribute('aria-label', 'Resize filters area');
+  filterResizer.title = 'Drag to resize filter area (double-click to auto-fit)';
+  filterResizer.style.cssText =
+    'height:8px;display:flex;align-items:center;justify-content:center;cursor:ns-resize;user-select:none;flex-shrink:0;';
+  const filterResizerGrip = document.createElement('span');
+  filterResizerGrip.style.cssText =
+    'width:36px;height:3px;border-radius:2px;background:var(--rs-border,#475569);pointer-events:none;transition:background 0.12s ease;';
+  filterResizer.appendChild(filterResizerGrip);
+
+  const getMaxFilterAreaHeight = () => {
+    const panelH = panel.getBoundingClientRect?.().height || 640;
+    return Math.max(120, Math.floor(panelH - 240));
+  };
+
+  const applyFilterAreaHeight = (px) => {
+    if (px === null || px === undefined) {
+      filterAreaHeight = null;
+      cascadingRowsBox.style.height = '';
+      cascadingRowsBox.style.maxHeight = `${DEFAULT_FILTER_MAX_HEIGHT}px`;
+      return;
+    }
+    const clamped = Math.max(MIN_FILTER_HEIGHT, Math.min(getMaxFilterAreaHeight(), Math.round(px)));
+    filterAreaHeight = clamped;
+    cascadingRowsBox.style.height = `${clamped}px`;
+    cascadingRowsBox.style.maxHeight = `${clamped}px`;
+  };
+
+  let resizeStartY = 0;
+  let resizeStartH = DEFAULT_FILTER_MAX_HEIGHT;
+  attachPointerDrag(filterResizer, {
+    doc: document,
+    onStart(e) {
+      e?.stopPropagation?.();
+      resizeStartY = e?.clientY ?? 0;
+      resizeStartH = cascadingRowsBox.getBoundingClientRect?.().height || filterAreaHeight || DEFAULT_FILTER_MAX_HEIGHT;
+      filterResizerGrip.style.background = 'var(--rs-accent,#0284c7)';
+    },
+    onMove(_e, { clientY }) {
+      applyFilterAreaHeight(resizeStartH + (clientY - resizeStartY));
+    },
+    onEnd() {
+      filterResizerGrip.style.background = 'var(--rs-border,#475569)';
+    },
+  });
+  filterResizer.addEventListener('mouseenter', () => {
+    filterResizerGrip.style.background = 'var(--rs-accent,#0284c7)';
+  });
+  filterResizer.addEventListener('mouseleave', () => {
+    filterResizerGrip.style.background = 'var(--rs-border,#475569)';
+  });
+  filterResizer.addEventListener('dblclick', () => {
+    const needed = cascadingRowsBox.scrollHeight || DEFAULT_FILTER_MAX_HEIGHT;
+    if (filterAreaHeight !== null) {
+      applyFilterAreaHeight(null);
+    } else {
+      applyFilterAreaHeight(needed);
+    }
+  });
+
+  filterRow.append(cascadingRowsBox, cascadingNotice, cascadingBar, filterResizer);
 
   // Batch Action Bar (Revizto / Navisworks)
   const actionRow = document.createElement('div');
@@ -232,6 +418,7 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
   window.addEventListener('resize', () => {
     if (isOpen) {
       positionBelowRibbon();
+      if (filterAreaHeight !== null) applyFilterAreaHeight(filterAreaHeight);
     }
   });
   if (typeof document !== 'undefined' && document.fonts?.addEventListener) {
@@ -427,9 +614,13 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       const rowEl = document.createElement('div');
       rowEl.dataset.cascadingRow = row.id;
       rowEl.dataset.rowIndex = String(i);
+      const palette = FILTER_ROW_PALETTE[i % FILTER_ROW_PALETTE.length];
+      const isFilterActive = (row.value ?? CASCADING_ALL) !== CASCADING_ALL;
+      rowEl.dataset.filterColor = palette.name;
+      rowEl.dataset.filterActive = isFilterActive ? 'true' : 'false';
       rowEl.style.cssText = isHostedMode
-        ? 'display:flex;flex-direction:column;gap:3px;padding:4px;border:1px solid var(--rs-border);background:var(--rs-chrome);'
-        : 'display:flex;flex-direction:column;gap:3px;padding:4px;border:1px solid #334155;border-radius:4px;background:rgba(30,41,59,0.55);';
+        ? `display:flex;flex-direction:column;gap:3px;padding:4px 5px;border:1px solid ${palette.border};border-left:3px solid ${palette.accent};border-radius:3px;background:${isFilterActive ? palette.activeBg : palette.bg};`
+        : `display:flex;flex-direction:column;gap:3px;padding:4px 5px;border:1px solid ${palette.darkBorder};border-left:3px solid ${palette.accent};border-radius:4px;background:${palette.darkBg};`;
 
       const line1 = document.createElement('div');
       line1.style.cssText = 'display:flex;align-items:center;gap:3px;min-width:0;';
@@ -500,23 +691,22 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       fieldSel.setAttribute('aria-label', `Filter ${i + 1} property`);
 
       const currentFieldId = row.fieldId || encodeFieldRef(row.field);
-      let hasCurrentOpt = false;
-      for (const entry of catalog) {
-        const fid = entry.fieldId || encodeFieldRef(entry);
-        const o = document.createElement('option');
-        o.value = fid;
-        o.textContent = entry.label || `${entry.property} · ${entry.category}`;
-        if (fid === currentFieldId) hasCurrentOpt = true;
-        fieldSel.appendChild(o);
-      }
-      if (!hasCurrentOpt && row.field) {
-        const o = document.createElement('option');
-        o.value = currentFieldId;
-        o.textContent = `${row.field.property} · ${row.field.category}`;
-        fieldSel.appendChild(o);
+      const groupedCatalog = groupFilterCatalogBySidebarCategory(catalog, row.field);
+      const fullLabelById = new Map();
+      for (const group of groupedCatalog) {
+        const og = document.createElement('optgroup');
+        og.label = group.name;
+        for (const item of group.items) {
+          const o = document.createElement('option');
+          o.value = item.fieldId;
+          o.textContent = item.label;
+          fullLabelById.set(item.fieldId, item.fullLabel);
+          og.appendChild(o);
+        }
+        fieldSel.appendChild(og);
       }
       fieldSel.value = currentFieldId;
-      fieldSel.title = fieldSel.selectedOptions?.[0]?.textContent || '';
+      fieldSel.title = fullLabelById.get(currentFieldId) || fieldSel.selectedOptions?.[0]?.textContent || '';
       fieldSel.addEventListener('change', () => {
         const decoded = decodeFieldRef(fieldSel.value);
         cascadingRows[i] = {
@@ -563,8 +753,8 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       const valSel = document.createElement('select');
       valSel.className = isHostedMode ? 'rc-rs-select' : '';
       valSel.style.cssText = isHostedMode
-        ? 'width:100%;min-width:0;'
-        : 'width:100%;min-width:0;background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:3px;padding:2px 4px;font-size:11px;';
+        ? `width:100%;min-width:0;${isFilterActive ? `border-color:${palette.accent};font-weight:600;` : ''}`
+        : `width:100%;min-width:0;background:#0f172a;color:#f8fafc;border:1px solid ${isFilterActive ? palette.accent : '#475569'};border-radius:3px;padding:2px 4px;font-size:11px;`;
       valSel.setAttribute('aria-label', `Filter ${i + 1} value`);
 
       const addOpt = (val, label) => {
@@ -1225,6 +1415,10 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       b.className = 'rc-rs-btn';
       b.style.cssText = 'flex:1;height:23px;padding:0 6px;font-size:11px;';
     }
+    btnSelectAll.dataset.primaryAction = 'true';
+    btnSelectAll.style.cssText =
+      'flex:1;height:23px;padding:0 6px;font-size:11px;font-weight:600;' +
+      'background:#0284c7;color:#ffffff;border:1px solid #0284c7;';
     listHeader.className = 'rc-rs-tag-search-header';
     listHeader.style.cssText = '';
     listEl.className = 'rc-rs-scroll';
