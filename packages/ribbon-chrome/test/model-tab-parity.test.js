@@ -38,6 +38,8 @@ describe('Suite-wide Ribbon Model Tab Parity (shared commands)', () => {
     assert.ok(conduitModel, 'Conduit Takeoff defines Model tab');
 
     const expected = extractTabVisualStructure(conduitModel);
+    const views = expected.groups.find((group) => group.label === 'Views');
+    views.slots[0].push({ label: 'Plan View', icon: 'camera-top', size: 'small' });
     const search = expected.groups.find((group) => group.label === 'Select & Search');
     assert.deepEqual(search.slots.map((slot) => slot.map((item) => item.label)), [
       ['Selection\nTree'], ['Find Items', 'Select Same \u25be'],

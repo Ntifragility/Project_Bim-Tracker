@@ -183,6 +183,10 @@ export function initAppearance(ctx, dom, api) {
   }
 
   async function refreshFloatingLabels() {
+    if (api.planView?.isActive?.()) {
+      api.planView.onTagDataChanged?.();
+      return;
+    }
     if (!ctx.tagLabelManager) return;
     await ctx.tagLabelManager.refreshLabels(api.getEffectiveTaggedElements(), ctx.loadedModels);
   }

@@ -457,6 +457,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
     }
     ctx.loadedModels = ctx.loadedModels.filter((m) => m.uuid !== modelEntry.uuid);
     const unloadedModelId = model.modelId || model.uuid || modelEntry.uuid;
+    api?.planView?.onModelChanged?.();
     api?.clearDimensionSourcesForModel?.(unloadedModelId);
     ctx.engine?.modelIndex?.removeModel?.(unloadedModelId);
     hooks.renderExcelTable();

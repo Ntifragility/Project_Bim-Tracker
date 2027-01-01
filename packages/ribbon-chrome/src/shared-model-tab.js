@@ -92,6 +92,16 @@ export function createSharedModelTab({
               tooltip: 'Top View',
               run: handlers.viewTop,
             },
+            ...(handlers.planView ? [{
+              id: ids.planView || `${prefix}.plan-view`,
+              label: 'Plan View',
+              icon: 'camera-top',
+              size: 'small',
+              keytip: keytips.planView || 'MVP2',
+              tooltip: tooltips.planView || 'Open Plan View (horizontal elevation slice)',
+              ...(typeof active.planView === 'function' ? { active: active.planView } : {}),
+              run: handlers.planView,
+            }] : []),
           ],
           [
             {

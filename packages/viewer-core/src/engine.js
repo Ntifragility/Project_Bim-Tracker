@@ -40,7 +40,7 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
   world.renderer = new OBF.RendererWith2D(components, container, {
     powerPreference: "high-performance",
   });
-  world.camera = new OBC.SimpleCamera(components);
+  world.camera = new OBC.OrthoPerspectiveCamera(components);
   components.init();
   const raycaster = components.get(OBC.Raycasters).get(world);
 
@@ -655,16 +655,38 @@ export async function createCovillafEngine(container, { enableHighlighting = tru
         : faceSnap
           ? [FRAGS.SnappingClass.FACE]
           : undefined;
-      const hit = await raycaster.castRay({ position: ndc, snappingClasses });
-      if (!hit?.point) return null;
-
-      // Discard intersections that fall in clipped space (supports both Plane & Section Box)
       const activePlanes = section.getActivePlanes();
-      if (clipper.pickHonorsPlanes && activePlanes.length > 0) {
-        if (isPointClippedByPlanes(hit.point, activePlanes)) {
-          return null;
+      let hit = await raycaster.castRay({ position: ndc, snappingClasses });
+
+      // Discard intersections that fall in clipped space (supports Plane, Section Box, and Plan slab).
+      // When the first hit is clipped away, fall back to a Three.js raycast across visible scene
+      // meshes so a clipped upper element never intercepts selection of an unclipped lower run.
+      if (hit?.point && clipper.pickHonorsPlanes && activePlanes.length > 0 && isPointClippedByPlanes(hit.point, activePlanes)) {
+        hit = null;
+        try {
+          const cam = world.camera?.three;
+          if (cam && ndc) {
+            const threeRay = new THREE.Raycaster();
+            threeRay.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), cam);
+            const allHits = threeRay.intersectObjects(world.scene.three.children, true);
+            for (const h of allHits) {
+              if (!h?.point || !h.object?.visible) continue;
+              if (isPointClippedByPlanes(h.point, activePlanes)) continue;
+              hit = {
+                point: h.point,
+                face: h.face,
+                object: h.object,
+                localId: h.object?.userData?.localId ?? null,
+                model: h.object?.userData?.model ?? null,
+              };
+              break;
+            }
+          }
+        } catch {
+          hit = null;
         }
       }
+      if (!hit?.point) return null;
 
       let normal = null;
       if (hit.face?.normal) {
