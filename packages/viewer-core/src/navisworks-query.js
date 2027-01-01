@@ -582,6 +582,8 @@ export function extractElementIdentityAndDimensions(
       diameter: diameterMm,
     },
     dimensionSource,
+    projectLengthUnit: String(projectLengthUnit || ""),
+    boxSizeM: boxSizeM ? { x: boxSizeM.x, y: boxSizeM.y, z: boxSizeM.z } : null,
     properties,
     nativeProperties,
   };

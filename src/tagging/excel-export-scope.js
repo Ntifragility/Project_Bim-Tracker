@@ -342,6 +342,8 @@ export function buildTrayScheduleSnapshotRows(
   const mainRows = [];
   const detailRows = [];
   let missingDimensionsCount = 0;
+  let missingMappedSourcesCount = 0;
+  let unknownUnitCount = 0;
   let missingGlobalIdCount = 0;
 
   for (const item of frozenItems || []) {
@@ -353,6 +355,12 @@ export function buildTrayScheduleSnapshotRows(
     const rawLength = dims.Length ?? '';
     if (rawWidth === '' && rawLength === '') {
       missingDimensionsCount += 1;
+    }
+    if (dims.widthStatus === 'missing' || dims.lengthStatus === 'missing') {
+      missingMappedSourcesCount += 1;
+    }
+    if (dims.widthStatus === 'unknown-unit' || dims.lengthStatus === 'unknown-unit') {
+      unknownUnitCount += 1;
     }
     if (!item.globalId) {
       missingGlobalIdCount += 1;
@@ -375,6 +383,7 @@ export function buildTrayScheduleSnapshotRows(
       escAcc,
       systemTag,
       ancho: rawWidth,
+      longitud: rawLength,
       subTipo: item.subTipo || '',
       tipoMaterial,
       descripcionMaterial,
@@ -389,10 +398,13 @@ export function buildTrayScheduleSnapshotRows(
       'ESC/ACC': escAcc,
       'SYSTEM TAG': systemTag,
       'ANCHO': rawWidth,
+      'LONGITUD': rawLength,
       'SUB_TIPO': item.subTipo || '',
       'TIPO DE MATERIAL': tipoMaterial,
       'DESCRIPCION DE MATERIAL': descripcionMaterial,
       'METRADO': metrado,
+      ...(dims.widthSourceLabel ? { 'Width_Source': dims.widthSourceLabel } : {}),
+      ...(dims.lengthSourceLabel ? { 'Length_Source': dims.lengthSourceLabel } : {}),
       'IFC_Type': item.type || item.ifcClass || '',
       'Element_Name': item.name || '',
       'IFC_GlobalId': item.globalId || '',
@@ -402,6 +414,16 @@ export function buildTrayScheduleSnapshotRows(
   }
 
   const warnings = [];
+  if (missingMappedSourcesCount > 0) {
+    warnings.push(
+      `${missingMappedSourcesCount} element${missingMappedSourcesCount === 1 ? '' : 's'} had a missing mapped Width/Length source (left blank)`,
+    );
+  }
+  if (unknownUnitCount > 0) {
+    warnings.push(
+      `${unknownUnitCount} element${unknownUnitCount === 1 ? '' : 's'} had an unknown dimension unit (left blank)`,
+    );
+  }
   if (missingDimensionsCount > 0) {
     warnings.push(`${missingDimensionsCount} element${missingDimensionsCount === 1 ? '' : 's'} missing Width/Length`);
   }
@@ -414,6 +436,8 @@ export function buildTrayScheduleSnapshotRows(
     detailRows,
     warnings,
     missingDimensionsCount,
+    missingMappedSourcesCount,
+    unknownUnitCount,
     missingGlobalIdCount,
   };
 }

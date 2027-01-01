@@ -71,6 +71,7 @@ export function createAppContext() {
 
     // Tag assignment state (saved/pending/undo overlay; see ARCHITECTURE.md §2).
     tagAssignments: new AssignmentMap(),
+    dimensionSourceMappings: new Map(),
     pendingIfcPropertyEdits: new Map(),
     pendingIfcColorEdits: new Map(),
     lastMetadataTemplate: null,

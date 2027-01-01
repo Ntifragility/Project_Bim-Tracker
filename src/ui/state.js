@@ -17,6 +17,7 @@ export const state = {
   appearanceColorMaps: new Map(),
   continuityHighlightStyleNames: new Set(),
   tagAssignments: new Map(),
+  dimensionSourceMappings: new Map(),
   pendingIfcPropertyEdits: new Map(),
   pendingIfcColorEdits: new Map(),
   lastMetadataTemplate: null,
