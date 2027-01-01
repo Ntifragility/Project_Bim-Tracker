@@ -49,9 +49,448 @@ function savePattern(p) {
   };
 }
 
+const AUX_BAR_STYLE_ID = 'tray-tagging-aux-bar-styles';
+const MAX_TAG_LENGTH = 20;
+
+function ensureTaggingAuxBarStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById?.(AUX_BAR_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = AUX_BAR_STYLE_ID;
+  style.textContent = `
+#tray-tagging-aux-bar {
+  position: fixed;
+  top: 154px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 120;
+  display: none;
+  flex-direction: column;
+  width: min(775px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  overflow: hidden;
+  background: #ffffff;
+  color: #20252b;
+  border: 1px solid #c7ccd2;
+  border-radius: 6px;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14), 0 1px 4px rgba(15, 23, 42, 0.08);
+  font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+#tray-tagging-aux-bar *,
+#tray-tagging-aux-bar *::before,
+#tray-tagging-aux-bar *::after {
+  box-sizing: border-box;
+}
+
+#tray-tagging-aux-bar .tray-seq-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 10px 5px;
+}
+
+#tray-tagging-aux-bar .tray-seq-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#tray-tagging-aux-bar .tray-seq-title {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #111827;
+}
+
+#tray-tagging-aux-bar .tray-seq-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: #4b5563;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#tray-tagging-aux-bar .tray-seq-close:hover {
+  background: #f1f5f9;
+  color: #111827;
+}
+
+#tray-tagging-aux-bar .tray-seq-fields {
+  display: grid;
+  grid-template-columns: minmax(125px, 1fr) minmax(125px, 1fr) 56px 52px minmax(120px, 0.95fr);
+  gap: 4px 7px;
+  align-items: start;
+}
+
+#tray-tagging-aux-bar .tray-seq-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+#tray-tagging-aux-bar .tray-seq-label {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.15;
+  text-transform: uppercase;
+  color: #5b6470;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#tray-tagging-aux-bar .tray-seq-input,
+#tray-tagging-aux-bar .tray-seq-select {
+  width: 100%;
+  min-width: 0;
+  height: 21px;
+  padding: 1px 6px;
+  border: 1px solid #c7ccd2;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #111827;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+#tray-tagging-aux-bar .tray-seq-input::placeholder {
+  color: #6b7280;
+  font-style: italic;
+  font-weight: 400;
+}
+
+#tray-tagging-aux-bar .tray-seq-input--num {
+  font-variant-numeric: tabular-nums;
+}
+
+#tray-tagging-aux-bar .tray-seq-select {
+  padding-right: 4px;
+  cursor: pointer;
+}
+
+#tray-tagging-aux-bar .tray-seq-preview {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 21px;
+  padding: 1px 7px;
+  border: 1px solid #d5e4f5;
+  border-radius: 3px;
+  background: #eff6ff;
+  color: #0266c8;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+#tray-tagging-aux-bar .tray-seq-preview[data-state="muted"] {
+  background: #f8fafc;
+  border-color: #d8dee6;
+  color: #64748b;
+  font-weight: 500;
+}
+
+#tray-tagging-aux-bar .tray-seq-preview[data-state="error"] {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #dc2626;
+}
+
+#tray-tagging-aux-bar .tray-seq-divider {
+  height: 1px;
+  background: #e2e8f0;
+  margin: 0;
+  border: none;
+}
+
+#tray-tagging-aux-bar .tray-seq-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+#tray-tagging-aux-bar .tray-seq-actions-left,
+#tray-tagging-aux-bar .tray-seq-actions-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+#tray-tagging-aux-bar .tray-seq-actions-left {
+  gap: 5px 9px;
+}
+
+#tray-tagging-aux-bar .tray-seq-actions-right {
+  margin-left: auto;
+}
+
+#tray-tagging-aux-bar .tray-seq-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #20252b;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+#tray-tagging-aux-bar .tray-seq-check input[type="checkbox"] {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  accent-color: #0284c7;
+  cursor: pointer;
+}
+
+#tray-tagging-aux-bar .tray-seq-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 20px;
+  padding: 1px 8px;
+  border: 1px solid #c7ccd2;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #20252b;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#tray-tagging-aux-bar .tray-seq-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+#tray-tagging-aux-bar .tray-seq-btn[data-active="true"] {
+  background: #eff6ff;
+  border-color: #0284c7;
+  color: #0369a1;
+}
+
+#tray-tagging-aux-bar .tray-seq-btn--primary {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+#tray-tagging-aux-bar .tray-seq-btn--primary:hover:not(:disabled) {
+  background: #0369a1;
+  border-color: #0369a1;
+}
+
+#tray-tagging-aux-bar .tray-seq-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+#tray-tagging-aux-bar .tray-seq-props {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding-top: 5px;
+  border-top: 1px solid #e2e8f0;
+}
+
+#tray-tagging-aux-bar .tray-seq-props-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#tray-tagging-aux-bar .tray-seq-props-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: #5b6470;
+  white-space: nowrap;
+}
+
+#tray-tagging-aux-bar .tray-seq-props-input {
+  height: 20px;
+  padding: 1px 5px;
+  border: 1px solid #c7ccd2;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #111827;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+#tray-tagging-aux-bar .tray-seq-props-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+#tray-tagging-aux-bar .tray-seq-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 3px 10px;
+  border-top: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+
+#tray-tagging-aux-bar .tray-seq-selection {
+  color: #5b6470;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+#tray-tagging-aux-bar .tray-seq-footer-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-left: auto;
+}
+
+#tray-tagging-aux-bar .tray-seq-link-btn {
+  padding: 1px 2px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #0284c7;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#tray-tagging-aux-bar .tray-seq-link-btn:hover:not(:disabled) {
+  color: #0369a1;
+  text-decoration: underline;
+}
+
+#tray-tagging-aux-bar .tray-seq-link-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
+#tray-tagging-aux-bar .tray-seq-link-btn[data-busy="true"]:disabled {
+  cursor: wait;
+}
+
+#tray-tagging-aux-bar .tray-seq-status {
+  display: none;
+  padding: 3px 10px;
+  border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 10.5px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+#tray-tagging-aux-bar .tray-seq-status[data-tone="warning"],
+#tray-tagging-aux-bar .tray-seq-status[data-tone="error"] {
+  background: #fef2f2;
+  border-top-color: #fecaca;
+  color: #dc2626;
+  font-weight: 600;
+}
+
+#tray-tagging-aux-bar :is(input:not([type="checkbox"]), select):focus-visible {
+  outline: none;
+  border-color: #0284c7;
+  box-shadow: 0 0 0 1px #0284c7;
+}
+
+#tray-tagging-aux-bar :is(button, input[type="checkbox"]):focus-visible {
+  outline: 2px solid #0284c7;
+  outline-offset: 1px;
+}
+
+@media (max-width: 600px) {
+  #tray-tagging-aux-bar .tray-seq-fields {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  #tray-tagging-aux-bar .tray-seq-field--prefix {
+    grid-column: 1 / 7;
+  }
+  #tray-tagging-aux-bar .tray-seq-field--system {
+    grid-column: 7 / 13;
+  }
+  #tray-tagging-aux-bar .tray-seq-field--next {
+    grid-column: 1 / 4;
+  }
+  #tray-tagging-aux-bar .tray-seq-field--digits {
+    grid-column: 4 / 7;
+  }
+  #tray-tagging-aux-bar .tray-seq-field--preview {
+    grid-column: 7 / 13;
+  }
+}
+
+@media (max-width: 420px) {
+  #tray-tagging-aux-bar .tray-seq-body {
+    padding: 4px 8px;
+  }
+  #tray-tagging-aux-bar .tray-seq-footer,
+  #tray-tagging-aux-bar .tray-seq-status {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  #tray-tagging-aux-bar .tray-seq-field--prefix,
+  #tray-tagging-aux-bar .tray-seq-field--system,
+  #tray-tagging-aux-bar .tray-seq-field--preview {
+    grid-column: 1 / -1;
+  }
+  #tray-tagging-aux-bar .tray-seq-field--next {
+    grid-column: 1 / 7;
+  }
+  #tray-tagging-aux-bar .tray-seq-field--digits {
+    grid-column: 7 / 13;
+  }
+}
+`;
+  document.head.appendChild(style);
+}
+
 export function initTaggingAuxBar(ctx, dom, api) {
   const container = dom.container;
   if (!container || typeof document === 'undefined') return null;
+  ensureTaggingAuxBarStyles();
 
   const saved = loadSavedPattern();
   let isOpen = false;
@@ -60,19 +499,16 @@ export function initTaggingAuxBar(ctx, dom, api) {
   let prefix = saved.prefix;
   let currentSeq = saved.start;
   let digits = saved.digits;
-  let statusText = 'Click elements in 3D to tag sequentially.';
+  let statusText = '';
   const undoStack = []; // Array<{ prevSeq, nextSeq, entries: Array<{ key, modelId, localId, previous, applied }> }>
   const redoStack = [];
 
   const mountTarget = document.getElementById('app') || document.body || container;
-  const host = document.createElement('div');
+  const host = document.createElement('section');
   host.id = 'tray-tagging-aux-bar';
-  host.style.cssText =
-    'position:fixed;top:154px;left:50%;transform:translateX(-50%);z-index:120;' +
-    'display:none;flex-direction:column;gap:4px;box-sizing:border-box;max-width:calc(100vw - 16px);' +
-    'background:rgba(15,23,42,0.96);color:#e2e8f0;border:1px solid #38bdf8;' +
-    'border-radius:8px;padding:6px 10px;font:12px/1.3 system-ui,-apple-system,sans-serif;' +
-    'box-shadow:0 12px 32px rgba(0,0,0,0.55);backdrop-filter:blur(8px);';
+  host.className = 'tray-seq-bar';
+  host.setAttribute('role', 'region');
+  host.setAttribute('aria-label', 'Sequential Tagging');
 
   function positionBelowRibbon() {
     const ribbonEl = document.getElementById('ribbon');
@@ -85,170 +521,179 @@ export function initTaggingAuxBar(ctx, dom, api) {
     host.addEventListener(ev, (e) => e.stopPropagation());
   }
 
-  const row = document.createElement('div');
-  row.style.cssText = 'display:flex;align-items:center;flex-wrap:nowrap;gap:5px;overflow-x:auto;';
+  const body = document.createElement('div');
+  body.className = 'tray-seq-body';
 
-  const mkLabel = (txt) => {
-    const s = document.createElement('span');
-    s.textContent = txt;
-    s.style.cssText = 'font-size:11px;color:#94a3b8;white-space:nowrap;';
-    return s;
+  // Header
+  const header = document.createElement('div');
+  header.className = 'tray-seq-header';
+
+  const titleEl = document.createElement('h2');
+  titleEl.className = 'tray-seq-title';
+  titleEl.textContent = 'Sequential Tagging';
+
+  const btnClose = document.createElement('button');
+  btnClose.type = 'button';
+  btnClose.className = 'tray-seq-close';
+  btnClose.textContent = '×';
+  btnClose.title = 'Close Tagging Bar';
+  btnClose.setAttribute('aria-label', 'Close Sequential Tagging');
+
+  header.append(titleEl, btnClose);
+
+  // Inputs grid
+  const fieldsGrid = document.createElement('div');
+  fieldsGrid.className = 'tray-seq-fields';
+
+  const makeField = (modifier, labelText, control, { labelId = '' } = {}) => {
+    const wrap = document.createElement('div');
+    wrap.className = `tray-seq-field tray-seq-field--${modifier}`;
+    const label = control.id ? document.createElement('label') : document.createElement('span');
+    label.className = 'tray-seq-label';
+    label.textContent = labelText;
+    if (control.id) label.htmlFor = control.id;
+    if (labelId) label.id = labelId;
+    wrap.append(label, control);
+    return { wrap, label };
   };
 
   const prefixInput = document.createElement('input');
+  prefixInput.id = 'tray-sequential-prefix';
   prefixInput.type = 'text';
+  prefixInput.className = 'tray-seq-input';
+  prefixInput.maxLength = Math.max(1, MAX_TAG_LENGTH - digits);
   prefixInput.value = prefix;
   prefixInput.placeholder = 'CT01.01.';
-  prefixInput.title = 'Fixed prefix (e.g. CT01.01. or PT1.01.)';
-  prefixInput.style.cssText =
-    'width:92px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 6px;font:600 12px/1.2 monospace;';
-
-  const startInput = document.createElement('input');
-  startInput.type = 'number';
-  startInput.min = '1';
-  startInput.value = String(currentSeq);
-  startInput.title = 'Next sequence number';
-  startInput.style.cssText =
-    'width:44px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 5px;font:600 12px/1.2 monospace;';
-
-  const digitsSelect = document.createElement('select');
-  digitsSelect.title = 'Sequence zero-padding digits';
-  digitsSelect.style.cssText =
-    'background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;padding:3px 5px;font-size:11px;';
-  for (const d of [1, 2, 3, 4]) {
-    const opt = document.createElement('option');
-    opt.value = String(d);
-    opt.textContent = `${d}d`;
-    if (d === digits) opt.selected = true;
-    digitsSelect.appendChild(opt);
-  }
+  prefixInput.autocomplete = 'off';
+  prefixInput.title = `Unique tag prefix (max ${MAX_TAG_LENGTH} chars total including sequence)`;
 
   const systemInput = document.createElement('input');
   systemInput.id = 'tray-sequential-system-tag';
   systemInput.type = 'text';
+  systemInput.className = 'tray-seq-input';
+  systemInput.maxLength = MAX_TAG_LENGTH;
   systemInput.placeholder = 'Optional';
   systemInput.autocomplete = 'off';
-  systemInput.title = 'Fill empty system tags only. Leave blank to keep systems unchanged.';
-  systemInput.style.cssText = prefixInput.style.cssText + 'flex-shrink:0;';
-  const systemLabel = document.createElement('label');
-  systemLabel.htmlFor = systemInput.id;
-  systemLabel.textContent = 'SYSTEM TAG';
-  systemLabel.style.cssText = 'font-size:11px;color:#cbd5e1;white-space:nowrap;';
+  systemInput.title = `Fill empty system tags only (max ${MAX_TAG_LENGTH} chars). Leave blank to keep systems unchanged.`;
 
-  const nextPreview = document.createElement('span');
-  nextPreview.style.cssText =
-    'padding:3px 8px;border-radius:4px;background:#0f172a;border:1px solid #38bdf8;' +
-    'color:#38bdf8;font:700 11px/1.2 monospace;white-space:nowrap;';
+  const startInput = document.createElement('input');
+  startInput.id = 'tray-sequential-start';
+  startInput.type = 'number';
+  startInput.min = '1';
+  startInput.className = 'tray-seq-input tray-seq-input--num';
+  startInput.value = String(currentSeq);
+  startInput.title = 'Next sequence number';
 
-  const btnClickMode = document.createElement('button');
-  btnClickMode.type = 'button';
-  btnClickMode.style.cssText =
-    'border-radius:4px;padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
+  const digitsSelect = document.createElement('select');
+  digitsSelect.id = 'tray-sequential-digits';
+  digitsSelect.className = 'tray-seq-select';
+  digitsSelect.title = 'Sequence zero-padding digits';
+  for (const d of [1, 2, 3, 4]) {
+    const opt = document.createElement('option');
+    opt.value = String(d);
+    opt.textContent = String(d);
+    if (d === digits) opt.selected = true;
+    digitsSelect.appendChild(opt);
+  }
 
-  const btnLabelsToggle = document.createElement('button');
-  btnLabelsToggle.type = 'button';
-  btnLabelsToggle.title = 'Toggle 3D floating tag labels visibility (keeps 3D elements visible)';
-  btnLabelsToggle.style.cssText =
-    'border-radius:4px;padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
+  const nextPreview = document.createElement('output');
+  nextPreview.id = 'tray-sequential-preview';
+  nextPreview.className = 'tray-seq-preview';
+  nextPreview.setAttribute('aria-labelledby', 'tray-sequential-preview-label');
+  nextPreview.setAttribute('aria-live', 'polite');
 
-  const btnTagSelected = document.createElement('button');
-  btnTagSelected.type = 'button';
-  btnTagSelected.style.cssText =
-    'background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
+  const prefixField = makeField('prefix', 'Unique tag prefix', prefixInput);
+  const systemField = makeField('system', 'System tag', systemInput);
+  const nextField = makeField('next', 'Next #', startInput);
+  const digitsField = makeField('digits', 'Digits', digitsSelect);
+  const previewWrap = document.createElement('div');
+  previewWrap.className = 'tray-seq-field tray-seq-field--preview';
+  const previewLabel = document.createElement('span');
+  previewLabel.id = 'tray-sequential-preview-label';
+  previewLabel.className = 'tray-seq-label';
+  previewLabel.textContent = 'Next unique tag';
+  previewWrap.append(previewLabel, nextPreview);
 
-  const btnClearSelected = document.createElement('button');
-  btnClearSelected.type = 'button';
-  btnClearSelected.title = 'Remove tags from currently selected elements (Delete key; undoable with Ctrl+Z)';
-  btnClearSelected.style.cssText =
-    'background:#1e293b;color:#fca5a5;border:1px solid #7f1d1d;border-radius:4px;' +
-    'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
+  fieldsGrid.append(
+    prefixField.wrap,
+    systemField.wrap,
+    nextField.wrap,
+    digitsField.wrap,
+    previewWrap,
+  );
+
+  const divider = document.createElement('hr');
+  divider.className = 'tray-seq-divider';
+
+  // Actions row
+  const actionsRow = document.createElement('div');
+  actionsRow.className = 'tray-seq-actions';
+
+  const actionsLeft = document.createElement('div');
+  actionsLeft.className = 'tray-seq-actions-left';
+
+  const actionsRight = document.createElement('div');
+  actionsRight.className = 'tray-seq-actions-right';
+
+  const chkClickMode = document.createElement('input');
+  chkClickMode.id = 'tray-sequential-click-mode';
+  chkClickMode.type = 'checkbox';
+  const lblClickMode = document.createElement('label');
+  lblClickMode.className = 'tray-seq-check';
+  lblClickMode.htmlFor = chkClickMode.id;
+  lblClickMode.title = 'Click elements in 3D one by one to tag sequentially';
+  const lblClickModeText = document.createElement('span');
+  lblClickModeText.textContent = 'Click to tag';
+  lblClickMode.append(chkClickMode, lblClickModeText);
+
+  const chkLabelsToggle = document.createElement('input');
+  chkLabelsToggle.id = 'tray-sequential-labels-toggle';
+  chkLabelsToggle.type = 'checkbox';
+  const lblLabelsToggle = document.createElement('label');
+  lblLabelsToggle.className = 'tray-seq-check';
+  lblLabelsToggle.htmlFor = chkLabelsToggle.id;
+  lblLabelsToggle.title = 'Toggle 3D floating tag labels visibility (keeps 3D elements visible)';
+  const lblLabelsToggleText = document.createElement('span');
+  lblLabelsToggleText.textContent = 'Labels';
+  lblLabelsToggle.append(chkLabelsToggle, lblLabelsToggleText);
 
   const btnPropsToggle = document.createElement('button');
   btnPropsToggle.type = 'button';
+  btnPropsToggle.className = 'tray-seq-btn';
   btnPropsToggle.textContent = 'Props';
   btnPropsToggle.title = 'Assign PLANO and SUB_TIPO properties to selected elements';
-  btnPropsToggle.style.cssText =
-    'background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
+  btnPropsToggle.setAttribute('aria-expanded', 'false');
 
   const btnFindTags = document.createElement('button');
   btnFindTags.type = 'button';
+  btnFindTags.className = 'tray-seq-btn';
   btnFindTags.textContent = 'Find';
   btnFindTags.title = 'Open Buscador de TAGs (Ctrl+F)';
-  btnFindTags.style.cssText =
-    'background:#1e293b;color:#7dd3fc;border:1px solid #0369a1;border-radius:4px;' +
-    'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
-
-  const btnSyncDb = document.createElement('button');
-  btnSyncDb.type = 'button';
-  btnSyncDb.textContent = SUPABASE_SYNC_COMMANDS.fromDb.label;
-  btnSyncDb.title = SUPABASE_SYNC_COMMANDS.fromDb.auxTooltip;
-  btnSyncDb.style.cssText =
-    'background:#0f766e;color:#f0fdfa;border:1px solid #14b8a6;border-radius:4px;' +
-    'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
-
-  const btnPushDb = document.createElement('button');
-  btnPushDb.type = 'button';
-  btnPushDb.textContent = SUPABASE_SYNC_COMMANDS.toDb.label;
-  btnPushDb.title = SUPABASE_SYNC_COMMANDS.toDb.auxTooltip;
-  btnPushDb.style.cssText =
-    'background:#1e293b;color:#99f6e4;border:1px solid #0f766e;border-radius:4px;' +
-    'padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
   const btnUndo = document.createElement('button');
   btnUndo.type = 'button';
+  btnUndo.className = 'tray-seq-btn';
   btnUndo.textContent = 'Undo';
   btnUndo.title = 'Undo last tag change (Ctrl+Z)';
-  btnUndo.style.cssText =
-    'background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:4px;' +
-    'padding:3px 7px;font-size:11px;cursor:pointer;white-space:nowrap;';
 
-  const btnExportExcel = document.createElement('button');
-  btnExportExcel.type = 'button';
-  btnExportExcel.textContent = 'Export Excel';
-  btnExportExcel.title = 'Export TAG UNICO, ANCHO, LONGITUD to Excel (.xlsx)';
-  btnExportExcel.style.cssText =
-    'background:#0284c7;color:#f8fafc;border:none;border-radius:4px;' +
-    'padding:3px 9px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
+  const btnClearSelected = document.createElement('button');
+  btnClearSelected.type = 'button';
+  btnClearSelected.className = 'tray-seq-btn';
+  btnClearSelected.title = 'Remove tags from currently selected elements (Delete key; undoable with Ctrl+Z)';
 
-  const btnClose = document.createElement('button');
-  btnClose.type = 'button';
-  btnClose.textContent = '✕';
-  btnClose.title = 'Close Tagging Bar';
-  btnClose.style.cssText =
-    'background:transparent;color:#94a3b8;border:none;font-size:13px;cursor:pointer;padding:2px 4px;';
+  const btnTagSelected = document.createElement('button');
+  btnTagSelected.type = 'button';
+  btnTagSelected.className = 'tray-seq-btn tray-seq-btn--primary';
 
-  row.append(
-    mkLabel('Fixed:'),
-    prefixInput,
-    mkLabel('Next #:'),
-    startInput,
-    digitsSelect,
-    systemLabel,
-    systemInput,
-    nextPreview,
-    btnClickMode,
-    btnLabelsToggle,
-    btnTagSelected,
-    btnClearSelected,
-    btnPropsToggle,
-    btnFindTags,
-    btnSyncDb,
-    btnPushDb,
-    btnUndo,
-    btnExportExcel,
-    btnClose,
-  );
+  actionsLeft.append(lblClickMode, lblLabelsToggle, btnPropsToggle, btnFindTags);
+  actionsRight.append(btnUndo, btnClearSelected, btnTagSelected);
+  actionsRow.append(actionsLeft, actionsRight);
 
   // Collapsible PLANO, REV, SUB_TIPO, ESC/ACC, TENSION & TIPO DE MATERIAL bulk property assignment drawer
   let propsDrawerOpen = false;
   let customDictRules = loadSavedDictRules();
   const propsRow = document.createElement('div');
-  propsRow.style.cssText =
-    'display:none;align-items:center;gap:6px;flex-wrap:wrap;padding-top:5px;border-top:1px solid #334155;';
+  propsRow.className = 'tray-seq-props';
 
   const planoListId = 'tray-plano-datalist';
   const revListId = 'tray-rev-datalist';
@@ -266,77 +711,85 @@ export function initTaggingAuxBar(ctx, dom, api) {
   const tipoMatDatalist = document.createElement('datalist');
   tipoMatDatalist.id = tipoMatListId;
 
+  const makePropsField = (labelText, inputEl) => {
+    const wrap = document.createElement('span');
+    wrap.className = 'tray-seq-props-field';
+    const lbl = document.createElement('label');
+    lbl.className = 'tray-seq-props-label';
+    lbl.htmlFor = inputEl.id;
+    lbl.textContent = labelText;
+    wrap.append(lbl, inputEl);
+    return wrap;
+  };
+
   const planoInput = document.createElement('input');
+  planoInput.id = 'tray-seq-prop-plano';
   planoInput.type = 'text';
+  planoInput.className = 'tray-seq-props-input';
+  planoInput.style.width = '176px';
   planoInput.setAttribute('list', planoListId);
   planoInput.placeholder = 'e.g. E-301';
   planoInput.title = 'PLANO (IFC Property)';
-  planoInput.style.cssText =
-    'width:90px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 6px;font:600 11px/1.2 monospace;';
 
   const revInput = document.createElement('input');
+  revInput.id = 'tray-seq-prop-rev';
   revInput.type = 'text';
+  revInput.className = 'tray-seq-props-input';
+  revInput.style.width = '48px';
   revInput.setAttribute('list', revListId);
   revInput.placeholder = 'e.g. 0';
   revInput.title = 'REV (IFC Property — Revision beside PLANO)';
-  revInput.style.cssText =
-    'width:46px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 6px;font:600 11px/1.2 monospace;';
 
   const btnApplyPlano = document.createElement('button');
   btnApplyPlano.type = 'button';
+  btnApplyPlano.className = 'tray-seq-btn';
   btnApplyPlano.textContent = 'Set PLANO';
-  btnApplyPlano.style.cssText =
-    'background:#0f766e;color:#f0fdfa;border:none;border-radius:4px;padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
   const subTipoInput = document.createElement('input');
+  subTipoInput.id = 'tray-seq-prop-subtipo';
   subTipoInput.type = 'text';
+  subTipoInput.className = 'tray-seq-props-input';
+  subTipoInput.style.width = '108px';
   subTipoInput.setAttribute('list', subTipoListId);
   subTipoInput.placeholder = 'e.g. CURVA 90';
   subTipoInput.title = 'SUB_TIPO (IFC Property) — entered manually';
-  subTipoInput.style.cssText =
-    'width:110px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 6px;font:600 11px/1.2 monospace;';
 
   const btnApplySubTipo = document.createElement('button');
   btnApplySubTipo.type = 'button';
+  btnApplySubTipo.className = 'tray-seq-btn';
   btnApplySubTipo.textContent = 'Set SUB_TIPO';
-  btnApplySubTipo.style.cssText =
-    'background:#0f766e;color:#f0fdfa;border:none;border-radius:4px;padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
   const escAccInput = document.createElement('input');
+  escAccInput.id = 'tray-seq-prop-escacc';
   escAccInput.type = 'text';
+  escAccInput.className = 'tray-seq-props-input';
+  escAccInput.style.width = '88px';
   escAccInput.placeholder = 'Bandeja / Accesorio';
   escAccInput.title = 'ESC/ACC (IFC Property) — auto-filled from .01. (Bandeja) / .02. (Accesorio) in Unique Tag, editable';
-  escAccInput.style.cssText =
-    'width:78px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 6px;font:600 11px/1.2 monospace;';
 
   const tensionInput = document.createElement('input');
+  tensionInput.id = 'tray-seq-prop-tension';
   tensionInput.type = 'text';
+  tensionInput.className = 'tray-seq-props-input';
+  tensionInput.style.width = '78px';
   tensionInput.setAttribute('list', tensionListId);
-  tensionInput.placeholder = 'MT / BT / CTRL / INST';
+  tensionInput.placeholder = 'MT / BT / CTRL';
   tensionInput.title = 'TENSION (IFC Property — type MT, BT, CTRL, INST and press Enter)';
-  tensionInput.style.cssText =
-    'width:76px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 6px;font:600 11px/1.2 monospace;';
 
   const tipoMaterialInput = document.createElement('input');
+  tipoMaterialInput.id = 'tray-seq-prop-material';
   tipoMaterialInput.type = 'text';
+  tipoMaterialInput.className = 'tray-seq-props-input';
+  tipoMaterialInput.style.width = '98px';
   tipoMaterialInput.setAttribute('list', tipoMatListId);
-  tipoMaterialInput.placeholder = 'FRP / GALVANIZADO';
+  tipoMaterialInput.placeholder = 'FRP / GALV.';
   tipoMaterialInput.title = 'TIPO DE MATERIAL (IFC Property — type FRP or GALVANIZADO and press Enter)';
-  tipoMaterialInput.style.cssText =
-    'width:96px;background:#1e293b;color:#f8fafc;border:1px solid #475569;border-radius:4px;' +
-    'padding:3px 6px;font:600 11px/1.2 monospace;';
 
   const btnApplyBothProps = document.createElement('button');
   btnApplyBothProps.type = 'button';
+  btnApplyBothProps.className = 'tray-seq-btn tray-seq-btn--primary';
   btnApplyBothProps.textContent = 'Apply Props';
   btnApplyBothProps.title = 'Apply filled IFC properties (PLANO, REV, SUB_TIPO, ESC/ACC, TENSION, TIPO DE MATERIAL) to selected elements';
-  btnApplyBothProps.style.cssText =
-    'background:#0284c7;color:#f8fafc;border:none;border-radius:4px;padding:3px 8px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
   const dictFileInput = document.createElement('input');
   dictFileInput.type = 'file';
@@ -345,9 +798,8 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   const btnDictUpload = document.createElement('button');
   btnDictUpload.type = 'button';
+  btnDictUpload.className = 'tray-seq-btn';
   btnDictUpload.title = 'Upload local Excel dictionary (SUB_TIPO -> DESCRIPCION DE MATERIAL) used when exporting Excel schedule';
-  btnDictUpload.style.cssText =
-    'background:#1e293b;color:#fcd34d;border:1px solid #b45309;border-radius:4px;padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;';
 
   btnDictUpload.addEventListener('click', () => dictFileInput.click());
   dictFileInput.addEventListener('change', async (e) => {
@@ -378,23 +830,20 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }
   });
 
+  const propsActions = document.createElement('span');
+  propsActions.className = 'tray-seq-props-actions';
+  propsActions.append(btnApplyBothProps, btnDictUpload);
+
   propsRow.append(
-    mkLabel('PLANO:'),
-    planoInput,
-    mkLabel('REV:'),
-    revInput,
+    makePropsField('PLANO:', planoInput),
+    makePropsField('REV:', revInput),
     btnApplyPlano,
-    mkLabel('SUB_TIPO:'),
-    subTipoInput,
+    makePropsField('SUB_TIPO:', subTipoInput),
     btnApplySubTipo,
-    mkLabel('ESC/ACC:'),
-    escAccInput,
-    mkLabel('TENSION:'),
-    tensionInput,
-    mkLabel('MATERIAL:'),
-    tipoMaterialInput,
-    btnApplyBothProps,
-    btnDictUpload,
+    makePropsField('ESC/ACC:', escAccInput),
+    makePropsField('TENSION:', tensionInput),
+    makePropsField('MATERIAL:', tipoMaterialInput),
+    propsActions,
     dictFileInput,
     planoDatalist,
     revDatalist,
@@ -403,11 +852,45 @@ export function initTaggingAuxBar(ctx, dom, api) {
     tipoMatDatalist,
   );
 
-  const statusLine = document.createElement('div');
-  statusLine.setAttribute('role', 'status');
-  statusLine.style.cssText = 'font-size:11px;color:#94a3b8;display:flex;justify-content:space-between;gap:12px;';
+  body.append(header, fieldsGrid, divider, actionsRow, propsRow);
 
-  host.append(row, propsRow, statusLine);
+  // Footer
+  const footer = document.createElement('div');
+  footer.className = 'tray-seq-footer';
+
+  const selectionCountEl = document.createElement('span');
+  selectionCountEl.className = 'tray-seq-selection';
+
+  const footerLinks = document.createElement('div');
+  footerLinks.className = 'tray-seq-footer-links';
+
+  const btnSyncDb = document.createElement('button');
+  btnSyncDb.type = 'button';
+  btnSyncDb.className = 'tray-seq-link-btn';
+  btnSyncDb.textContent = SUPABASE_SYNC_COMMANDS.fromDb.label;
+  btnSyncDb.title = SUPABASE_SYNC_COMMANDS.fromDb.auxTooltip;
+
+  const btnPushDb = document.createElement('button');
+  btnPushDb.type = 'button';
+  btnPushDb.className = 'tray-seq-link-btn';
+  btnPushDb.textContent = SUPABASE_SYNC_COMMANDS.toDb.label;
+  btnPushDb.title = SUPABASE_SYNC_COMMANDS.toDb.auxTooltip;
+
+  const btnExportExcel = document.createElement('button');
+  btnExportExcel.type = 'button';
+  btnExportExcel.className = 'tray-seq-link-btn';
+  btnExportExcel.textContent = 'Export Excel';
+  btnExportExcel.title = 'Export TAG UNICO, ANCHO, LONGITUD to Excel (.xlsx)';
+
+  footerLinks.append(btnSyncDb, btnPushDb, btnExportExcel);
+  footer.append(selectionCountEl, footerLinks);
+
+  const statusLine = document.createElement('div');
+  statusLine.className = 'tray-seq-status';
+  statusLine.setAttribute('role', 'status');
+  statusLine.setAttribute('aria-live', 'polite');
+
+  host.append(body, footer, statusLine);
   mountTarget.appendChild(host);
   window.addEventListener('resize', () => {
     if (isOpen) positionBelowRibbon();
@@ -451,36 +934,36 @@ export function initTaggingAuxBar(ctx, dom, api) {
       digits,
       existingTags: getAllExistingTagStrings(),
     });
-    nextPreview.textContent = prefix.trim()
-      ? `Next: ${formatSequentialTag(prefix, nextSeq, digits)}`
-      : systemInput.value.trim() ? 'System only' : 'Enter prefix';
+    const hasPrefix = Boolean(prefix.trim());
+    const hasSystem = Boolean(systemInput.value.trim());
+    const generatedPreview = hasPrefix ? formatSequentialTag(prefix, nextSeq, digits) : '';
+    const previewTooLong = generatedPreview.length > MAX_TAG_LENGTH;
+    const previewText = hasPrefix
+      ? generatedPreview
+      : hasSystem ? 'System only' : 'Enter prefix';
+    prefixInput.maxLength = Math.max(1, MAX_TAG_LENGTH - digits);
+    nextPreview.textContent = previewText;
+    nextPreview.title = previewTooLong
+      ? `${previewText} (exceeds ${MAX_TAG_LENGTH}-character limit)`
+      : previewText;
+    nextPreview.dataset.state = previewTooLong ? 'error' : hasPrefix ? 'ready' : 'muted';
 
-    btnClickMode.textContent = clickToTagActive ? 'Click: ON' : 'Click: OFF';
-    btnClickMode.style.background = clickToTagActive ? '#16a34a' : '#1e293b';
-    btnClickMode.style.color = clickToTagActive ? '#052e16' : '#94a3b8';
-    btnClickMode.style.border = clickToTagActive ? '1px solid #4ade80' : '1px solid #475569';
-
-    const labelsOn = Boolean(ctx.isFloatingLabelsActive);
-    btnLabelsToggle.textContent = labelsOn ? 'Labels: ON' : 'Labels: OFF';
-    btnLabelsToggle.style.background = labelsOn ? '#0c4a6e' : '#1e293b';
-    btnLabelsToggle.style.color = labelsOn ? '#bae6fd' : '#94a3b8';
-    btnLabelsToggle.style.border = labelsOn ? '1px solid #38bdf8' : '1px solid #475569';
+    chkClickMode.checked = clickToTagActive;
+    chkLabelsToggle.checked = Boolean(ctx.isFloatingLabelsActive);
 
     const selCount = getSelectedCount();
-    btnTagSelected.textContent = `Tag Sel (${selCount})`;
-    btnTagSelected.disabled = selCount === 0 || (!prefix.trim() && !systemInput.value.trim());
-    btnTagSelected.style.opacity = btnTagSelected.disabled ? '0.5' : '1';
+    selectionCountEl.textContent = `${selCount} element${selCount === 1 ? '' : 's'} selected`;
+    btnTagSelected.textContent = `Tag selection (${selCount})`;
+    btnTagSelected.disabled = selCount === 0 || (!hasPrefix && !hasSystem) || previewTooLong;
 
     const selTaggedCount = getSelectedTaggedEntries().length;
     btnClearSelected.textContent = `Clear (${selTaggedCount})`;
     btnClearSelected.disabled = selTaggedCount === 0;
-    btnClearSelected.style.opacity = btnClearSelected.disabled ? '0.45' : '1';
 
     btnUndo.disabled = undoStack.length === 0;
-    btnUndo.style.opacity = btnUndo.disabled ? '0.45' : '1';
 
-    btnPropsToggle.style.background = propsDrawerOpen ? '#0f766e' : '#1e293b';
-    btnPropsToggle.style.color = propsDrawerOpen ? '#f0fdfa' : '#cbd5e1';
+    btnPropsToggle.dataset.active = propsDrawerOpen ? 'true' : 'false';
+    btnPropsToggle.setAttribute('aria-expanded', propsDrawerOpen ? 'true' : 'false');
     propsRow.style.display = propsDrawerOpen ? 'flex' : 'none';
 
     btnApplyPlano.textContent = `Set PLANO (${selCount})`;
@@ -491,7 +974,6 @@ export function initTaggingAuxBar(ctx, dom, api) {
       : 'Dict (.xlsx)';
     for (const b of [btnApplyPlano, btnApplySubTipo, btnApplyBothProps]) {
       b.disabled = selCount === 0;
-      b.style.opacity = selCount === 0 ? '0.45' : '1';
     }
 
     // Refresh autocomplete datalists from current assignments
@@ -525,20 +1007,22 @@ export function initTaggingAuxBar(ctx, dom, api) {
       fillDatalist(tipoMatDatalist, tiposMat);
     }
 
-    const totalTagged = (api.getEffectiveTaggedElements?.() || []).length;
     const hasModels = (ctx.loadedModels?.length ?? 0) > 0;
     btnExportExcel.disabled = !hasModels;
-    btnExportExcel.style.opacity = btnExportExcel.disabled ? '0.5' : '1';
 
     const syncBusy = !SUPABASE_SYNC_COMMANDS.fromDb.enabled(api);
     for (const dbBtn of [btnSyncDb, btnPushDb]) {
       dbBtn.disabled = syncBusy;
-      dbBtn.style.opacity = syncBusy ? '0.55' : '1';
-      dbBtn.style.cursor = syncBusy ? 'wait' : 'pointer';
+      dbBtn.dataset.busy = syncBusy ? 'true' : 'false';
     }
 
-    statusLine.textContent = statusText.startsWith('Already tagged') ? statusText
-      : [statusText, 'Total tagged: ' + totalTagged].filter(Boolean).join(' · ');
+    const trimmedStatus = String(statusText || '').trim();
+    const isRedStatus =
+      trimmedStatus.startsWith('Already tagged') ||
+      trimmedStatus.includes(`${MAX_TAG_LENGTH}-character limit`);
+    statusLine.textContent = trimmedStatus;
+    statusLine.dataset.tone = isRedStatus ? 'warning' : 'info';
+    statusLine.style.display = trimmedStatus ? 'block' : 'none';
   }
 
   async function syncHideTaggedFilterLayer() {
@@ -585,7 +1069,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
 
   function commitElements(selection) {
     if (!selection?.length) return false;
-    const system = systemInput.value.trim();
+    const system = systemInput.value.trim().slice(0, MAX_TAG_LENGTH);
     if (!prefix.trim() && !system) {
       statusText = 'Enter a fixed prefix or a system tag.';
       syncUi();
@@ -621,6 +1105,12 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }) : {valid: true, assignments: [], nextSequence: currentSeq};
     if (!result.valid) {
       statusText = result.error;
+      syncUi();
+      return false;
+    }
+    const overLimit = result.assignments.find((a) => String(a.elementTag || '').length > MAX_TAG_LENGTH);
+    if (overLimit) {
+      statusText = `Tag "${overLimit.elementTag}" exceeds ${MAX_TAG_LENGTH}-character limit (${overLimit.elementTag.length}/${MAX_TAG_LENGTH}).`;
       syncUi();
       return false;
     }
@@ -956,8 +1446,17 @@ export function initTaggingAuxBar(ctx, dom, api) {
   }
 
   // Input handlers
-  systemInput.addEventListener('input', syncUi);
+  systemInput.addEventListener('input', () => {
+    if (systemInput.value.length > MAX_TAG_LENGTH) {
+      systemInput.value = systemInput.value.slice(0, MAX_TAG_LENGTH);
+    }
+    syncUi();
+  });
   prefixInput.addEventListener('input', () => {
+    const maxPrefixLen = Math.max(1, MAX_TAG_LENGTH - digits);
+    if (prefixInput.value.length > maxPrefixLen) {
+      prefixInput.value = prefixInput.value.slice(0, maxPrefixLen);
+    }
     prefix = prefixInput.value;
     if (!prefix.trim()) {
       // Switching to system-only mode must not reset the unique-tag counter.
@@ -983,22 +1482,24 @@ export function initTaggingAuxBar(ctx, dom, api) {
   });
   digitsSelect.addEventListener('change', () => {
     digits = Math.max(1, Math.min(6, Number.parseInt(digitsSelect.value, 10) || 2));
+    const maxPrefixLen = Math.max(1, MAX_TAG_LENGTH - digits);
+    prefixInput.maxLength = maxPrefixLen;
+    if (prefix.length > maxPrefixLen) {
+      prefix = prefix.slice(0, maxPrefixLen);
+      prefixInput.value = prefix;
+    }
     savePattern({ prefix, start: currentSeq, digits });
     syncUi();
   });
-  btnClickMode.addEventListener('click', () => {
-    clickToTagActive = !clickToTagActive;
-    statusText = clickToTagActive
-      ? 'Click-to-Tag ON — click elements in 3D one by one to tag sequentially.'
-      : 'Click-to-Tag OFF — select elements and click Tag Selected.';
+  chkClickMode.addEventListener('change', () => {
+    clickToTagActive = Boolean(chkClickMode.checked);
+    statusText = '';
     syncUi();
   });
-  btnLabelsToggle.addEventListener('click', async () => {
-    const next = !ctx.isFloatingLabelsActive;
+  chkLabelsToggle.addEventListener('change', async () => {
+    const next = Boolean(chkLabelsToggle.checked);
     await api.setFloatingLabelsActive?.(next);
-    statusText = next
-      ? 'Floating 3D tag labels shown.'
-      : 'Floating 3D tag labels hidden (elements remain visible).';
+    statusText = '';
     syncUi();
   });
   btnTagSelected.addEventListener('click', async () => {
@@ -1097,9 +1598,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     open({ clickMode = false } = {}) {
       isOpen = true;
       clickToTagActive = clickMode;
-      statusText = clickToTagActive
-        ? 'Click-to-Tag ON — click elements in 3D one by one to tag sequentially.'
-        : 'Select elements in 3D and click Tag Selected.';
+      statusText = '';
       syncUi();
       prefixInput.focus();
       prefixInput.select();
@@ -1138,17 +1637,18 @@ export function initTaggingAuxBar(ctx, dom, api) {
     getPattern: () => ({ prefix, start: currentSeq, digits }),
     applyPattern(nextPattern) {
       if (!nextPattern) return;
+      if (Number.isFinite(Number(nextPattern.digits))) {
+        digits = Math.max(1, Math.min(6, Number.parseInt(nextPattern.digits, 10) || 2));
+        digitsSelect.value = String(digits);
+      }
       if (typeof nextPattern.prefix === 'string' && nextPattern.prefix.trim()) {
-        prefix = nextPattern.prefix;
+        const maxPrefixLen = Math.max(1, MAX_TAG_LENGTH - digits);
+        prefix = nextPattern.prefix.slice(0, maxPrefixLen);
         prefixInput.value = prefix;
       }
       if (Number.isFinite(Number(nextPattern.start))) {
         currentSeq = Math.max(1, Number.parseInt(nextPattern.start, 10) || 1);
         startInput.value = String(currentSeq);
-      }
-      if (Number.isFinite(Number(nextPattern.digits))) {
-        digits = Math.max(1, Math.min(6, Number.parseInt(nextPattern.digits, 10) || 2));
-        digitsSelect.value = String(digits);
       }
       savePattern({ prefix, start: currentSeq, digits });
       syncUi();
