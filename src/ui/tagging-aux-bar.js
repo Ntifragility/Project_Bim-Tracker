@@ -350,6 +350,13 @@ function ensureTaggingAuxBarStyles() {
   line-height: 1.2;
 }
 
+#tray-tagging-aux-bar .tray-seq-props-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
 #tray-tagging-aux-bar .tray-seq-footer {
   display: flex;
   align-items: center;
@@ -823,6 +830,10 @@ export function initTaggingAuxBar(ctx, dom, api) {
     }
   });
 
+  const propsActions = document.createElement('span');
+  propsActions.className = 'tray-seq-props-actions';
+  propsActions.append(btnApplyBothProps, btnDictUpload);
+
   propsRow.append(
     makePropsField('PLANO:', planoInput),
     makePropsField('REV:', revInput),
@@ -832,8 +843,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
     makePropsField('ESC/ACC:', escAccInput),
     makePropsField('TENSION:', tensionInput),
     makePropsField('MATERIAL:', tipoMaterialInput),
-    btnApplyBothProps,
-    btnDictUpload,
+    propsActions,
     dictFileInput,
     planoDatalist,
     revDatalist,
