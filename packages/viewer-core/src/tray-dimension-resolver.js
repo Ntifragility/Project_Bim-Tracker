@@ -137,8 +137,15 @@ export function isExcludedSourcePset(psetName = "") {
   return upper === CCP_TRAY_SYSTEM_PSET || upper.startsWith("CCP_");
 }
 
-function isBareMeasurement(raw) {
-  return typeof raw === "number" || /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(String(raw).trim());
+// Read the original magnitude before any conversion. Compound feet/inches
+// have no single scalar to reinterpret and remain read-only.
+function sourceScalar(raw) {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== "string") return null;
+  const match = BARE_NUMBER_RE.exec(raw) || EXPLICIT_UNIT_RE.exec(raw);
+  if (!match) return null;
+  const value = Number(match[1].replace(",", "."));
+  return Number.isFinite(value) ? value : null;
 }
 
 /**
@@ -671,6 +678,7 @@ export function resolveAutoTrayDimension(record, dimension = "width", { projectL
       valueM: cleanSuggested.valueM,
       unit: dimension === "length" ? "m" : "mm",
       sourceUnit: cleanSuggested.unit,
+      canSetUnit: sourceScalar(cleanSuggested.entry.values[0]?.raw) !== null,
       displayValue: formatResolvedDimensionDisplay(cleanSuggested.valueMm, dimension),
       rawDisplay: cleanSuggested.rawDisplay,
       chosenRef: cleanSuggested.ref,
@@ -693,7 +701,7 @@ export function resolveAutoTrayDimension(record, dimension = "width", { projectL
       unit: "unknown",
       sourceUnit: "unknown",
       displayValue: "",
-      canSetUnit: isBareMeasurement(unknownCandidate.entry.values[0]?.raw),
+      canSetUnit: sourceScalar(unknownCandidate.entry.values[0]?.raw) !== null,
       rawDisplay: unknownCandidate.rawDisplay,
       chosenRef: unknownCandidate.ref,
       chosenRefKey: unknownCandidate.refKey,
@@ -818,15 +826,18 @@ export function resolveTrayDimension(record, dimension = "width", mappingRef = A
     };
   }
 
-  // Only bare numeric inputs qualify. Never replace a written unit or a known IFC unit.
-  const raw = match.entry.values[0]?.raw;
-  const numeric = isBareMeasurement(raw);
-  if (match.unitStatus === "unknown" && numeric && normRef.fallbackUnit) {
-    const parsed = parseNativeEntryMeasurement({ ...match.entry, unit: normRef.fallbackUnit });
+  const scalar = sourceScalar(match.entry.values[0]?.raw);
+  const canSetUnit = scalar !== null;
+  if (canSetUnit && normRef.fallbackUnit) {
+    const parsed = parseNativeEntryMeasurement({
+      ...match.entry,
+      values: [{ raw: scalar }],
+      unit: normRef.fallbackUnit,
+    });
     if (parsed.unitStatus === "ok") {
       return {
         ...parsed, status: "ok", mode: "property", dimension, sourceKind: "property",
-        sourceUnit: parsed.unit, fallbackUnit: parsed.unit, unit: dimension === "length" ? "m" : "mm",
+        canSetUnit, sourceUnit: parsed.unit, fallbackUnit: parsed.unit, unit: dimension === "length" ? "m" : "mm",
         displayValue: formatResolvedDimensionDisplay(parsed.valueMm, dimension),
         chosenRef: match.ref, chosenRefKey: targetKey, chosenLabel: match.label, warning: null,
       };
@@ -843,7 +854,7 @@ export function resolveTrayDimension(record, dimension = "width", mappingRef = A
       unit: "unknown",
       sourceUnit: "unknown",
       displayValue: "",
-      canSetUnit: numeric,
+      canSetUnit,
       rawDisplay: match.rawDisplay,
       chosenRef: match.ref,
       chosenRefKey: match.refKey,
@@ -861,6 +872,7 @@ export function resolveTrayDimension(record, dimension = "width", mappingRef = A
     valueM: match.valueM,
     unit: dimension === "length" ? "m" : "mm",
     sourceUnit: match.unit,
+    canSetUnit,
     displayValue: formatResolvedDimensionDisplay(match.valueMm, dimension),
     rawDisplay: match.rawDisplay,
     chosenRef: match.ref,

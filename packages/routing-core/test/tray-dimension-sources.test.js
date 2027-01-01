@@ -1,3 +1,4 @@
+import vector from '../../../spec/vectors/viewer/tray-source-units.json' with { type: 'json' };
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -520,9 +521,9 @@ describe('Cable Tray Width and Length Dimension Sources', () => {
   });
 });
 
-it('bulk source units affect only unresolved numbers and survive serialization', () => {
-  const rows = [3000, '76', '3000 mm', '3000 m', 3].map((value, i) => makeRecord({
-    localId: i + 1, globalId: 'g' + i, projectLengthUnit: i === 4 ? 'METRE' : '',
+it('bulk source units override detected and written units and survive serialization', () => {
+  const rows = vector.raw.map((value, i) => makeRecord({
+    localId: i + 1, globalId: 'g' + i, projectLengthUnit: vector.projectUnit[i],
     rawItem: makeRawItem({ instancePsets: [{ name: 'Dimensions', props: [
       { name: 'Length', value }, { name: 'Width', value: 0.9 },
     ] }] }),
@@ -530,19 +531,37 @@ it('bulk source units affect only unresolved numbers and survive serialization',
   const map = new Map();
   const summary = dim => summarizeSelectionDimensions(rows, dim, map);
   const output = r => resolveTrayElementDimensionsForOutput(r, map.get(r.key));
-  assert.deepEqual(rows.map(r => output(r).longitudM), ['', '', 3, 3000, 3]);
-  assert.equal(applyDimensionUnit(map, summary('length'), 'mm'), 2);
-  assert.equal(applyDimensionUnit(map, summary('width'), 'm'), 4);
-  assert.deepEqual(rows.map(r => output(r).longitudM), [3, 0.076, 3, 3000, 3]);
+  assert.deepEqual(rows.map(r => output(r).longitudM), vector.detectedM);
+  assert.equal(applyDimensionUnit(map, summary('length'), 'mm'), 5);
+  assert.equal(applyDimensionUnit(map, summary('width'), 'm'), 5);
+  assert.deepEqual(rows.map(r => output(r).longitudM), vector.overrideMmToM);
   assert.deepEqual(rows.map(r => output(r).anchoMm), [900, 900, 900, 900, 900]);
-  assert.equal(map.has(rows[4].key), false);
+  assert.equal(map.get(rows[4].key).length.fallbackUnit, 'mm');
   const saved = serializeModelDimensionSources({modelId: 'm1', mappingsMap: map});
   assert.equal(saved.mappings['gid:g0'].length.fallbackUnit, 'mm');
   assert.equal(saved.mappings['gid:g0'].width.fallbackUnit, 'm');
-  // Source metadata wins even when a previously unitless value acquires units.
-  assert.equal(resolveTrayElementDimensionsForOutput(rows[3], map.get(rows[0].key)).longitudM, 3000);
-  assert.equal(resolveTrayElementDimensionsForOutput(rows[4], map.get(rows[0].key)).longitudM, 3);
   applyDimensionUnit(map, summary('length'), '');
-  assert.equal(output(rows[0]).longitudM, '');
+  assert.deepEqual(rows.map(r => output(r).longitudM), vector.detectedM);
   assert.equal(output(rows[0]).anchoMm, 900);
+});
+
+it('keeps distinct property references and skips missing properties during a bulk unit change', () => {
+  const rows = ['Length', 'Tray Length', null].map((propertyName, i) => ({
+    modelId: 'm', localId: i + 1, key: 'm:' + (i + 1),
+    nativeProperties: propertyName ? [{
+      psetName: 'Dimensions', propertyName, origin: 'instance',
+      ifcValueType: 'IFCLENGTHMEASURE', unit: 'METRE', values: [{raw: 76}],
+    }] : [],
+  }));
+  const map = new Map();
+  const summary = () => summarizeSelectionDimensions(rows, 'length', map);
+  const values = () => rows.map(r => resolveTrayElementDimensionsForOutput(r, map.get(r.key)).longitudM);
+  assert.deepEqual(values(), [76, 76, '']);
+  assert.equal(applyDimensionUnit(map, summary(), 'mm'), 2);
+  assert.deepEqual(values(), [0.076, 0.076, '']);
+  assert.equal(map.get('m:1').length.propertyName, 'Length');
+  assert.equal(map.get('m:2').length.propertyName, 'Tray Length');
+  assert.equal(map.has('m:3'), false);
+  assert.equal(applyDimensionUnit(map, summary(), ''), 2);
+  assert.deepEqual(values(), [76, 76, '']);
 });
