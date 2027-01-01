@@ -66,7 +66,7 @@ function ensureTaggingAuxBarStyles() {
   z-index: 120;
   display: none;
   flex-direction: column;
-  width: min(620px, calc(100vw - 24px));
+  width: min(775px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
   overflow: hidden;
@@ -719,7 +719,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   planoInput.id = 'tray-seq-prop-plano';
   planoInput.type = 'text';
   planoInput.className = 'tray-seq-props-input';
-  planoInput.style.width = '88px';
+  planoInput.style.width = '176px';
   planoInput.setAttribute('list', planoListId);
   planoInput.placeholder = 'e.g. E-301';
   planoInput.title = 'PLANO (IFC Property)';
