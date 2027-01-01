@@ -124,7 +124,7 @@ export function cleanDecimal(value, maxDecimals = 6) {
 
 export function mmToMetres(mm) {
   if (mm === null || mm === undefined || !Number.isFinite(Number(mm))) return null;
-  return cleanDecimal(Number(mm) / 1000, 6);
+  return cleanDecimal(Number(mm) / 1000, 9);
 }
 
 export function mmToMillimetres(mm) {
@@ -640,13 +640,21 @@ export function discoverDimensionCandidates(record, dimension = "width", { proje
 /**
  * Formats a resolved dimension value for sidebar display in its canonical unit:
  * - width -> mm (e.g. "300 mm", "76 mm")
- * - length -> m (e.g. "3.04 m", "0.076 m")
+ * - length -> m (e.g. "3.04 m", "0.08 m")
  */
+const lengthDisplay = new Intl.NumberFormat("en-US", {
+  useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 2,
+});
+
+export function formatTrayMetres(value) {
+  return Number.isFinite(value) ? lengthDisplay.format(value) : "";
+}
+
 export function formatResolvedDimensionDisplay(valueMm, dimension = "width") {
   if (valueMm === null || valueMm === undefined || !Number.isFinite(Number(valueMm))) return "";
   if (dimension === "length") {
     const m = mmToMetres(valueMm);
-    return `${m} m`;
+    return `${formatTrayMetres(m)} m`;
   }
   const mm = mmToMillimetres(valueMm);
   return `${mm} mm`;

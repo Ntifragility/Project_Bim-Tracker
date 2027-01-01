@@ -145,6 +145,7 @@ export {
   parseLinearUnitToken,
   parseNativeEntryMeasurement,
   discoverDimensionCandidates,
+  formatTrayMetres,
   formatResolvedDimensionDisplay,
   resolveAutoTrayDimension,
   resolveTrayDimension,

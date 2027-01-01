@@ -1,3 +1,4 @@
+import { trayAxis, trayLengthSummary } from '../tagging/tray-query-dimensions.js';
 import { createFamilyPanel } from './family-panel.js';
 // src/ui/tag-finder-panel.js
 // Revizto / Navisworks-style Buscador de TAGs + Classification Tree Map for Cable Tray Viewer.
@@ -592,7 +593,12 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
   function renderCascadingControls(cascadingResult) {
     cleanupRowDrags();
     const isHostedMode = Boolean(hostPane);
-    const catalog = ctx.engine?.modelIndex?.getCustomFieldCatalog?.({ visibleOnly: !includeHidden.checked }) || [];
+    const catalog = [...(ctx.engine?.modelIndex?.getCustomFieldCatalog?.({ visibleOnly: !includeHidden.checked }) || [])];
+    if (api.resolveTrayElementDimensions) {
+      for (const property of ['Width', 'Length']) {
+        catalog.push({namespace:'engineering', origin:'effective', category:'CCP_TRAY_SYSTEM', property});
+      }
+    }
     cascadingRowsBox.innerHTML = '';
 
     const atMaxRows = cascadingRows.length >= MAX_FIND_TAGS_ROWS;
@@ -699,7 +705,8 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
         for (const item of group.items) {
           const o = document.createElement('option');
           o.value = item.fieldId;
-          o.textContent = item.label;
+          const axis = trayAxis({ category: group.name, property: item.property });
+          o.textContent = item.label + (axis === 'Length' ? ' (m)' : axis === 'Width' ? ' (mm)' : '');
           fullLabelById.set(item.fieldId, item.fullLabel);
           og.appendChild(o);
         }
@@ -1080,6 +1087,12 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
       searchTableWrap.appendChild(more);
     }
 
+    if (lastMatchedRecords && activeColumns.some(col => trayAxis(col.field) === 'Length')) {
+      const summary = document.createElement('div');
+      summary.style.cssText = 'padding:5px 6px;font-size:11px;font-weight:600;';
+      summary.textContent = trayLengthSummary(lastMatchedRecords);
+      listEl.appendChild(summary);
+    }
     listEl.appendChild(searchTableWrap);
     recomputeSearchColumnLayout();
   }
@@ -1184,6 +1197,10 @@ export function initTagFinderPanel(ctx, dom, api, { rightSidebarHost = null } = 
         lastResetNotice = '';
       }
       activeColumns = deriveFindTagsColumns(cascadingResult.normalizedRows || cascadingRows);
+      for (const col of activeColumns) {
+        const axis = trayAxis(col.field);
+        if (axis) col.label += axis === 'Length' ? ' (m)' : ' (mm)';
+      }
       renderCascadingControls(cascadingResult);
     }
 

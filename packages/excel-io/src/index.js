@@ -148,6 +148,14 @@ export function buildTrayScheduleWorkbook(rows = [], detailRows = []) {
   if (Array.isArray(detailRows) && detailRows.length > 0) {
     const wsDetail = XLSX.utils.json_to_sheet(detailRows);
     const detailKeys = Object.keys(detailRows[0] || {});
+    const lengthColumn = detailKeys.indexOf("LONGITUD");
+    if (lengthColumn >= 0) {
+      const col = XLSX.utils.encode_col(lengthColumn);
+      for (let row = 2; row <= detailRows.length + 1; row++) {
+        const cell = wsDetail[col + row];
+        if (cell?.t === "n") cell.z = "0.00";
+      }
+    }
     if (detailKeys.length > 0) {
       const lastCol = XLSX.utils.encode_col(detailKeys.length - 1);
       wsDetail["!autofilter"] = { ref: `A1:${lastCol}${detailRows.length + 1}` };
