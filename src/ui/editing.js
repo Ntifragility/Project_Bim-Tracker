@@ -1,3 +1,4 @@
+import { collectTrayDimensions } from '../ifc/tray-dimensions.js';
 // Safe IFC editing for the tray viewer.
 //
 // Owns the metadata row builder, staged property/color edits and the unified
@@ -136,7 +137,7 @@ export function initEditing(ctx, dom, api) {
   }
 
   // Local export wrapper: validates, then delegates to `src/ui/unified-export.js`.
-  function exportUnifiedIfcLocal() {
+  async function exportUnifiedIfcLocal() {
     if (ctx.loadedModels.length === 0) {
       alert('No loaded IFC models to export.');
       return;
@@ -160,11 +161,12 @@ export function initEditing(ctx, dom, api) {
       loadedModels: ctx.loadedModels,
       pendingIfcPropertyEdits: ctx.pendingIfcPropertyEdits,
       pendingIfcColorEdits: ctx.pendingIfcColorEdits,
+      dimensionRows: await collectTrayDimensions(ctx, api),
       tagAssignments: ctx.tagAssignments,
     });
 
     if (exportedModels === 0) {
-      const msg = 'No staged property edits, colors, or tag assignments to export.';
+      const msg = skippedCount ? 'IFC export could not apply all changes. Check dimension sources and model data.' : 'No pending changes to export.';
       renderPendingIfcEdits(msg);
       api.updateTagAssignmentUi?.(msg, 'warning');
       alert(msg);
@@ -172,7 +174,7 @@ export function initEditing(ctx, dom, api) {
     }
 
     const details = [];
-    if (appliedEditsCount > 0) details.push(`${appliedEditsCount} property/color edit(s)`);
+    if (appliedEditsCount > 0) details.push(`${appliedEditsCount} property/color/dimension edit(s)`);
     if (appliedTagsCount > 0) details.push(`${appliedTagsCount} tag assignment(s)`);
     const summaryMsg = `Successfully exported ${details.join(' and ')} across ${exportedModels} new IFC file(s)${skippedCount ? ` (${skippedCount} skipped)` : ''}.`;
 

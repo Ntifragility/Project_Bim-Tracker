@@ -1,3 +1,4 @@
+import { collectTrayDimensions } from '../ifc/tray-dimensions.js';
 // Right-click context menu service for the tray viewer.
 //
 // Owns the single canonical `#viewer-context-menu` surface (focus, hide,
@@ -300,6 +301,7 @@ export function initContextMenu(ctx, dom, api) {
           loadedModels: ctx.loadedModels || [],
           pendingIfcPropertyEdits: ctx.pendingIfcPropertyEdits || new Map(),
           pendingIfcColorEdits: ctx.pendingIfcColorEdits || new Map(),
+          dimensionRows: await collectTrayDimensions(ctx, api, selection),
           tagAssignments: ctx.tagAssignments || new Map(),
           includeStagedEdits: true,
         });
