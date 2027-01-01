@@ -393,7 +393,7 @@ export function createTrayRibbonDef(ctx) {
                   tooltip: 'Open Auxiliary Sequential Tagging Bar to tag elements on click or in batch',
                   run: () => {
                     if (api.taggingAuxBar) {
-                      api.taggingAuxBar.open({ clickMode: true });
+                      api.taggingAuxBar.open();
                     } else if (dom.btnAssignTag) {
                       dom.btnAssignTag.click();
                     }

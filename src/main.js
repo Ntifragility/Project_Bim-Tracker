@@ -178,7 +178,7 @@ export async function initApp() {
   chrome.wireChromeControls();
 
   await appearance.refreshTaggedTrayHighlights();
-  await appearance.setFloatingLabelsActive(ctx.isFloatingLabelsActive);
+  await appearance.restoreFloatingLabels();
 
   // Initialize Excel-IFC WebSocket bridge linkage (frozen per ARCHITECTURE §5).
   initExcelBridge(components, world);

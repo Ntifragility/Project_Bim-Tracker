@@ -5,6 +5,7 @@
 // Extracted verbatim from `src/main.js` (behaviour unchanged per R1); cross-
 // panel refreshes arrive through the shared `api` object.
 
+import { createViewerPreferences } from 'ribbon-chrome';
 import * as THREE from 'three';
 import { TagLabelManager } from '../tag-label-manager.js';
 import { normalizeHexColor } from './helpers.js';
@@ -186,9 +187,21 @@ export function initAppearance(ctx, dom, api) {
     await ctx.tagLabelManager.refreshLabels(api.getEffectiveTaggedElements(), ctx.loadedModels);
   }
 
-  async function setFloatingLabelsActive(active) {
+  const preferences = createViewerPreferences({
+    app: 'cable-tray',
+    getUserId: () => api.supabaseSync?.getSession?.()?.user?.id,
+  });
+
+  function restoreFloatingLabels() {
+    return setFloatingLabelsActive(preferences.get('appearance', 'floatingLabels', false), { restore: true });
+  }
+
+  async function setFloatingLabelsActive(active, { restore = false } = {}) {
     ctx.isFloatingLabelsActive = Boolean(active);
-    api.syncUserPreferencesToDb?.();
+    if (!restore) {
+      preferences.set('appearance', 'floatingLabels', ctx.isFloatingLabelsActive);
+      api.syncUserPreferencesToDb?.();
+    }
     if (dom.toggleFloatingLabels) dom.toggleFloatingLabels.checked = ctx.isFloatingLabelsActive;
     if (dom.toggleFloatingLabelsSidebar) dom.toggleFloatingLabelsSidebar.checked = ctx.isFloatingLabelsActive;
     if (!ctx.tagLabelManager) return;
@@ -293,6 +306,7 @@ export function initAppearance(ctx, dom, api) {
   api.refreshTaggedTrayHighlights = refreshTaggedTrayHighlights;
   api.updateTaggedElementsHighlight = refreshTaggedTrayHighlights;
   api.setTaggedHighlightActive = setTaggedHighlightActive;
+  api.restoreFloatingLabels = restoreFloatingLabels;
   api.setFloatingLabelsActive = setFloatingLabelsActive;
   api.refreshFloatingLabels = refreshFloatingLabels;
   api.updateFloatingTagLabels = refreshFloatingLabels;
@@ -306,6 +320,7 @@ export function initAppearance(ctx, dom, api) {
     applyContinuityGroupHighlights,
     refreshTaggedTrayHighlights,
     setTaggedHighlightActive,
+    restoreFloatingLabels,
     setFloatingLabelsActive,
     refreshFloatingLabels,
     initTagLabelManager,

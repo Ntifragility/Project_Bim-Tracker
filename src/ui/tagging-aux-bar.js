@@ -1611,7 +1611,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   }
 
   const barApi = {
-    open({ clickMode = false } = {}) {
+    open({ clickMode = clickToTagActive } = {}) {
       isOpen = true;
       clickToTagActive = clickMode;
       statusText = '';
