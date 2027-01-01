@@ -1,3 +1,4 @@
+import { projectTrayQuery } from '../tagging/tray-query-dimensions.js';
 import { bindPickingPolicy } from './picking-policy.js';
 // Viewer chrome for the tray viewer.
 //
@@ -482,6 +483,8 @@ export function initViewerChrome(ctx, dom, api) {
 
     // Navisworks Selection Tree (Right-docked opposite Properties) + Find Items + Select Same
     if (dom.container && ctx.engine?.modelIndex) {
+      ctx.engine.modelIndex.setQueryProjection?.((records, rows) =>
+        projectTrayQuery(records, rows, api.resolveTrayElementDimensions, ctx.dimensionSourceMappings));
       const projected = new Set();
       ctx.tagAssignments.onChange = () => {
         ctx.engine.modelIndex.refreshOverlayProperties();

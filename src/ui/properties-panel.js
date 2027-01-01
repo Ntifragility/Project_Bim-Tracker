@@ -110,6 +110,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       });
       dimStorage.saveModelMappings(payload);
     }
+    api.tagFinder?.refresh?.();
   }
 
   async function locateDimensionElements(keys = [], reason = 'skipped') {
@@ -253,6 +254,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       );
     }
     refreshSelectedPropertiesTag();
+    api.tagFinder?.refresh?.();
     return { restoredCount: result.restoredEntries.length, missingCount };
   }
 

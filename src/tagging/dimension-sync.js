@@ -1,4 +1,4 @@
-import { resolveTrayElementDimensionsForOutput } from 'viewer-core';
+import { formatTrayMetres, resolveTrayElementDimensionsForOutput } from 'viewer-core';
 import { registryDimensions } from 'supabase-io';
 import { applyDimensionSourceMapping } from './dimension-source-store.js';
 
@@ -24,7 +24,7 @@ export function dimensionSnapshot(record, mapping) {
 export function dimensionLabel(axis, d) {
   if (!d) return '';
   const ref = d.source;
-  return [d.value == null ? 'Unresolved' : d.value + (axis === 'width' ? ' mm' : ' m'),
+  return [d.value == null ? 'Unresolved' : axis === 'width' ? d.value + ' mm' : formatTrayMetres(d.value) + ' m',
     d.mode === 'auto' ? 'Auto' : '', ref && [ref.psetName, ref.propertyName, ref.origin,
       ref.isQuantity ? 'quantity' : 'property', ref.occurrenceIndex + 1].join(' / '),
     d.sourceUnit, d.fallbackUnit && 'manual ' + d.fallbackUnit].filter(Boolean).join(' · ');

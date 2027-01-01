@@ -81,6 +81,13 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
   let savedSets = [];
   let cascadingCacheRev = -1;
   const cascadingCache = new Map();
+  // A domain can project live measurements without mutating indexed records.
+  let queryProjection = null;
+  function setQueryProjection(fn) {
+    queryProjection = fn;
+    cascadingCache.clear();
+  }
+
   let overlayProvider = null; // optional (modelId, localId, record) => extraProps
   let generationCounter = 0;
   let indexRevision = 0;
@@ -504,7 +511,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
   function findItems({ scopeKeys = null, rules = [], toleranceMm = 1.0, matchCase = false, visibleOnly = true } = {}) {
     const records = getRecords({ visibleOnly });
     return evaluateFindItemsQuery({
-      records,
+      records: queryProjection?.(records, rules) ?? records,
       scopeKeys,
       rules,
       toleranceMm,
@@ -744,7 +751,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     if (setDef.kind === "search") {
       const def = setDef.definition || setDef;
       const matched = evaluateFindItemsQuery({
-        records,
+        records: queryProjection?.(records, def.rules || []) ?? records,
         scopeKeys: def.scopeKeys ?? null,
         rules: def.rules || [],
         toleranceMm: def.toleranceMm ?? 1.0,
@@ -771,8 +778,11 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
 
   function getCascadingFilterResult({ freeText = "", rows = [], maxOptions = 250, visibleOnly = true, isItemVisible } = {}) {
     // Item visibility may change independently of the property index revision.
-    if (visibleOnly && isItemVisible) {
-      const records = getRecords({ visibleOnly }).filter(r => isItemVisible(r.modelId, Number(r.localId)));
+    const base = queryProjection ? getRecords({ visibleOnly }) : null;
+    const projected = base && queryProjection(base, rows);
+    if ((visibleOnly && isItemVisible) || projected !== base) {
+      let records = projected || getRecords({ visibleOnly });
+      if (visibleOnly && isItemVisible) records = records.filter(r => isItemVisible(r.modelId, Number(r.localId)));
       return { ...evaluateCascadingFilter({ records, freeText, rows, maxOptions }), revision: indexRevision };
     }
     const cacheKey = JSON.stringify({ freeText, rows, maxOptions, visibleOnly });
@@ -784,7 +794,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
       cascadingCache.clear();
     }
     const res = evaluateCascadingFilter({
-      records: getRecords({ visibleOnly }),
+      records: base || getRecords({ visibleOnly }),
       freeText,
       rows,
       maxOptions,
@@ -905,6 +915,7 @@ export function createModelPropertyIndex({ fragments = null } = {}) {
     removeModel,
     setModelVisibility,
     setModelDisplayName,
+    setQueryProjection,
     setOverlayPropertiesProvider,
     refreshOverlayProperties,
     syncFromFragments,
