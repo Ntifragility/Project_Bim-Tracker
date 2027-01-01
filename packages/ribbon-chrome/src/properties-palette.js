@@ -423,9 +423,13 @@ export function createPropertiesPalette(container, options = {}) {
               ' editable · ' + manual.length + ' manual. Auto restores detected units.';
             select.setAttribute('aria-label', description);
             const placeholders = { mixed: 'Varies', missing: '—', unknown: 'Unit?' };
-            const supported = ['mm', 'cm', 'm', 'ft', 'in'];
+            const supported = ['mm', 'cm', 'm'];
             const choices = [...supported];
-            if (!choices.includes(current)) choices.unshift(current);
+            if (!choices.includes(current)) {
+              choices.unshift(current);
+              // Preserve imported source units without offering them as overrides.
+              if (!placeholders[current]) placeholders[current] = 'Other';
+            }
             for (const unit of ['', ...choices]) {
               const option = doc.createElement('option');
               option.value = unit;

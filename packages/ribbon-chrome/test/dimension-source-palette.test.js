@@ -138,6 +138,10 @@ describe('Properties Palette read-only Width & Length dimension source controls'
     const widthRow = container.querySelector('[data-param-name="Width"]');
     const lengthRow = container.querySelector('[data-param-name="Length"]');
     assert.ok(widthRow && lengthRow);
+    for (const row of [widthRow, lengthRow]) {
+      const units = row.querySelectorAll('option').filter(o => !o.disabled && o.value);
+      assert.deepEqual(units.map(o => o.value), ['mm', 'cm', 'm']);
+    }
     assert.equal(widthRow.querySelector('select').value, 'mm');
     assert.equal(lengthRow.querySelector('select').value, 'mixed');
     assert.equal(widthRow.querySelector('input[type="text"]'), null, 'Width must not accept manually typed text');
