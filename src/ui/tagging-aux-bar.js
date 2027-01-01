@@ -298,6 +298,24 @@ function ensureTaggingAuxBarStyles() {
   color: #0369a1;
 }
 
+#tray-tagging-aux-bar .tray-seq-btn--toggle {
+  font-weight: 600;
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+
+#tray-tagging-aux-bar .tray-seq-btn--toggle[data-active="true"] {
+  background: #16a34a;
+  border-color: #15803d;
+  color: #ffffff;
+}
+
+#tray-tagging-aux-bar .tray-seq-btn--toggle[data-active="true"]:hover:not(:disabled) {
+  background: #15803d;
+  border-color: #166534;
+}
+
 #tray-tagging-aux-bar .tray-seq-btn--primary {
   background: #0284c7;
   border-color: #0284c7;
@@ -635,16 +653,12 @@ export function initTaggingAuxBar(ctx, dom, api) {
   const actionsRight = document.createElement('div');
   actionsRight.className = 'tray-seq-actions-right';
 
-  const chkClickMode = document.createElement('input');
-  chkClickMode.id = 'tray-sequential-click-mode';
-  chkClickMode.type = 'checkbox';
-  const lblClickMode = document.createElement('label');
-  lblClickMode.className = 'tray-seq-check';
-  lblClickMode.htmlFor = chkClickMode.id;
-  lblClickMode.title = 'Click elements in 3D one by one to tag sequentially';
-  const lblClickModeText = document.createElement('span');
-  lblClickModeText.textContent = 'Click to tag';
-  lblClickMode.append(chkClickMode, lblClickModeText);
+  const btnClickMode = document.createElement('button');
+  btnClickMode.id = 'tray-sequential-click-mode';
+  btnClickMode.type = 'button';
+  btnClickMode.className = 'tray-seq-btn tray-seq-btn--toggle';
+  btnClickMode.title = 'Toggle Click-to-Tag mode (ON: click elements in 3D to tag; OFF: click freely without tagging)';
+  btnClickMode.setAttribute('aria-pressed', 'false');
 
   const chkLabelsToggle = document.createElement('input');
   chkLabelsToggle.id = 'tray-sequential-labels-toggle';
@@ -685,7 +699,7 @@ export function initTaggingAuxBar(ctx, dom, api) {
   btnTagSelected.type = 'button';
   btnTagSelected.className = 'tray-seq-btn tray-seq-btn--primary';
 
-  actionsLeft.append(lblClickMode, lblLabelsToggle, btnPropsToggle, btnFindTags);
+  actionsLeft.append(btnClickMode, lblLabelsToggle, btnPropsToggle, btnFindTags);
   actionsRight.append(btnUndo, btnClearSelected, btnTagSelected);
   actionsRow.append(actionsLeft, actionsRight);
 
@@ -948,7 +962,9 @@ export function initTaggingAuxBar(ctx, dom, api) {
       : previewText;
     nextPreview.dataset.state = previewTooLong ? 'error' : hasPrefix ? 'ready' : 'muted';
 
-    chkClickMode.checked = clickToTagActive;
+    btnClickMode.textContent = clickToTagActive ? 'Click: ON' : 'Click: OFF';
+    btnClickMode.dataset.active = clickToTagActive ? 'true' : 'false';
+    btnClickMode.setAttribute('aria-pressed', clickToTagActive ? 'true' : 'false');
     chkLabelsToggle.checked = Boolean(ctx.isFloatingLabelsActive);
 
     const selCount = getSelectedCount();
@@ -1491,8 +1507,8 @@ export function initTaggingAuxBar(ctx, dom, api) {
     savePattern({ prefix, start: currentSeq, digits });
     syncUi();
   });
-  chkClickMode.addEventListener('change', () => {
-    clickToTagActive = Boolean(chkClickMode.checked);
+  btnClickMode.addEventListener('click', () => {
+    clickToTagActive = !clickToTagActive;
     statusText = '';
     syncUi();
   });

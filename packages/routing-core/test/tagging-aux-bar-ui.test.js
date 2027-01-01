@@ -270,13 +270,16 @@ test('Sequential Tagging toolbar layout, labels, preview, selection counts, chec
   assert.equal(api.getEffectiveElementRecord('M', 1).elementTag, '');
   assert.equal(btnClear.textContent, 'Clear (1)');
 
-  // Checkboxes: Click to tag and Labels
-  const chkClick = byIdNode('tray-sequential-click-mode');
+  // Click: ON/OFF toggle button and Labels checkbox
+  const btnClick = byIdNode('tray-sequential-click-mode');
   const chkLabels = byIdNode('tray-sequential-labels-toggle');
-  assert.equal(chkClick.checked, true);
-  chkClick.checked = false;
-  chkClick.change();
+  assert.equal(btnClick.tagName, 'BUTTON');
+  assert.equal(btnClick.textContent, 'Click: ON');
+  assert.equal(btnClick.getAttribute('aria-pressed'), 'true');
+  btnClick.click();
   assert.equal(bar.isClickToTagActive(), false);
+  assert.equal(btnClick.textContent, 'Click: OFF');
+  assert.equal(btnClick.getAttribute('aria-pressed'), 'false');
 
   assert.equal(chkLabels.checked, false);
   chkLabels.checked = true;
