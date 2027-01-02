@@ -212,7 +212,8 @@ export function initPropertiesPanel(ctx, dom, api) {
     const modelId = modelEntry.model.modelId || modelEntry.model.uuid || modelEntry.uuid;
     const byteLength = Number(modelEntry.byteLength || modelEntry.sourceIfcBytes?.byteLength || 0);
     const saved = dimStorage.loadModelMappings(modelEntry.name, byteLength);
-    if (!saved) return { restoredCount: 0, missingCount: 0 };
+    const embedded = modelEntry.ifcDimensionSources;
+    if (!saved && !embedded?.size) return { restoredCount: 0, missingCount: 0 };
 
     const allRecords = ctx.engine?.modelIndex?.getRecords?.({ visibleOnly: false }) || [];
     const recordsByLocalId = new Map();
@@ -226,7 +227,7 @@ export function initPropertiesPanel(ctx, dom, api) {
     }
 
     // If model indexing hasn't populated records yet, queue validation for when indexing finishes
-    if (!fromIndexReady && recordsByLocalId.size === 0) {
+    if (saved && !fromIndexReady && recordsByLocalId.size === 0) {
       pendingValidationModelIds.add(modelId);
       ensureModelIndexValidationListener();
     }
@@ -238,6 +239,7 @@ export function initPropertiesPanel(ctx, dom, api) {
       projectLengthUnit,
     });
     for (const item of result.restoredEntries) {
+      if (fromIndexReady && embedded?.has(item.localId)) continue;
       ctx.dimensionSourceMappings.set(item.key, {
         modelId: item.modelId,
         localId: item.localId,
@@ -245,6 +247,15 @@ export function initPropertiesPanel(ctx, dom, api) {
         ...(item.width ? { width: item.width } : {}),
         ...(item.length ? { length: item.length } : {}),
       });
+    }
+    // Direct IFC relations identify the element even before geometry indexing completes.
+    if (!fromIndexReady && embedded) {
+      for (const [localId, axes] of embedded) {
+        const element = {modelId, localId, globalId: recordsByLocalId.get(localId)?.globalId};
+        for (const [axis, ref] of Object.entries(axes)) {
+          applyDimensionSourceMapping(ctx.dimensionSourceMappings, [element], axis, ref);
+        }
+      }
     }
     const missingCount = result.missingWidthKeys.length + result.missingLengthKeys.length;
     if (missingCount > 0) {
