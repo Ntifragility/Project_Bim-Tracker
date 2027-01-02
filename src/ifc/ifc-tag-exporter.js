@@ -1,3 +1,4 @@
+import { readSourceFields } from './tray-source-fields.js';
 const IFC_GUID_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$';
 
 function randomBytes(length) {
@@ -217,11 +218,15 @@ function extractNamedPropertySets(sourceBytes, filterSetNames = null) {
   return elementSets;
 }
 
-export function extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty = false } = {}) {
+export function extractTraySystemAssignmentsFromIfc(sourceBytes, { includeEmpty = false, dimensionSources } = {}) {
   const elementSets = extractNamedPropertySets(sourceBytes, new Set(['CCP_TRAY_SYSTEM']));
   const assignments = new Map();
   for (const [localId, sets] of elementSets) {
     const system = sets.get('CCP_TRAY_SYSTEM');
+    if (dimensionSources && system) {
+      const embedded = readSourceFields(system.values);
+      if (embedded) dimensionSources.set(localId, embedded);
+    }
     const systemTag = system?.values.get('systemtag')?.value || '';
     const componentIdEntry = system?.values.get('componentid');
     const componentId = componentIdEntry?.value || '';

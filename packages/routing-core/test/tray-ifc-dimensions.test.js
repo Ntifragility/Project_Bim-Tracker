@@ -59,3 +59,45 @@ test('mapping-only edit creates a CCP set without a tag and honors selection sco
   const { bytes } = writeTrayDimensions(new TextEncoder().encode(bare), rows);
   assert.match(properties(bytes, 2), /IFCLENGTHMEASURE\(0\.076\)/);
 });
+
+import fixture from '../../../spec/vectors/viewer/tray-ifc-sources.json' with {type:'json'};
+import { extractTraySystemAssignmentsFromIfc } from '../../../src/ifc/ifc-tag-exporter.js';
+import { resolveTrayElementDimensionsForOutput } from 'viewer-core';
+
+test('IFC alone restores both properties and manual units on a shared set', () => {
+  const rec = {projectLengthUnit:'MILLI_METRE',nativeProperties:['Width','Length'].map(propertyName => ({
+    psetName:"Dimensión's",propertyName,origin:'instance',unit:'mm',
+    values:[{raw:propertyName === 'Length' ? fixture.raw : fixture.width}]
+  }))};
+  const mapping = Object.fromEntries(rec.nativeProperties.map(p => [p.propertyName.toLowerCase(),
+    {...p,mode:'property',fallbackUnit:p.propertyName === 'Length' ? fixture.unit : 'mm'}]));
+  const dimensions = resolveTrayElementDimensionsForOutput(rec,mapping);
+  const {bytes} = writeTrayDimensions(source,[{localId:2,dimensions}]);
+  const restored = new Map();
+  extractTraySystemAssignmentsFromIfc(bytes,{dimensionSources:restored});
+  assert.equal(restored.size,1);
+  assert.equal(restored.get(2).length.fallbackUnit,'m');
+  assert.equal(restored.get(2).width.fallbackUnit,'mm');
+  const reloaded = resolveTrayElementDimensionsForOutput(rec,restored.get(2));
+  assert.equal(reloaded.longitudM,fixture.expectedM);
+  assert.equal(reloaded.anchoMm,fixture.width);
+  assert.equal(writeTrayDimensions(bytes,[{localId:2,dimensions:reloaded}]).applied,0);
+});
+
+test('resetting to Auto replaces a previous manual source in a tagless file', () => {
+  const bare = text(source).replace(/#6=IFCRELDEFINESBYPROPERTIES.*;/, '');
+  const ref = { mode:'property', psetName:'Dimensions', propertyName:'Tray Length',
+    origin:'type', isQuantity:true, occurrenceIndex:2, fallbackUnit:'cm' };
+  const write = (bytes, length) => writeTrayDimensions(bytes,[{localId:2,dimensions:{length}}]).bytes;
+  const manual = write(new TextEncoder().encode(bare), {
+    ...dim(100), mode:'property', chosenRef:ref, fallbackUnit:'cm',
+  });
+  const dimensionSources = new Map();
+  assert.equal(extractTraySystemAssignmentsFromIfc(manual,{dimensionSources}).size,0);
+  assert.deepEqual(dimensionSources.get(2).length,ref);
+  const reset = write(manual,{...dim(100),mode:'auto',sourceUnit:'mm'});
+  dimensionSources.clear();
+  extractTraySystemAssignmentsFromIfc(reset,{dimensionSources});
+  assert.deepEqual(dimensionSources.get(2).length,{mode:'auto'});
+  assert.doesNotMatch(properties(reset,2), /Tray%20Length|manual/);
+});

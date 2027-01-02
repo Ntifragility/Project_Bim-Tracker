@@ -1,3 +1,4 @@
+import { sourceFields } from './tray-source-fields.js';
 import { parseStepGraph, splitTopLevelStepArgs } from './ifc-element-exporter.js';
 import { createIfcGuid } from './ifc-tag-exporter.js';
 import { references } from './safe/step-utils.js';
@@ -5,6 +6,14 @@ import { references } from './safe/step-utils.js';
 export async function collectTrayDimensions(ctx, api, selection = null) {
   if (!api.resolveTrayElementDimensions) return [];
   const items = new Map();
+  for (const entry of ctx.loadedModels || []) {
+    const modelId = entry.model?.modelId || entry.model?.uuid || entry.uuid;
+    for (const localId of entry.ifcDimensionSources?.keys() || []) {
+      if (!selected || selected.get(modelId)?.has(localId)) {
+        items.set(JSON.stringify([modelId, localId]), {modelId, localId});
+      }
+    }
+  }
   const selected = selection && new Map(Object.entries(selection).map(([id, ids]) => [id, new Set(Array.from(ids, Number))]));
   for (const row of [...(api.getAllAnnotatedElements?.() || []), ...(ctx.dimensionSourceMappings?.values() || [])]) {
     if (selected && !selected.get(row.modelId)?.has(Number(row.localId))) continue;
@@ -20,7 +29,9 @@ export async function collectTrayDimensions(ctx, api, selection = null) {
         dimensions = null;
       }
     }
-    rows.push({ modelId: row.modelId, localId: Number(row.localId), dimensions });
+    const mapping = ctx.dimensionSourceMappings?.get(row.modelId + ':' + Number(row.localId));
+    rows.push({ modelId: row.modelId, localId: Number(row.localId), dimensions,
+      ...(mapping?.width || mapping?.length ? { mapping } : {}) });
   }
   return rows;
 }
@@ -55,12 +66,15 @@ export function writeTrayDimensions(bytes, rows) {
   const guid = () => "'" + createIfcGuid() + "'";
   const list = ids => '(' + ids.map(id => '#' + id).join(',') + ')';
   const pendingTargets = new Map();
-  for (const { localId, dimensions } of rows) {
+  for (const { localId, dimensions, mapping } of rows) {
     const el = entities.get(localId);
-    if (!el || (!dimensions?.width && !dimensions?.length)) { skipped++; continue; }
+    if (!el || (!mapping && !dimensions?.width && !dimensions?.length)) { skipped++; continue; }
     const changes = new Map();
     for (const name of ['Width', 'Length']) {
-      const d = dimensions[name.toLowerCase()];
+      const d = dimensions?.[name.toLowerCase()];
+      for (const [key, value] of sourceFields(name, d, mapping?.[name.toLowerCase()])) {
+        changes.set(key, value);
+      }
       if (d?.status === 'ok' && Number.isFinite(d.valueMm)) {
         const value = name === 'Length' ? (d.valueM ?? d.valueMm / 1000) : (dimensions.anchoMm ?? d.valueMm);
         changes.set(name, value);
@@ -94,6 +108,11 @@ export function writeTrayDimensions(bytes, rows) {
       const name = a && [...changes.keys()].find(n => a[0].toLowerCase() === "'" + n.toLowerCase() + "'");
       if (!name) { keep.push(id); continue; }
       const value = changes.get(name);
+      if (typeof value === 'string' && a[2] === "IFCTEXT('" + value + "')") {
+        keep.push(id);
+        changes.delete(name);
+        continue;
+      }
       if (value !== null && units[name] && a[3] === '#' + units[name] && a[2].toUpperCase() === 'IFCLENGTHMEASURE(' + real(value) + ')') {
         keep.push(id);
         changes.delete(name);
@@ -104,6 +123,11 @@ export function writeTrayDimensions(bytes, rows) {
     }
     for (const [name, value] of changes) {
       if (value === null) continue;
+      if (typeof value === 'string') {
+        keep.push(add('IFCPROPERTYSINGLEVALUE', ["'" + name + "'", '$', "IFCTEXT('" + value + "')", '$']));
+        changed = true;
+        continue;
+      }
       units[name] ??= add('IFCSIUNIT', ['*', '.LENGTHUNIT.', name === 'Width' ? '.MILLI.' : '$', '.METRE.']);
       keep.push(add('IFCPROPERTYSINGLEVALUE', ["'" + name + "'", '$', 'IFCLENGTHMEASURE(' + real(value) + ')', '#' + units[name]]));
       changed = true;

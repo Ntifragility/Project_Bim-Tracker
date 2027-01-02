@@ -276,6 +276,7 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
       }
 
       // Create model entry
+      const ifcDimensionSources = new Map();
       const modelEntry = {
         uuid: model.uuid || Math.random().toString(36).substring(7),
         name,
@@ -284,7 +285,8 @@ export function initModelLoader(ctx, dom, hooks, api = {}) {
         model,
         sourceIfcBytes,
         sourceFile,
-        existingProjectTags: extractTraySystemAssignmentsFromIfc(bytes),
+        ifcDimensionSources,
+        existingProjectTags: extractTraySystemAssignmentsFromIfc(bytes, { dimensionSources: ifcDimensionSources }),
         visible: true,
       };
 
