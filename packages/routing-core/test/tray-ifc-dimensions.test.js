@@ -101,3 +101,24 @@ test('resetting to Auto replaces a previous manual source in a tagless file', ()
   assert.deepEqual(dimensionSources.get(2).length,{mode:'auto'});
   assert.doesNotMatch(properties(reset,2), /Tray%20Length|manual/);
 });
+
+test('re-export embedded Auto rows after bulk override, even with unchanged output', async () => {
+  const ref = {mode:'property',psetName:'Dimensions',propertyName:'Length',origin:'instance',fallbackUnit:'m'};
+  const auto = { ...dim(9265), mode:'auto', sourceUnit:'mm', chosenRef:ref };
+  const baseline = writeTrayDimensions(source,[{localId:2,dimensions:{length:auto}}]).bytes;
+  const embedded = new Map();
+  extractTraySystemAssignmentsFromIfc(baseline,{dimensionSources:embedded});
+  const ctx = {loadedModels:[{model:{modelId:'m'},ifcDimensionSources:embedded}],
+    dimensionSourceMappings:new Map([['m:2',{modelId:'m',localId:2,length:ref}]])};
+  const api = {resolveTrayElementDimensions:()=>({length:{...auto,mode:'property',sourceUnit:'m'}})};
+  for (const scope of [null,{m:[2]}]) {
+    const rows = await collectTrayDimensions(ctx,api,scope);
+    assert.equal(rows.length,1);
+    const {bytes} = writeTrayDimensions(baseline,rows);
+    const restored = new Map();
+    extractTraySystemAssignmentsFromIfc(bytes,{dimensionSources:restored});
+    assert.equal(restored.get(2).length.fallbackUnit,'m');
+    assert.match(properties(bytes,2),/IFCLENGTHMEASURE\(9.265\)/);
+  }
+  assert.deepEqual(await collectTrayDimensions(ctx,api,{m:[3]}),[]);
+});

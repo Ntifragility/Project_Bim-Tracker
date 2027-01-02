@@ -5,6 +5,7 @@ import { references } from './safe/step-utils.js';
 
 export async function collectTrayDimensions(ctx, api, selection = null) {
   if (!api.resolveTrayElementDimensions) return [];
+  const selected = selection && new Map(Object.entries(selection).map(([id, ids]) => [id, new Set(Array.from(ids, Number))]));
   const items = new Map();
   for (const entry of ctx.loadedModels || []) {
     const modelId = entry.model?.modelId || entry.model?.uuid || entry.uuid;
@@ -14,7 +15,6 @@ export async function collectTrayDimensions(ctx, api, selection = null) {
       }
     }
   }
-  const selected = selection && new Map(Object.entries(selection).map(([id, ids]) => [id, new Set(Array.from(ids, Number))]));
   for (const row of [...(api.getAllAnnotatedElements?.() || []), ...(ctx.dimensionSourceMappings?.values() || [])]) {
     if (selected && !selected.get(row.modelId)?.has(Number(row.localId))) continue;
     items.set(JSON.stringify([row.modelId, Number(row.localId)]), row);
